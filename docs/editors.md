@@ -33,4 +33,4 @@ Every Lyn framework ships a standard zero-dependency **LSP 3.17** Language Serve
 
 ## PHP Chrome Breakpoints
 
-For `.lyn` files, breakpoints can be set directly in `.lyn` source: `Lyn: Debug in Chrome` starts the dev server and attaches Chrome DevTools via source maps (see [debugging in the browser](php-in-the-browser.md#debugging-in-the-browser)).
+For `.lyn` files, breakpoints can be set directly in `.lyn` source: `Lyn: Debug in Chrome` starts the dev server and attaches Chrome DevTools via source maps (see [debugging in the browser](php-in-the-browser.md#debugging-in-the-browser)). Without the extension, `lyn new` writes a `Lyn: browser only` option to `.vscode/` ([Debug in VS Code](php-in-the-browser.md#debug-in-vs-code)).

@@ -97,10 +97,8 @@ Under `lyn serve`, pages get their components' code for debugging: readable rath
 component in a script of its own, with a source map back to its `.lyn` file on disk. Set a breakpoint on a line
 of a handler, or of markup that updates in the browser, and the page stops there:
 
-- **In VS Code**, with the extension ([editor support](editors.md)): click left of a line number in the `.lyn`
-  file, then run `Lyn: Debug in Chrome` (the bug icon in the editor's title bar). It starts the dev server if
-  it isn't running and opens the page in a Chrome that VS Code debugs. A `launch.json` of your own works too:
-  `{"type": "chrome", "request": "launch", "url": "http://127.0.0.1:8080"}`.
+- **In VS Code**, with the options that `lyn new` writes or the extension: see
+  [Debug in VS Code](#debug-in-vs-code).
 - **In the browser's DevTools**, the Sources panel lists the `.lyn` files under `file://`, by their path on
   disk. The compiled code is under `lyn://`, named after its file and component (`lyn:///ui/Composer.lyn.Composer.js`),
   where state is `s.name` and props are `p.name`.
@@ -129,4 +127,89 @@ functions the page calls and the errors it reports.
 
 In Laravel this is on with `APP_DEBUG=true` (`LYN_DEBUG=false` turns it off; see
 [configuration](laravel.md#configuration-reference)); without a framework, call `\Lyn\Runtime\ComponentRegistry::debug()`
-before rendering. The source maps hold the `.lyn` files whole, server code included: never turn this on in production.
+before rendering. The source maps hold the source of the components and functions the browser code came from; the
+rest of each file (server functions, other components) is blanked. Never turn this on in production.
+
+### Debug in VS Code
+
+`lyn new` writes `.vscode/` (the `--api` preset doesn't: it sends no code to the browser). Click left of a line
+number in a `.lyn` file, open **Run and Debug** and start:
+
+- **Lyn: browser only**: runs `lyn serve --reuse` in a terminal, on port 8080, and opens the page in a Chrome that
+  VS Code debugs. A dev server of this project that already runs there is used as it is. Breakpoints stop in
+  handlers and in markup that updates in the browser.
+
+There is no option for the server: PHP runs a compiled copy of each file, so a breakpoint in a server function or in
+the first render doesn't stop there.
+
+With DevTools open in that Chrome, both VS Code and DevTools stop at a breakpoint; continue in either one.
+
+With the extension ([editor support](editors.md)), `Lyn: Debug in Chrome` (the bug icon in the editor's title bar)
+does the same without these files.
+
+For a project that has no `.vscode` yet, add these three files. For another port, change it in `url` and add
+`--port=...` to the command.
+
+`.vscode/launch.json`:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8080",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lyn serve",
+      "skipFiles": [
+        "**/_lyn/**",
+        "**/lyn.js*"
+      ]
+    }
+  ]
+}
+```
+
+`.vscode/tasks.json`:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lyn serve",
+      "type": "shell",
+      "command": "php vendor/bin/lyn serve --reuse",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": {
+          "regexp": "^(__lyn_none__)(\\d+)(.*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "Lyn dev server (already )?running at"
+        }
+      }
+    }
+  ]
+}
+```
+
+`.vscode/settings.json` (VS Code sets breakpoints only in files of languages it has a debugger for, unless told
+otherwise):
+
+```json
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+```

@@ -1,7 +1,9 @@
 # Limits
 
-- **State is set at the top of a component** (`$x = state(...)`, not inside `if` or loops) and only changes in
-  event handlers.
+- **State is set at the top of a component** (`$x = state(...)`, not inside `if` or loops) and changes either in
+  event handlers or in the component body, not in both. A `state()` variable that the body assigns is a
+  [computed value](components.md#derived--computed-state). `context()`, `live()` and `call()` variables only
+  change in event handlers.
 - **A value computed from state is assigned with `=`**, in one statement (`$total = $price * $qty;`) or in the
   branches of an `if`/`else` (see [Conditions](components.md#conditions-if)), so the browser can recompute it.
   Building it in a loop or with `.=` is a compile error.

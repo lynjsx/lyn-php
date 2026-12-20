@@ -227,6 +227,7 @@ final class HardeningBaselineTest
             '\\Lyn\\Project::fromConfigFile(' . var_export($this->dir . '/lyn.json', true) . ')',
             $this->dir . '/public',
             false,
+            'project',
         );
         file_put_contents($this->dir . '/router.php', $router);
         [$server, $port] = $this->serve(['-t', $this->dir . '/public'], $this->dir . '/router.php');

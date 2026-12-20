@@ -792,6 +792,18 @@ final class Emitter
         if ($scope->lookup($name) === null && $this->component !== null && isset($this->component->states[$name])) {
             throw new CompileError("foreach cannot use the state variable \${$name} as its loop variable", $pos);
         }
+        if ($this->mode() === 'handler' && $scope->lookup($name) === null && isset($this->component->computed[$name])) {
+            throw $this->computedAndChanged($name, $pos);
+        }
+    }
+
+    private function computedAndChanged(string $name, int $pos): CompileError
+    {
+        return new CompileError(
+            "state variable \"\${$name}\" is computed in the component body and also changed in an event handler."
+            . ' Change it in one place: compute it in the body, or let handlers change it and compute a second variable from it',
+            $pos,
+        );
     }
 
     /** @param array<string, mixed> $x */
@@ -1462,6 +1474,9 @@ final class Emitter
                 throw new CompileError("State \${$name} can only change in event handlers, not in markup that updates in the browser", $n['p']);
             }
             return 's.' . $name;
+        }
+        if (isset($c->computed[$name])) {
+            throw $this->computedAndChanged($name, $n['p']);
         }
         if ($c !== null && (isset($c->derived[$name]) || isset($c->dependents[$name]))) {
             throw new CompileError("\${$name} is computed from state, so it can't be changed directly; change the state it depends on", $n['p']);

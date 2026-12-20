@@ -176,6 +176,10 @@ final class SourceMapTest
             }
             Assert::same([$counterUrl, 10], $where['s.n = __pe.php.inc(s.n);']);
             Assert::same([$counterUrl, 11], $where['debugger;']);
+            foreach (['s.n = __pe.php.inc(s.n);', 'debugger;'] as $statement) {
+                // A breakpoint there must not stop while the page loads: no code that runs then is on that line
+                Assert::true(in_array($statement, array_map('trim', $lines), true), "{$statement} has a line of its own");
+            }
             Assert::same([$utilUrl, 6], $where['return ($n * 2);'], 'a function from another file maps to it');
             Assert::same([$counterUrl, 8], $where['s.n),'], 'markup bindings map to their place');
             Assert::same([$counterUrl, 13], $where['__pe.fn["Sm\\\\Ui\\\\twice"](s.n))'], 'a call in markup');

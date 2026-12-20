@@ -5,7 +5,8 @@
 - **A capitalized function is a component.** `function Counter(...)` returns JSX; `<Counter initial={3} />` renders it.
 - **A lowercase function is plain PHP.** `function pluralize(...)` stays a normal function.
 - **`state()` makes a value reactive.** `$count = state(0)` renders `0` on the server; event handlers change it in
-  the browser and everything that reads it updates.
+  the browser and everything that reads it updates. One that the component body assigns is
+  [computed](#derived--computed-state).
 - **The component body runs on the server.** You can call any PHP function, database query, or ORM model directly at the top of a component to render HTML or seed `state()` / `live()`. Functions called only during server rendering stay private and are never exposed over HTTP.
 - **Event handlers run in the browser — and automatically call PHP on the server when needed.** State updates (`$count++`) run locally in the browser; calling a `.lyn` PHP function (like `saveNote($text)`) from `onClick` / `onSubmit` automatically sends its arguments to PHP over typed RPC and waits for the result — no `async`, no `await`, and no API route needed.
 - **Event attributes are written `onClick`, not `onclick`.** On an element, `on` with a lowercase name and a
@@ -464,6 +465,27 @@ function CartSummary(float $taxRate = 0.08): mixed
     );
 }
 ```
+
+When `if`/`else` chooses the value, you can declare the variable with `state()` to show readers that it changes on the page:
+
+```php
+function Stock(): mixed
+{
+    $count = state(0);
+    $level = state('low');
+    if ($count > 2) {
+        $level = 'high';
+    } else {
+        $level = 'low';
+    }
+
+    return <button onClick={() => $count++}>{$count}: {$level}</button>;
+}
+```
+
+`$level` starts at `'low'` and follows `$count`. Because the component body assigns it, it is computed, and works exactly like `$level = 'low';`. If nothing it reads is state, it is computed once, on the server.
+
+Change a variable in one place. If the body computes it, an event handler can't set it: the next state change would overwrite what the handler set. `lyn check` reports `state variable "$level" is computed in the component body and also changed in an event handler`. Let handlers change one `state()` variable, and compute a second variable from it. The component body can't assign a `context()`, `live()` or `call()` variable.
 
 ---
 

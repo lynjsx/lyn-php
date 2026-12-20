@@ -279,6 +279,8 @@ final class StudioAndScaffoldTest
             Assert::same(0, $qForgetData['stats']['failed'] ?? -1, 'Failed count is 0 after forget');
             Queue::reset();
 
+            self::checkVsCode($dir);
+
             // Starter presets: minimal, api, saas all compile with 0 problems
             foreach (['minimal', 'api', 'saas'] as $preset) {
                 $pDir = sys_get_temp_dir() . '/lyn_preset_' . $preset . '_' . bin2hex(random_bytes(4));
@@ -287,6 +289,7 @@ final class StudioAndScaffoldTest
                     Assert::true(in_array('lyn.json', $pFiles, true), "preset {$preset} creates lyn.json");
                     $pProj = Project::fromConfigFile($pDir . '/lyn.json');
                     Assert::same([], $pProj->check(), "preset {$preset} passes lyn check with 0 problems");
+                    Assert::same($preset !== 'api', in_array('.vscode/launch.json', $pFiles, true), "preset {$preset}: debugging in VS Code");
                 } finally {
                     self::rmDir($pDir);
                 }
@@ -297,6 +300,37 @@ final class StudioAndScaffoldTest
             Env::reset();
             Auth::reset();
             Session::reset();
+        }
+    }
+
+    /** The files for debugging in VS Code: valid, and every task and text they name exists. */
+    private static function checkVsCode(string $dir): void
+    {
+        $read = static fn (string $name): array => json_decode((string) file_get_contents("{$dir}/.vscode/{$name}.json"), true, 32, JSON_THROW_ON_ERROR);
+        Assert::same(['debug.allowBreakpointsEverywhere' => true], $read('settings'));
+        $tasks = array_column($read('tasks')['tasks'], null, 'label');
+        $configs = $read('launch')['configurations'];
+        Assert::same([['Lyn: browser only', 'chrome', 'http://127.0.0.1:8080']], array_map(static fn (array $c): array => [$c['name'], $c['type'], $c['url']], $configs));
+        $task = $tasks[$configs[0]['preLaunchTask']] ?? null;
+        Assert::true($task !== null, 'its task exists');
+        Assert::same('php vendor/bin/lyn serve --reuse', $task['command']);
+        $source = (string) file_get_contents(dirname(__DIR__) . '/src/Cli/Application.php');
+        preg_match_all('/"(Lyn dev server [^"]*)/', $source, $said);
+        Assert::same(2, count($said[1]), 'what lyn serve says: already running, or running');
+        foreach ($said[1] as $line) {
+            Assert::matches('/' . $task['problemMatcher']['background']['endsPattern'] . '/', $line);
+        }
+
+        // Files that are there already stay as they are
+        $own = sys_get_temp_dir() . '/lyn_vscode_' . bin2hex(random_bytes(4));
+        mkdir("{$own}/.vscode", 0777, true);
+        file_put_contents("{$own}/.vscode/settings.json", '{"mine": 1}');
+        try {
+            $created = AppScaffold::createApp($own, 'minimal');
+            Assert::same('{"mine": 1}', file_get_contents("{$own}/.vscode/settings.json"));
+            Assert::true(in_array('.vscode/launch.json', $created, true));
+        } finally {
+            self::rmDir($own);
         }
     }
 

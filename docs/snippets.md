@@ -6,7 +6,7 @@ Copy-paste recipes for the most common patterns in Lyn. Every snippet runs in pu
 
 ## 1. Reactive Component with Local Handler Functions
 
-Declare reactive state with `state()`, derived values with a single assignment, and reusable handlers as local closures or named functions inside your component:
+Declare reactive state with `state()`, derived values with a single assignment or in the branches of an `if`/`else`, and reusable handlers as local closures or named functions inside your component:
 
 ```php
 <?php

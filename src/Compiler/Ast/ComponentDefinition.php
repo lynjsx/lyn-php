@@ -26,6 +26,8 @@ final readonly class ComponentDefinition
      *        in the body, their code and the variables it reads
      * @param bool $browser rendered by the browser, in markup that re-renders there (see
      *        ComponentAnalyzer::browserDefinition()): its props change too, and every value it assigns is derived
+     * @param array<string, true> $computed variables declared with state() that the body assigns: they are plain
+     *        variables in $derived, $dependents or $locals, not in $states
      */
     public function __construct(
         public string $name,
@@ -53,6 +55,7 @@ final readonly class ComponentDefinition
         public array $calls = [],
         public array $callTriggers = [],
         public array $decisions = [],
+        public array $computed = [],
     ) {
     }
 

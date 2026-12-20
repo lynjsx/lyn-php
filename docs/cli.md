@@ -7,7 +7,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | Command | Description |
 | --- | --- |
 | `lyn new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn application with chosen starter preset |
-| `lyn serve [target] [--port 8080] [--split] [--replicas N] [--worker-ports 4610-4619] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
+| `lyn serve [target] [--port 8080] [--reuse] [--split] [--replicas N] [--worker-ports 4610-4619] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
 | `lyn check [target] [--format=text\|github\|json]` | Static-check every `.lyn` file for compile, type, and route problems (CI-ready) |
 | `lyn list [target] [--json]` | List pages, JSON endpoints, components, and server functions (with why a function runs on the server, when markup calls it) |
 | `lyn version` (or `--version`, `-V`) | Show the version of Lyn |
@@ -49,6 +49,8 @@ vendor/bin/lyn new . && vendor/bin/lyn serve
 # Default full-stack app (SQLite, migrations, Auth, Validation, Dashboard, Lyn Studio)
 vendor/bin/lyn new my-app
 
+# (all but --api also get .vscode/, to debug in VS Code: see php-in-the-browser.md#debug-in-vs-code)
+
 # Ultra-lean static/interactive site (0 DB, minimal footprint)
 vendor/bin/lyn new my-site --minimal
 
@@ -69,6 +71,10 @@ vendor/bin/lyn serve --port 8080
 
 # Custom host/port (e.g. LAN testing)
 vendor/bin/lyn serve --host 0.0.0.0 --port 8989
+
+# When this project's dev server already runs on the port, say so and exit with 0 (the VS Code task uses this).
+# Any other server there is an error, with or without --reuse
+vendor/bin/lyn serve --reuse
 
 # Disable hot reload or force polling instead of push HMR
 vendor/bin/lyn serve --no-hot
