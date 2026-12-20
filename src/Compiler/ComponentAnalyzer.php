@@ -49,7 +49,7 @@ final class ComponentAnalyzer
                     signatureParams: $decl['signatureParams'],
                     returnType: $decl['returnType'],
                     paramNames: $decl['paramNames'],
-                    body: $decl['body'],
+                    body: $analysis['body'],
                     startOffset: $decl['startOffset'],
                     endOffset: $decl['endOffset'],
                     bodyStartOffset: $decl['bodyStartOffset'],
@@ -67,6 +67,7 @@ final class ComponentAnalyzer
                     returns: $analysis['returns'],
                     calls: $analysis['calls'],
                     callTriggers: $analysis['callTriggers'],
+                    computed: $analysis['computed'],
                 );
             } else {
                 $functions[strtolower($decl['name'])] = [
@@ -101,7 +102,7 @@ final class ComponentAnalyzer
             signatureParams: $decl['signatureParams'],
             returnType: $decl['returnType'],
             paramNames: $decl['paramNames'],
-            body: $decl['body'],
+            body: $analysis['body'],
             startOffset: $decl['startOffset'],
             endOffset: $decl['endOffset'],
             bodyStartOffset: $decl['bodyStartOffset'],
@@ -117,6 +118,7 @@ final class ComponentAnalyzer
             stateOffsets: $analysis['stateOffsets'],
             paramsOffset: $decl['paramsOffset'],
             browser: true,
+            computed: $analysis['computed'],
         );
     }
 
@@ -762,9 +764,10 @@ final class ComponentAnalyzer
      * @param string[] $paramNames
      * @param string[] $boolParams those of type bool
      * @param bool $browser for browserDefinition(): every assigned variable is computed in the browser
-     * @return array{states: array<string, string>, derived: array<string, array{expr: string, offset: int}>, dependents: array<string, true>, locals: array<string, true>}
+     * @param array<string, true> $computed the state() variables that were made plain ones (see plainDeclarations())
+     * @return array{states: array<string, string>, derived: array<string, array{expr: string, offset: int}>, dependents: array<string, true>, locals: array<string, true>, body: string, computed: array<string, true>}
      */
-    private function analyzeComponentBody(string $component, string $body, int $bodyOffset, array $paramNames, bool $browser = false, array $boolParams = []): array
+    private function analyzeComponentBody(string $component, string $body, int $bodyOffset, array $paramNames, bool $browser = false, array $boolParams = [], array $computed = []): array
     {
         // Significant tokens with byte positions relative to $body
         $raw = token_get_all('<?php ' . $body);
@@ -810,6 +813,8 @@ final class ComponentAnalyzer
         $scopes = [];
         /** @var array<int, true> $closureLocal indexes of the tokens of such variables */
         $closureLocal = [];
+        /** @var array<string, int> $declared variable => index of `state`, for $x = state(...) */
+        $declared = [];
         /** @var array<int, true> $returnToks indexes of the component's own return keywords (not a closure's) */
         $returnToks = [];
 
@@ -1007,7 +1012,7 @@ final class ComponentAnalyzer
                         if ($toks[$k]['t'] === T_VARIABLE) {
                             $var = substr($toks[$k]['v'], 1);
                             $mentioned[$var] = true;
-                            $assignments[] = ['var' => $var, 'op' => 'foreach', 'from' => $open + 1, 'to' => $asIdx, 'blocks' => array_merge($blockStack, [count($blocks)]), 'depth' => 1, 'p' => $toks[$k]['p']];
+                            $assignments[] = ['var' => $var, 'op' => 'foreach', 'from' => $open + 1, 'to' => $asIdx, 'blocks' => array_merge($blockStack, [count($blocks)]), 'depth' => 1, 'closure' => $scopes !== [], 'p' => $toks[$k]['p']];
                         }
                     }
                 }
@@ -1026,7 +1031,7 @@ final class ComponentAnalyzer
             // Pre-increment ++$x
             $before = $toks[$i - 1]['t'] ?? null;
             if ($before === T_INC || $before === T_DEC) {
-                $assignments[] = ['var' => $var, 'op' => '++', 'from' => $i, 'to' => $i, 'blocks' => $blockStack, 'depth' => count($blockStack), 'p' => $toks[$i]['p']];
+                $assignments[] = ['var' => $var, 'op' => '++', 'from' => $i, 'to' => $i, 'blocks' => $blockStack, 'depth' => count($blockStack), 'closure' => $scopes !== [], 'p' => $toks[$i]['p']];
                 continue;
             }
 
@@ -1048,7 +1053,7 @@ final class ComponentAnalyzer
             }
             $opTok = $toks[$j]['t'] ?? null;
             if ($opTok === T_INC || $opTok === T_DEC) {
-                $assignments[] = ['var' => $var, 'op' => '++', 'from' => $i, 'to' => $i, 'blocks' => $blockStack, 'depth' => count($blockStack), 'p' => $toks[$i]['p']];
+                $assignments[] = ['var' => $var, 'op' => '++', 'from' => $i, 'to' => $i, 'blocks' => $blockStack, 'depth' => count($blockStack), 'closure' => $scopes !== [], 'p' => $toks[$i]['p']];
                 continue;
             }
             if ($opTok === null || !isset(self::ASSIGN_OPS[$opTok])) {
@@ -1064,6 +1069,9 @@ final class ComponentAnalyzer
                 && in_array(strtolower($first['v']), ['state', 'usestate', 'context', 'live'], true) && ($toks[$rhsFrom + 1]['t'] ?? null) === '(') {
                 $lower = strtolower($first['v']);
                 $isContext = $lower === 'context';
+                if (!$isContext && $lower !== 'live') {
+                    $declared[$var] = $rhsFrom;
+                }
                 $isLive = $lower === 'live';
                 $fn = $isContext ? 'context' : ($isLive ? 'live' : 'state');
                 if ($blockStack !== []) {
@@ -1121,10 +1129,21 @@ final class ComponentAnalyzer
                 continue;
             }
 
-            $assignments[] = ['var' => $var, 'op' => $op, 'from' => $rhsFrom, 'to' => $rhsTo, 'blocks' => $blockStack, 'depth' => count($blockStack), 'p' => $toks[$i]['p']];
+            $assignments[] = ['var' => $var, 'op' => $op, 'from' => $rhsFrom, 'to' => $rhsTo, 'blocks' => $blockStack, 'depth' => count($blockStack), 'closure' => $scopes !== [], 'p' => $toks[$i]['p']];
         }
 
-        // State only changes in event handlers
+        // A state() variable the body assigns is computed: a plain variable from here on
+        $inBody = [];
+        foreach ($assignments as $a) {
+            if (isset($declared[$a['var']]) && !$a['closure']) {
+                $inBody[$a['var']] = $declared[$a['var']];
+            }
+        }
+        if ($inBody !== []) {
+            return $this->analyzeComponentBody($component, $this->plainDeclarations($body, $toks, $inBody), $bodyOffset, $paramNames, $browser, $boolParams, array_fill_keys(array_keys($inBody), true));
+        }
+
+        // Other state only changes in event handlers
         foreach ($assignments as $a) {
             if (isset($states[$a['var']])) {
                 throw $err(
@@ -1340,7 +1359,35 @@ final class ComponentAnalyzer
             }
         }
 
-        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'decisions' => $decisions, 'returns' => $returns, 'calls' => $calls, 'callTriggers' => $callTriggers];
+        return ['states' => $states, 'contexts' => $contexts, 'lives' => $lives, 'derived' => $derived, 'dependents' => $dependents, 'locals' => $locals, 'root' => $root, 'markup' => $markup, 'stateOffsets' => $stateOffsets, 'pageEffects' => $pageEffects, 'decisions' => $decisions, 'returns' => $returns, 'calls' => $calls, 'callTriggers' => $callTriggers, 'body' => $body, 'computed' => $computed];
+    }
+
+    /**
+     * The body with `$x = state(value)` written as `$x = value`, at the same offsets, for the variables in $declared
+     * (=> the index of their `state`): the body computes them, so they are plain variables.
+     *
+     * @param list<array{t: int|string, v: string, p: int}> $toks
+     * @param array<string, int> $declared
+     */
+    private function plainDeclarations(string $body, array $toks, array $declared): string
+    {
+        foreach ($declared as $at) {
+            $open = $at + 1;
+            $close = $this->matchIn($toks, $open, '(', ')');
+            $from = $toks[$open]['p'] + 1;
+            $empty = trim(substr($body, $from, $toks[$close]['p'] - $from)) === '';
+            $name = strlen($toks[$at]['v']);
+            $body = substr_replace($body, str_pad($empty ? 'null' : '', $name), $toks[$at]['p'], $name);
+            if ($toks[$close - 1]['t'] === ',') {
+                $body[$toks[$close - 1]['p']] = ' ';
+            }
+            // state($a ?: $b) . 'c' keeps its parentheses
+            if ($empty || ($toks[$close + 1]['t'] ?? null) === ';') {
+                $body[$toks[$open]['p']] = ' ';
+                $body[$toks[$close]['p']] = ' ';
+            }
+        }
+        return $body;
     }
 
     /**

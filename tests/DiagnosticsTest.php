@@ -30,8 +30,8 @@ final class DiagnosticsTest
             "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    \$cls = \"a\";\n    if (\$n > 0) { \$cls .= \"b\"; }\n    return <p class={\$cls}>{\$n}</p>;\n}",
             6, 22, "\$cls depends on state",
         ],
-        'state changed in the component body' => [
-            "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    \$n++;\n    return <p>{\$n}</p>;\n}",
+        'shared state changed in the component body' => [
+            "<?php\nfunction C(): mixed {\n    \$n = context('n', 1);\n    \$n++;\n    return <p>{\$n}</p>;\n}",
             4, 5, 'can only be changed in event handlers',
         ],
         'state() inside an if' => [
@@ -117,7 +117,7 @@ final class DiagnosticsTest
         $dir = sys_get_temp_dir() . '/lyn_diag_' . bin2hex(random_bytes(4));
         mkdir($dir);
         $file = "{$dir}/broken.lyn";
-        file_put_contents($file, "<?php\nfunction C(): mixed {\n    \$n = state(1);\n    \$n++;\n    return <p>{\$n}</p>;\n}\n");
+        file_put_contents($file, "<?php\nfunction C(): mixed {\n    \$n = context('n', 1);\n    \$n++;\n    return <p>{\$n}</p>;\n}\n");
         try {
             Lyn::compileFile($file, "{$dir}/cache");
             Assert::true(false, 'expected a CompileError');
