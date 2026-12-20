@@ -162,8 +162,9 @@ final class HmrBinary
      * command (which stops its own server); this process waits for it rather than dying first.
      *
      * @param list<string> $command
+     * @param (callable(): bool)|null $ready asked again and again while the command runs, until it returns true
      */
-    public static function run(array $command): int
+    public static function run(array $command, ?callable $ready = null): int
     {
         $hosts = \Lyn\Config\Env::get('LYN_STUDIO_HOSTS');
         if (is_string($hosts) && $hosts !== '' && getenv('LYN_STUDIO_HOSTS') === false) {
@@ -211,9 +212,12 @@ final class HmrBinary
         // Wait in steps rather than in proc_close(), which blocks signal handlers until the command exits
         do {
             $status = proc_get_status($process);
+            if ($ready !== null && $status['running'] && $ready()) {
+                $ready = null;
+            }
             $read = [$log];
             $none = null;
-            if (@stream_select($read, $none, $none, 0, 100_000) > 0) {
+            if (@stream_select($read, $none, $none, 0, $ready !== null ? 20_000 : 100_000) > 0) {
                 $pass((string) fread($log, 65536));
             }
         } while ($status['running']);

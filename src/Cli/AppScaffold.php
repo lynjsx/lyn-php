@@ -15,7 +15,7 @@ final class AppScaffold
     public const PRESETS = ['default', 'minimal', 'api', 'saas'];
 
     /** What may be in the folder of a new app already */
-    private const KEPT = ['composer.json', 'composer.lock', 'vendor', '.git', '.gitignore', 'README.md', 'LICENSE'];
+    private const KEPT = ['composer.json', 'composer.lock', 'vendor', '.git', '.gitignore', '.vscode', 'README.md', 'LICENSE'];
 
     /**
      * Scaffolds a ready-to-run Lyn app using one of the built-in presets:
@@ -23,6 +23,8 @@ final class AppScaffold
      * - `minimal`: Lean starter with zero DB/Auth boilerplate (Layout + reactive Index page)
      * - `api`: Headless JSON REST API starter (SQLite, migrations, Cors, RateLimit, CRUD endpoints)
      * - `saas`: Multi-page SaaS starter (default + Projects CRUD, ORM model, Settings & Billing pages)
+     *
+     * All but `api`, which sends no code to the browser, get the files for debugging in VS Code.
      *
      * @return list<string> created relative file paths
      */
@@ -43,7 +45,7 @@ final class AppScaffold
         }
 
         if ($preset === 'minimal') {
-            return self::writeFiles($targetDir, self::minimalFiles());
+            return self::writeFiles($targetDir, self::minimalFiles() + self::vscodeFiles());
         }
         if ($preset === 'api') {
             return self::writeFiles($targetDir, self::apiFiles());
@@ -256,7 +258,7 @@ PHP,
             $files = array_merge($files, self::saasOverlayFiles());
         }
 
-        return self::writeFiles($targetDir, $files);
+        return self::writeFiles($targetDir, $files + self::vscodeFiles());
     }
 
     /**
@@ -302,6 +304,70 @@ PHP,
             'autoload' => ['psr-4' => ['App\\' => 'app/']],
             'config' => ['sort-packages' => true],
         ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+    }
+
+    /** @return array<string, string> */
+    private static function vscodeFiles(): array
+    {
+        return [
+            '.vscode/launch.json' => <<<'JSON'
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Lyn: browser only",
+      "type": "chrome",
+      "request": "launch",
+      "url": "http://127.0.0.1:8080",
+      "webRoot": "${workspaceFolder}",
+      "preLaunchTask": "lyn serve",
+      "skipFiles": [
+        "**/_lyn/**",
+        "**/lyn.js*"
+      ]
+    }
+  ]
+}
+
+JSON,
+            '.vscode/tasks.json' => <<<'JSON'
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "lyn serve",
+      "type": "shell",
+      "command": "php vendor/bin/lyn serve --reuse",
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "isBackground": true,
+      "problemMatcher": {
+        "owner": "lyn",
+        "pattern": {
+          "regexp": "^(__lyn_none__)(\\d+)(.*)$",
+          "file": 1,
+          "line": 2,
+          "message": 3
+        },
+        "background": {
+          "activeOnStart": true,
+          "beginsPattern": "^__lyn_none__$",
+          "endsPattern": "Lyn dev server (already )?running at"
+        }
+      }
+    }
+  ]
+}
+
+JSON,
+            '.vscode/settings.json' => <<<'JSON'
+{
+  "debug.allowBreakpointsEverywhere": true
+}
+
+JSON,
+        ];
     }
 
     /** @return array<string, string> */

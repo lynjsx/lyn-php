@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Cli;
 
 use Lyn\Compiler\CompileError;
+use Lyn\Dev\DevServer;
 use Lyn\Dev\Hmr;
 use Lyn\Dev\HmrBinary;
 use Lyn\Lyn;
@@ -250,6 +251,16 @@ final class Application
             $label = "entry: {$file}";
         }
 
+        // Before anything starts: a second server must not say that it runs, only to find the port taken
+        $projectId = DevServer::projectId($project ?? (string) realpath((string) $file));
+        if (DevServer::isTaken($host, (int) $port)) {
+            if (isset($flags['reuse']) && DevServer::serves($host, (int) $port, $projectId)) {
+                echo "Lyn dev server already running at http://{$host}:{$port}\n";
+                return 0;
+            }
+            throw new RuntimeException("{$host}:{$port} is already in use by another server: stop it, or choose another port with --port");
+        }
+
         $frameworkRoot = dirname(__DIR__, 2);
         $routerPath = \Lyn\Runtime\PrivateDir::temp('dev') . '/router_' . getmypid() . '.php';
         $docRoot = null;
@@ -258,7 +269,7 @@ final class Application
             // A project with pages or endpoints: serve the whole app, the way public/index.php with \Lyn\Http\App does
             $public = $project->basePath() . '/public';
             $docRoot = is_dir($public) ? $public : null;
-            $routerCode = $this->pagesRouter($frameworkRoot, $projectCode, $docRoot, $hot);
+            $routerCode = $this->pagesRouter($frameworkRoot, $projectCode, $docRoot, $hot, $projectId);
             $pages = count($project->routes()->all());
             $endpoints = count($project->routes()->endpoints());
             $label = "{$pages} page" . ($pages === 1 ? '' : 's')
@@ -270,7 +281,7 @@ final class Application
             if ($project !== null) {
                 $rootComponent = $project->resolveComponentName($rootComponent);
             }
-            $routerCode = $this->componentRouter($frameworkRoot, $sourceCode, $rootComponent, $title, $hot);
+            $routerCode = $this->componentRouter($frameworkRoot, $sourceCode, $rootComponent, $title, $hot, $projectId);
         }
 
         file_put_contents($routerPath, $routerCode);
@@ -360,16 +371,24 @@ final class Application
         $binary = $hot && !isset($flags['poll']) ? HmrBinary::find() : null;
         $reload = !$hot ? '' : ($binary !== null ? ', hot reloading: push' : ', hot reloading: polling');
 
-        echo "Lyn dev server running at http://{$host}:{$port} ({$label}"
+        $banner = "Lyn dev server running at http://{$host}:{$port} ({$label}"
             . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . $reload . ")\n";
         if ($hot && $project !== null && $rootComponent === null) {
-            echo "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
-            echo "Lyn Admin UI:  http://{$host}:{$port}/_lyn/admin\n";
+            $banner .= "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
+            $banner .= "Lyn Admin UI:  http://{$host}:{$port}/_lyn/admin\n";
         }
         if ($hot && $binary === null && !isset($flags['poll'])) {
-            echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
+            $banner .= "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
         }
-        echo "Press Ctrl+C to stop.\n";
+        $banner .= "Press Ctrl+C to stop.\n";
+        // Said once the server answers: VS Code opens the browser when it reads this
+        $ready = static function () use ($host, $port, $banner): bool {
+            if (!DevServer::answers($host, (int) $port)) {
+                return false;
+            }
+            echo $banner;
+            return true;
+        };
 
         if ($binary !== null) {
             $internal = '127.0.0.1:' . HmrBinary::freePort();
@@ -381,7 +400,7 @@ final class Application
             $hmr = new Hmr($project ?? (string) realpath((string) $file), $docRoot);
             // The binary starts PHP, which inherits this: its router takes the client's address from the binary
             putenv(HmrBinary::PROXY_ENV . '=1');
-            $exitCode = HmrBinary::run(HmrBinary::command($binary, $hmr, "{$host}:{$port}", $internal, $server));
+            $exitCode = HmrBinary::run(HmrBinary::command($binary, $hmr, "{$host}:{$port}", $internal, $server), $ready);
             @unlink($routerPath);
             return $exitCode;
         }
@@ -392,7 +411,7 @@ final class Application
         }
         $server[] = $routerPath;
         // Waits so the router file is removed after Ctrl+C, and passes a SIGTERM on to the server
-        $exitCode = HmrBinary::run($server);
+        $exitCode = HmrBinary::run($server, $ready);
         foreach ($splitChildren as $proc) {
             if (is_resource($proc)) {
                 @proc_terminate($proc);
@@ -473,7 +492,7 @@ final class Application
     }
 
     /** The dev server's router for a project with pages: every URL goes to \Lyn\Http\App. */
-    private function pagesRouter(string $frameworkRoot, string $projectCode, ?string $docRoot, bool $hot): string
+    private function pagesRouter(string $frameworkRoot, string $projectCode, ?string $docRoot, bool $hot, string $projectId): string
     {
         return sprintf(
             <<<'PHP'
@@ -482,6 +501,10 @@ require_once %s;
 \Lyn\Autoloader::register();
 // Behind the lyn-hmr binary: the client's own address, not the binary's 127.0.0.1
 \Lyn\Dev\HmrBinary::trustProxiedClient();
+// `lyn serve --reuse` asks which project this server serves
+if (\Lyn\Dev\DevServer::answerProject(%s)) {
+    return true;
+}
 
 // Files in public/ (images, CSS) are served as they are, but never dotfiles (.env, .git, .htaccess) other than
 // .well-known, and never through a link that leads outside public/
@@ -521,6 +544,7 @@ try {
 return true;
 PHP,
             var_export($frameworkRoot . '/src/Autoloader.php', true),
+            var_export($projectId, true),
             $docRoot !== null ? 'true' : 'false',
             $projectCode,
             $hot ? 'true' : 'false',
@@ -529,7 +553,7 @@ PHP,
     }
 
     /** The dev server's router for one root component at /. */
-    private function componentRouter(string $frameworkRoot, string $sourceCode, string $rootComponent, string $title, bool $hot): string
+    private function componentRouter(string $frameworkRoot, string $sourceCode, string $rootComponent, string $title, bool $hot, string $projectId): string
     {
         return sprintf(
             <<<'PHP'
@@ -538,6 +562,10 @@ require_once %s;
 \Lyn\Autoloader::register();
 // Behind the lyn-hmr binary: the client's own address, not the binary's 127.0.0.1
 \Lyn\Dev\HmrBinary::trustProxiedClient();
+// `lyn serve --reuse` asks which project this server serves
+if (\Lyn\Dev\DevServer::answerProject(%s)) {
+    return true;
+}
 
 $uri = \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI'] ?? '/');
 // Development: components' code readable, each its own script with a source map to its .lyn file
@@ -600,6 +628,7 @@ echo 'Not Found';
 return true;
 PHP,
             var_export($frameworkRoot . '/src/Autoloader.php', true),
+            var_export($projectId, true),
             $sourceCode,
             $hot ? 'true' : 'false',
             var_export($rootComponent, true),
@@ -1030,9 +1059,10 @@ Usage:
       List pages and their URLs, components, and the server functions the browser can call with the
       handlers that call them.
 
-  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--split] [--replicas=1] [--worker-ports=4610-4619] [--service=name] [--root=App] [--no-hot] [--poll]
+  lyn serve [target] [--host=127.0.0.1] [--port=8080] [--reuse] [--split] [--replicas=1] [--worker-ports=4610-4619] [--service=name] [--root=App] [--no-hot] [--poll]
       Development server; recompiles changed files on each request. A project with pages is served
       whole (static files from its public/ folder); otherwise the --root component is rendered at /.
+      --reuse: when this project's dev server already runs on the port, say so and exit with 0.
       Use --split to auto-spawn isolated microservice workers for every #[Service('...')] function
       and offload their RPCs from the primary gateway (--replicas=N for round-robin load balancing;
       --worker-ports=4610-4619 to choose their ports).
