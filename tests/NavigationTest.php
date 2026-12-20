@@ -426,15 +426,18 @@ final class NavigationTest
             const hot = [];
             document.addEventListener('lyn:hot', (e) => hot.push(e.detail));
             const text = (sel) => b.$(sel) && b.$(sel).textContent;
-            const es = FakeEventSource.all[0];
+            let es = FakeEventSource.all[0];
             assert.strictEqual(window.__lyn.hmrMode(), 'push');
             const push = (fp) => es.onmessage({ data: typeof fp === 'string' ? fp : JSON.stringify(fp) });
             const until = async (fn) => { for (let i = 0; i < 200 && !fn(); i++) await settle(5); assert.ok(fn()); };
 
             push('not json');
             es.readyState = 0;
-            es.onerror(); // the dev server restarts: the browser reconnects by itself
+            es.onerror(); // the dev server restarts: the page opens a new stream, at once when the tab gets the focus
             assert.strictEqual(window.__lyn.hmrMode(), 'push');
+            window.dispatchEvent({ type: 'focus' });
+            assert.strictEqual(FakeEventSource.all.length, 2);
+            es = FakeEventSource.all[1];
             push({ code: 'a', css: 'a' });
             push({ code: 'a', css: 'a' });
             await settle(5);
@@ -795,6 +798,7 @@ final class NavigationTest
             // What the lyn-hmr binary's stream looks like to the page
             class FakeEventSource {
               constructor(url) { this.url = url; this.readyState = 1; FakeEventSource.all.push(this); }
+              close() { this.readyState = 2; }
             }
             FakeEventSource.all = [];
             if ({$eventSourceJs}) global.EventSource = FakeEventSource;

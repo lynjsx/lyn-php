@@ -255,7 +255,7 @@ final class HmrTest
 
             (async () => {
               assert.strictEqual(FakeEventSource.all.length, 1, 'the page opens one stream');
-              const es = FakeEventSource.all[0];
+              let es = FakeEventSource.all[0];
               assert.strictEqual(es.url, '/_lyn/hmr');
               assert.strictEqual(window.__lyn.hmrMode(), 'push');
               es.push(stages[0]); // sent when the stream opens
@@ -282,10 +282,16 @@ final class HmrTest
               assert.strictEqual(b.\$('div[data-lyn-hmr-overlay]'), null);
               assert.strictEqual(text('button[class="inc"]'), 'Clicks: 2');
 
-              // The stream drops (the server restarts): the browser reconnects by itself, the page waits for it
+              // The stream drops (the server restarts, or was stopped): the page closes it, so the browser doesn't
+              // ask every second, and opens a new one later, or at once when the tab gets the focus
               es.readyState = 0;
               es.onerror();
+              assert.strictEqual(es.readyState, 2, 'the page closes the dropped stream');
+              assert.strictEqual(FakeEventSource.all.length, 1, 'and waits before it opens another');
               assert.strictEqual(window.__lyn.hmrMode(), 'push');
+              window.dispatchEvent({ type: 'focus' });
+              assert.strictEqual(FakeEventSource.all.length, 2, 'focus reconnects at once');
+              es = FakeEventSource.all[1];
               // A server without the binary answers with a "poll" event (an older one with JSON, which closes the
               // stream: onerror, the same way): the page closes the stream and polls instead
               es.readyState = 1;
@@ -295,7 +301,7 @@ final class HmrTest
               await settle(10);
               Object.assign(pages, stages[4]);
               assert.strictEqual(await window.__lyn.hmrCheck(), 'css', 'polling picks up the next change');
-              assert.strictEqual(FakeEventSource.all.length, 1);
+              assert.strictEqual(FakeEventSource.all.length, 2);
               assert.deepStrictEqual(b.fullLoads, []);
               assert.deepStrictEqual(b.errors, []);
             })().then(() => console.log('ok'), (e) => { console.log(e && e.stack || String(e)); process.exit(1); });
