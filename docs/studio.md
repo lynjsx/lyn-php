@@ -19,25 +19,33 @@ The section tabs sit in the top bar. When the window is narrower than 960px they
 - Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
 - **Last Compile Speed**: shows the exact duration (`ms`) and file count of the most recent compile run.
 - **Cache**: the keys `Cache` keeps with their size and the time left (not the values), **Forget** for one and **Flush** for all.
-- **Environment Inspector**: displays loaded `.env` variables with sensitive keys (`SECRET`, `KEY`, `PASSWORD`, `TOKEN`, `AUTH`, `DSN`) automatically redacted.
+- **Environment Inspector**: displays loaded `.env` variables. The value of a sensitive key (`SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, `WEBHOOK`) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole). **Unmask** shows the full value and **Copy** copies it; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call and which only gives values loaded from `.env` files, not the process environment.
 
 ### 2. Routes, RPC Playground & Microservices
 - Lists every page, JSON endpoint, and server function with its HTTP method, typed parameter signature, and attached `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, and `#[Service]` attributes.
 - **Interactive RPC Playground**: invoke any server function (`POST /_lyn/rpc`) directly from Studio with JSON arguments and inspect the HTTP status, latency, and formatted response body.
 - **Microservices Tab**: shows the current node identity (`Mesh::selfName()`) and every registered remote service, replica count, URL, and signing status.
 
-### 3. Auth & Middleware
+### 3. Components: the component graph
+- Every component of the project as a box: pages (with their route), layouts and components, in columns from the pages to what they render.
+- **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). A layout's dashed arrow points to the pages it wraps.
+- **Contexts**: shared browser state (`context('cart', [])`) and request values on the server (`Context::get('user')`) as round boxes. An orange arrow goes from each component that writes a context (a handler assigns to it, or `Context::set`/`define`, in the bootstrap file too), a dotted one to each component that only reads it.
+- Click a box for its details: the props with their types and defaults, what it renders and with which props, who renders it (and a required prop they leave out), the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
+- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and files that couldn't be read, are listed when nothing is selected.
+- `GET /_lyn/studio/api/graph` answers the same data as JSON: `{components: [{id, name, file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component, tag, props, line}], contexts: [{id, key, kind, access}]}], contexts: [{id, key, kind, default, readers, writers}], problems: [{file, line, message}]}`. Every Lyn port answers it in this shape and draws it with the same view.
+
+### 4. Auth & Middleware
 - **Account Impersonation (Dev Only)**: displays the active session (`SIGNED IN` / `IMPERSONATING` / `GUEST`), lists discoverable accounts from your `users` table (with password hashes stripped), and lets you switch identities with one click — or restore your original session via **Stop Impersonating**.
 - **Global HTTP Middleware Stack**: lists middlewares registered via `$app->use(...)` in execution order.
 - **Route & RPC Middleware Matrix**: filterable (`All`, `Protected`, `Public`, `Pages`, `Endpoints`, `RPC`) security audit table showing which routes are protected by `#[Auth]`.
 
-### 4. Database, Migrations & Queue Monitor
+### 5. Database, Migrations & Queue Monitor
 - **Table Browser**: lists every table, row count, and column schema; click any table in the sidebar to browse paginated rows.
-- **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**.
+- **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**. Results show as a table, one column per field (the first 200 rows; `NULL` marked, JSON values shown inline); switch to **JSON** to see the raw response.
 - **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
 - **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).
 
-### 5. UI Library, Online Explorer & CRUD Generator
+### 6. UI Library, Online Explorer & CRUD Generator
 - **Built-in UI Kit**: browse and install built-in components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) directly into your project.
 - **Online Component Explorer**: browse community components from `lynjsx/php-components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
   - **Pinned to a commit**: a branch can move between the moment you look at a component and the moment you
@@ -71,10 +79,10 @@ The section tabs sit in the top bar. When the window is narrower than 960px they
 - **CRUD Generator**: generate full-stack database CRUD pages from any Model or field list right from the browser.
 - **Export / Install Bundles**: export your own `.lyn` components as portable `lyn-ui/v1` JSON bundles.
 
-### 6. Live Request & SQL Profiler
+### 7. Live Request & SQL Profiler
 - Ring-buffer timeline of recent HTTP requests and RPC calls showing status code, total duration, route match, redacted headers, `Lyn\Context` values, response size, and every executed SQL query with individual timings.
 
-### 7. Diagnostics (`lyn check`)
+### 8. Diagnostics (`lyn check`)
 - Runs `$project->check()` on demand and displays every compile, type, or route problem with exact `file:line:column` locations.
 
 ---
@@ -128,4 +136,4 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   $app->studio(guard: fn (Request $req): bool => Auth::can('admin'));
   ```
   Only `true` lets a request in: a guard that returns `null`, a user array or `1` denies.
-- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.
+- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `env/reveal`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.

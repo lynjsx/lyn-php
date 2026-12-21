@@ -68,6 +68,18 @@ final class ConfigEnvTest
             Assert::same('••••••••', $masked['APP_KEY'], 'APP_KEY masked');
             Assert::same('••••••••', $masked['DB_PASSWORD'], 'DB_PASSWORD masked');
             Assert::same('local', $masked['APP_ENV'], 'non-secret APP_ENV visible');
+
+            // Studio's view hides only the middle of a secret, and keeps whole values out of short ones
+            Assert::same('sk_l••••••••3f9a', Env::maskMiddle('sk_live_0123456789abcdef3f9a'), 'long value keeps 4 at each end');
+            Assert::same('ab••••••••yz', Env::maskMiddle('abcdefxyz' . 'yz'), 'medium value keeps 2 at each end');
+            Assert::same('••••••••', Env::maskMiddle('short'), 'short value hidden whole');
+            Assert::same('éé••••••••üü', Env::maskMiddle('ééabcdefüü'), 'multibyte characters are not cut');
+            $rows = array_column(Env::partlyMasked(), null, 'key');
+            Assert::true($rows['APP_KEY']['masked'], 'APP_KEY marked masked');
+            Assert::same('local', $rows['APP_ENV']['value'], 'APP_ENV shown as is');
+            Assert::true(!($rows['APP_ENV']['masked']), 'APP_ENV not masked');
+            Assert::same(Env::get('APP_KEY'), Env::loaded('APP_KEY'), 'loaded() gives the full value');
+            Assert::same(null, Env::loaded('PATH'), 'loaded() ignores the process environment');
         } finally {
             @unlink($tmp);
             Env::reset();
