@@ -105,6 +105,7 @@ final class Studio
             return match ($action) {
                 'overview' => $this->apiOverview(),
                 'routes' => $this->apiRoutes(),
+                'graph' => $this->apiGraph(),
                 'services' => Response::json([
                     'self' => \Lyn\Service\Mesh::selfName(),
                     'services' => \Lyn\Service\Mesh::services(),
@@ -370,6 +371,13 @@ final class Studio
             'refreshMs' => $refreshMs,
             'env' => Env::partlyMasked(),
         ]);
+    }
+
+    /** Components, props, what renders what, and the contexts each component reads or writes. */
+    private function apiGraph(): Response
+    {
+        $this->project->refresh();
+        return Response::json($this->project->graph());
     }
 
     private function apiRoutes(): Response
@@ -1097,6 +1105,13 @@ final class Studio
 
     private static function renderHtml(): string
     {
+        // The component graph view is one file shared by every Lyn port
+        $graph = (string) file_get_contents(__DIR__ . '/studio-graph.js');
+        return str_replace('</body>', "<script>\n" . $graph . "</script>\n</body>", self::page());
+    }
+
+    private static function page(): string
+    {
         return <<<'HTML'
 <!doctype html>
 <html lang="en">
@@ -1190,6 +1205,7 @@ final class Studio
   <nav class="tb-center" aria-label="Primary sections">
     <button class="top-nav active" data-tab="overview">Overview</button>
     <button class="top-nav" data-tab="routes">Routes &amp; RPC</button>
+    <button class="top-nav" data-tab="graph">Components</button>
     <button class="top-nav" data-tab="auth">Auth &amp; Middleware</button>
     <button class="top-nav" data-tab="db">Database</button>
     <button class="top-nav" data-tab="ui">UI &amp; Generator</button>
@@ -1284,11 +1300,23 @@ async function refreshChrome() {
 async function loadTab(tab, sub = null) {
   if (tab === 'overview') return renderOverview(sub || 'summary');
   if (tab === 'routes') return renderRoutes(sub || 'pages');
+  if (tab === 'graph') return renderGraph();
   if (tab === 'auth') return renderAuth(sub || 'impersonation');
   if (tab === 'db') return renderDb(sub || 'tables');
   if (tab === 'ui') return renderUi(sub || 'catalog');
   if (tab === 'profiler') return renderProfiler(sub || 'all');
   if (tab === 'diagnostics') return renderDiagnostics();
+}
+
+// --- COMPONENT GRAPH (the same view in every Lyn port: studio-graph.js) ---
+async function renderGraph() {
+  setSidebar(`<div class="side-group">Components</div><div class="pad muted" style="padding:8px 10px;font-size:12px">Props, what renders what, and who reads or writes each context. Click a box to see its details; scroll to zoom, drag to move.</div>`);
+  setMain('<h1>Component graph <button class="btn sec" onclick="renderGraph()">Refresh</button></h1><div id="lyn-graph"><p class="muted">Reading the project…</p></div>');
+  const data = await api('graph');
+  const box = document.getElementById('lyn-graph');
+  if (!box) return;
+  if (data.error) { box.innerHTML = `<div class="card pad"><span class="badge b-err">Error</span> ${esc(data.error)}</div>`; return; }
+  LynGraph.mount(box, data);
 }
 
 // --- .env values: a secret arrives with its middle hidden; its full value is fetched only for Unmask or Copy ---
