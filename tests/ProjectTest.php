@@ -34,6 +34,7 @@ final class ProjectTest
             $this->testFreeze();
             $this->testCheckReportsServerParameterTypes();
             $this->testEditorTooling();
+            $this->testComponentGraph();
         } finally {
             Loader::use(null);
             ServerRegistry::reset();
@@ -432,6 +433,63 @@ final class ProjectTest
     private function project(array $files): Project
     {
         return $this->projectWithDir($files)[0];
+    }
+
+    /** The graph Lyn Studio draws: props, what renders what (with the props passed), pages, layouts and contexts. */
+    private function testComponentGraph(): void
+    {
+        $dir = $this->tempDir();
+        self::write($dir, [
+            'ui/Components/Card.lyn' => "<?php\nnamespace Pg\\Ui\\Components;\n\nfunction Card(string \$title, ?int \$count = 0, mixed \$children = null): mixed\n{\n    \$locale = \\Lyn\\Context::get('locale');\n    return <div><h2>{\$title}</h2>{\$children}</div>;\n}\n\nfunction Unused(): mixed { return <p>x</p>; }\n",
+            'ui/Pages/Layout.lyn' => "<?php\nnamespace Pg\\Ui\\Pages;\n\nfunction Layout(mixed \$children = null): mixed\n{\n    \$cart = context('cart', []);\n    return <main><span>{count(\$cart)}</span>{\$children}</main>;\n}\n",
+            'ui/Pages/Index.lyn' => "<?php\nnamespace Pg\\Ui\\Pages;\n\nuse function Pg\\Ui\\Components\\Card;\n\nfunction Index(): mixed\n{\n    \$cart = context('cart', []);\n    return (\n        <section>\n            <Card title=\"Cart\" count={count(\$cart)}>\n                <button onClick={() => \$cart[] = 1}>Add</button>\n            </Card>\n            {array_map(fn (\$i) => <Card title={\$i} />, [1, 2])}\n        </section>\n    );\n}\n",
+            'app/boot.php' => "<?php\n\\Lyn\\Context::define('locale', fn () => 'en');\n",
+            'lyn.json' => json_encode(['sources' => ['ui' => 'Pg\\Ui'], 'cache' => 'cache', 'bootstrap' => 'app/boot.php']),
+        ]);
+        $graph = Project::fromConfigFile("{$dir}/lyn.json")->graph();
+        $byId = array_column($graph['components'], null, 'id');
+        Assert::same([], $graph['problems']);
+        $ids = array_keys($byId);
+        sort($ids);
+        Assert::same(['Pg\\Ui\\Components\\Card', 'Pg\\Ui\\Components\\Unused', 'Pg\\Ui\\Pages\\Index', 'Pg\\Ui\\Pages\\Layout'], $ids);
+
+        $card = $byId['Pg\\Ui\\Components\\Card'];
+        Assert::same('component', $card['kind']);
+        Assert::same('ui/Components/Card.lyn', $card['file']);
+        Assert::same(4, $card['line']);
+        Assert::same([
+            ['name' => 'title', 'type' => 'string', 'required' => true, 'default' => null],
+            ['name' => 'count', 'type' => '?int', 'required' => false, 'default' => '0'],
+            ['name' => 'children', 'type' => 'mixed', 'required' => false, 'default' => 'null'],
+        ], $card['props']);
+        Assert::same([['id' => 'server:locale', 'key' => 'locale', 'kind' => 'server', 'access' => 'read']], $card['contexts']);
+
+        $index = $byId['Pg\\Ui\\Pages\\Index'];
+        Assert::same('page', $index['kind']);
+        Assert::same('/', $index['route']);
+        Assert::same(['Pg\\Ui\\Pages\\Layout'], $index['layouts']);
+        Assert::same([
+            ['component' => 'Pg\\Ui\\Components\\Card', 'tag' => 'Card', 'props' => ['title', 'count', 'children'], 'line' => 11],
+            ['component' => 'Pg\\Ui\\Components\\Card', 'tag' => 'Card', 'props' => ['title'], 'line' => 14],
+        ], $index['renders'], 'tags inside {...} count too');
+        Assert::same([['id' => 'client:cart', 'key' => 'cart', 'kind' => 'client', 'access' => 'write', 'variable' => '$cart']], $index['contexts'], 'a handler assigns to it');
+        Assert::same('layout', $byId['Pg\\Ui\\Pages\\Layout']['kind']);
+        Assert::same('read', $byId['Pg\\Ui\\Pages\\Layout']['contexts'][0]['access']);
+
+        $contexts = array_column($graph['contexts'], null, 'id');
+        Assert::same(['client:cart', 'server:locale'], array_keys($contexts));
+        Assert::same('[]', $contexts['client:cart']['default']);
+        Assert::same(['Pg\\Ui\\Pages\\Index'], $contexts['client:cart']['writers']);
+        Assert::same(['Pg\\Ui\\Pages\\Index', 'Pg\\Ui\\Pages\\Layout'], $contexts['client:cart']['readers']);
+        Assert::same(['app/boot.php'], $contexts['server:locale']['writers'], 'the bootstrap file sets it');
+        Assert::same(['Pg\\Ui\\Components\\Card'], $contexts['server:locale']['readers']);
+
+        // A broken file is reported and the rest is still drawn
+        file_put_contents("{$dir}/ui/Components/Broken.lyn", "<?php\nnamespace Pg\\Ui\\Components;\nfunction Broken(): mixed { return <div>; }\n");
+        $graph = Project::fromConfigFile("{$dir}/lyn.json")->graph();
+        Assert::same(1, count($graph['problems']));
+        Assert::same('ui/Components/Broken.lyn', $graph['problems'][0]['file']);
+        Assert::same(4, count($graph['components']));
     }
 
     /**
