@@ -1193,14 +1193,31 @@ final class Studio
   .md a{color:var(--link);text-decoration:none;border-bottom:1px solid rgba(51,102,153,.35)} .md a:hover{border-bottom-color:var(--link)}
   .md blockquote{margin:10px 0;padding:8px 14px;border-left:3px solid var(--accent);background:var(--accent-soft);border-radius:0 3px 3px 0;color:var(--muted)}
   .hl-k{color:var(--hl-k);font-weight:600}.hl-s{color:var(--hl-s)}.hl-v{color:var(--hl-v)}.hl-c{color:var(--hl-c);font-style:italic}.hl-a{color:var(--hl-a);font-weight:600}.hl-n{color:var(--hl-n)}.hl-f{color:var(--hl-f)}.hl-t{color:var(--hl-t)}
-  @media (max-width: 960px){.tb-center{display:none}}
+  /* Menus: the Sections menu replaces the tabs when the bar is narrow; the ⋯ menu holds the less used actions */
+  .tb-drop{position:relative;display:flex;align-items:center}
+  .tb-menu{position:absolute;top:calc(100% + 8px);right:0;min-width:210px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:4px;box-shadow:0 8px 24px rgba(0,0,0,.3);padding:5px;z-index:40;display:flex;flex-direction:column;gap:1px}
+  .tb-menu[hidden]{display:none}
+  .tb-sections .tb-menu{left:0;right:auto}
+  .menu-item{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:none;border:none;color:var(--text);padding:8px 10px;border-radius:3px;font:500 13px/1.2 "Fira Sans",ui-sans-serif,system-ui;text-align:left;text-decoration:none;cursor:pointer;white-space:nowrap}
+  .menu-item:hover,.menu-item:focus-visible{background:var(--accent-soft);outline:none}
+  .menu-item.active{background:var(--side-active);color:var(--side-active-text)}
+  .menu-item .menu-note{color:var(--muted);font-size:12px}
+  .menu-sep{height:1px;background:var(--border);margin:4px 2px}
+  .tb-sections{display:none}
+  #tb-section-btn{max-width:190px;overflow:hidden;text-overflow:ellipsis}
+  @media (max-width: 960px){.tb-center{display:none}.tb-sections{display:flex}}
+  @media (max-width: 560px){.tb-brand .tb-word{display:none}.topbar #tb-user{max-width:90px}.topbar{padding:0 8px}}
 </style>
 </head>
 <body>
 <header class="topbar">
   <div class="tb-left">
     <button class="icon-btn" id="toggle-sidebar" title="Toggle sidebar" aria-label="Toggle sidebar">☰</button>
-    <div class="tb-brand"><span class="php-mark">lyn</span> Studio</div>
+    <div class="tb-brand"><span class="php-mark">lyn</span> <span class="tb-word">Studio</span></div>
+    <div class="tb-drop tb-sections">
+      <button class="pill" id="tb-section-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="tb-section-menu" title="Sections">Overview ▾</button>
+      <div class="tb-menu" id="tb-section-menu" role="menu" hidden></div>
+    </div>
   </div>
   <nav class="tb-center" aria-label="Primary sections">
     <button class="top-nav active" data-tab="overview">Overview</button>
@@ -1214,11 +1231,17 @@ final class Studio
   </nav>
   <div class="tb-right">
     <button class="pill" id="tb-user" onclick="switchTab('auth','impersonation')" title="Account Impersonation">Guest</button>
-    <button class="pill" id="tb-db" onclick="switchTab('db','tables')" title="Database status">DB: —</button>
-    <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme">☀</button>
     <button class="icon-btn" onclick="loadTab(activeTab, activeSub)" title="Refresh active view" aria-label="Refresh">↻</button>
-    <a class="pill" href="/_lyn/admin" title="Application Admin Console">Admin ↗</a>
-    <a class="pill" href="/">App ↗</a>
+    <div class="tb-drop">
+      <button class="icon-btn" id="tb-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="tb-more-menu" title="More" aria-label="More">⋯</button>
+      <div class="tb-menu" id="tb-more-menu" role="menu" hidden>
+        <button class="menu-item" role="menuitem" id="tb-db" onclick="switchTab('db','tables')" title="Database status"><span>Database</span><span class="menu-note" id="tb-db-note">—</span></button>
+        <button class="menu-item" role="menuitem" id="toggle-theme" title="Switch theme" aria-label="Switch theme">Light theme</button>
+        <div class="menu-sep"></div>
+        <a class="menu-item" role="menuitem" href="/_lyn/admin" title="Application Admin Console">Admin console <span>↗</span></a>
+        <a class="menu-item" role="menuitem" href="/">Open the app <span>↗</span></a>
+      </div>
+    </div>
   </div>
 </header>
 <div class="shell">
@@ -1243,7 +1266,10 @@ const cache = {};
 function switchTab(tab, sub = null) {
   activeTab = tab;
   activeSub = sub;
-  document.querySelectorAll('.top-nav').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.top-nav, #tb-section-menu .menu-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  const current = document.querySelector(`.top-nav[data-tab="${tab}"]`);
+  if (current) document.getElementById('tb-section-btn').textContent = current.textContent + ' ▾';
+  closeMenus();
   loadTab(tab, sub);
 }
 window.switchTab = switchTab;
@@ -1251,6 +1277,50 @@ window.switchTab = switchTab;
 document.querySelectorAll('.top-nav').forEach(btn => {
   btn.onclick = () => switchTab(btn.dataset.tab, null);
 });
+
+// The Sections menu lists the same tabs as the bar, which it stands in for when the bar is too narrow
+const sectionMenu = document.getElementById('tb-section-menu');
+document.querySelectorAll('.top-nav').forEach(btn => {
+  const item = document.createElement('button');
+  item.className = 'menu-item' + (btn.classList.contains('active') ? ' active' : '');
+  item.setAttribute('role', 'menuitem');
+  item.dataset.tab = btn.dataset.tab;
+  item.textContent = btn.textContent;
+  item.onclick = () => switchTab(btn.dataset.tab, null);
+  sectionMenu.appendChild(item);
+});
+
+function closeMenus(except) {
+  document.querySelectorAll('.tb-menu').forEach(menu => {
+    if (menu === except) return;
+    menu.hidden = true;
+    const opener = document.querySelector(`[aria-controls="${menu.id}"]`);
+    if (opener) opener.setAttribute('aria-expanded', 'false');
+  });
+}
+document.querySelectorAll('[aria-haspopup="menu"]').forEach(opener => {
+  opener.onclick = (ev) => {
+    ev.stopPropagation();
+    const menu = document.getElementById(opener.getAttribute('aria-controls'));
+    closeMenus(menu);
+    menu.hidden = !menu.hidden;
+    opener.setAttribute('aria-expanded', String(!menu.hidden));
+    if (!menu.hidden) {
+      const first = menu.querySelector('.menu-item.active') || menu.querySelector('.menu-item');
+      if (first) first.focus();
+    }
+  };
+});
+document.addEventListener('click', (ev) => { if (!ev.target.closest('.tb-menu')) closeMenus(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  const open = document.querySelector('.tb-menu:not([hidden])');
+  if (!open) return;
+  closeMenus();
+  const opener = document.querySelector(`[aria-controls="${open.id}"]`);
+  if (opener) opener.focus();
+});
+window.addEventListener('resize', () => closeMenus());
 document.getElementById('toggle-sidebar').onclick = () => {
   document.body.classList.toggle('sidebar-collapsed');
 };
@@ -1259,7 +1329,7 @@ function syncThemeBtn() {
   const isLight = document.documentElement.dataset.theme === 'light';
   const btn = document.getElementById('toggle-theme');
   if (!btn) return;
-  btn.textContent = isLight ? '☾' : '☀';
+  btn.textContent = isLight ? '☾  Dark theme' : '☀  Light theme';
   btn.title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
   btn.setAttribute('aria-label', btn.title);
 }
@@ -1268,6 +1338,7 @@ document.getElementById('toggle-theme').onclick = () => {
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem('lyn_studio_theme', next); } catch {}
   syncThemeBtn();
+  closeMenus();
 };
 syncThemeBtn();
 
@@ -1281,7 +1352,7 @@ function setMain(html) {
 async function refreshChrome() {
   try {
     const [ov, imp] = await Promise.all([api('overview'), api('impersonation')]);
-    document.getElementById('tb-db').textContent = ov.dbConnected ? `${ov.dbDriver} · ${ov.tablesCount} tables` : 'DB: none';
+    document.getElementById('tb-db-note').textContent = ov.dbConnected ? `${ov.dbDriver} · ${ov.tablesCount} tables` : 'none';
     const userEl = document.getElementById('tb-user');
     const u = imp.currentUser;
     if (imp.isImpersonating && u) {

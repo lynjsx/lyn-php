@@ -1901,7 +1901,22 @@ final class AdminPanel
   .pager{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;border-top:1px solid var(--border);font-size:12px;color:var(--muted);gap:10px;flex-wrap:wrap}
   a{color:var(--link);text-decoration:none}
   a:hover{text-decoration:underline}
-  @media (max-width: 960px){.tb-center{display:none}.bar-row{grid-template-columns:110px 1fr 64px}}
+  /* Menus: the Sections menu replaces the tabs when the bar is narrow; the ⋯ menu holds the less used actions */
+  .tb-drop{position:relative;display:flex;align-items:center}
+  .tb-menu{position:absolute;top:calc(100% + 8px);right:0;min-width:220px;max-height:calc(100vh - var(--topbar-h) - 20px);overflow-y:auto;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:4px;box-shadow:0 8px 24px rgba(0,0,0,.3);padding:5px;z-index:40;display:flex;flex-direction:column;gap:1px}
+  .tb-menu[hidden]{display:none}
+  .tb-sections .tb-menu{left:0;right:auto}
+  .menu-item{display:flex;align-items:center;gap:9px;width:100%;background:none;border:none;color:var(--text);padding:8px 10px;border-radius:3px;font:500 13px/1.2 "Fira Sans",ui-sans-serif,system-ui;text-align:left;text-decoration:none;cursor:pointer;white-space:nowrap}
+  .menu-item:hover,.menu-item:focus-visible{background:var(--accent-soft);outline:none}
+  .menu-item.active{background:var(--side-active);color:var(--side-active-text)}
+  .menu-item .menu-note,.menu-item .top-count{margin-left:auto;color:var(--muted);font-size:12px}
+  .menu-item.active .menu-note,.menu-item.active .top-count{color:inherit}
+  .menu-sep{height:1px;background:var(--border);margin:4px 2px}
+  .tb-sections{display:none}
+  #tb-section-btn{max-width:190px;overflow:hidden;text-overflow:ellipsis}
+  #tb-user{max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  @media (max-width: 960px){.tb-center{display:none}.tb-sections{display:flex}.bar-row{grid-template-columns:110px 1fr 64px}}
+  @media (max-width: 560px){#tb-title{display:none}#tb-user{max-width:90px}.topbar{padding:0 8px}}
 </style>
 </head>
 <body>
@@ -1911,14 +1926,13 @@ final class AdminPanel
       <svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
     </button>
     <div class="tb-brand"><span class="php-mark">lyn</span> <span id="tb-title">__ADMIN_TITLE__</span></div>
+    <div class="tb-drop tb-sections">
+      <button class="pill" id="tb-section-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="tb-section-menu" title="Sections">Overview ▾</button>
+      <div class="tb-menu" id="tb-section-menu" role="menu" hidden></div>
+    </div>
   </div>
   <nav class="tb-center" id="top-tabs" aria-label="Admin groups"></nav>
   <div class="tb-right">
-    <button class="pill" id="tb-count" onclick="switchTab('overview', null)" title="Discovered admin items">—</button>
-    <button class="pill" id="btn-docs" onclick="switchTab('docs', 'quickstart')" title="Admin Console Documentation">
-      <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-      <span>Docs</span>
-    </button>
     <span class="pill" id="tb-user" title="Active admin session">Local Dev</span>
     <button class="pill" id="btn-logout" style="display:none" title="Sign out of Admin Console">
       <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -1928,18 +1942,20 @@ final class AdminPanel
       <svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
       <span>Sign In</span>
     </a>
-    <a class="pill" id="tb-studio" href="/_lyn/studio" style="display:none">
-      <span>Studio</span>
-      <svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-    </a>
-    <button class="icon-btn" id="toggle-theme" title="Switch theme" aria-label="Switch theme"></button>
     <button class="icon-btn" id="btn-refresh" title="Refresh active view" aria-label="Refresh">
       <svg class="ico" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
     </button>
-    <a class="pill" href="/">
-      <span>App</span>
-      <svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
-    </a>
+    <div class="tb-drop">
+      <button class="icon-btn" id="tb-more-btn" aria-haspopup="menu" aria-expanded="false" aria-controls="tb-more-menu" title="More" aria-label="More">⋯</button>
+      <div class="tb-menu" id="tb-more-menu" role="menu" hidden>
+        <button class="menu-item" role="menuitem" id="tb-count-item" onclick="switchTab('overview', null)" title="Discovered admin items"><span>Overview</span><span class="menu-note" id="tb-count">—</span></button>
+        <button class="menu-item" role="menuitem" id="btn-docs" onclick="switchTab('docs', 'quickstart')" title="Admin Console Documentation"><svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg><span>Docs</span></button>
+        <button class="menu-item" role="menuitem" id="toggle-theme" title="Switch theme" aria-label="Switch theme"></button>
+        <div class="menu-sep"></div>
+        <a class="menu-item" role="menuitem" id="tb-studio" href="/_lyn/studio" style="display:none"><span>Lyn Studio</span><span class="menu-note"><svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></span></a>
+        <a class="menu-item" role="menuitem" href="/"><span>Open the app</span><span class="menu-note"><svg class="ico" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg></span></a>
+      </div>
+    </div>
   </div>
 </header>
 <div class="shell">
@@ -2060,7 +2076,7 @@ function syncThemeBtn() {
   const isLight = document.documentElement.dataset.theme === 'light';
   const btn = document.getElementById('toggle-theme');
   if (!btn) return;
-  btn.innerHTML = svgIcon(isLight ? 'moon' : 'sun', 14);
+  btn.innerHTML = svgIcon(isLight ? 'moon' : 'sun', 14) + `<span>${isLight ? 'Dark theme' : 'Light theme'}</span>`;
   btn.title = isLight ? 'Switch to dark theme' : 'Switch to light theme';
   btn.setAttribute('aria-label', btn.title);
 }
@@ -2069,8 +2085,41 @@ document.getElementById('toggle-theme').onclick = () => {
   document.documentElement.dataset.theme = next;
   try { localStorage.setItem('lyn_studio_theme', next); } catch {}
   syncThemeBtn();
+  closeMenus();
 };
 syncThemeBtn();
+
+function closeMenus(except) {
+  document.querySelectorAll('.tb-menu').forEach(menu => {
+    if (menu === except) return;
+    menu.hidden = true;
+    const opener = document.querySelector(`[aria-controls="${menu.id}"]`);
+    if (opener) opener.setAttribute('aria-expanded', 'false');
+  });
+}
+document.querySelectorAll('[aria-haspopup="menu"]').forEach(opener => {
+  opener.onclick = (ev) => {
+    ev.stopPropagation();
+    const menu = document.getElementById(opener.getAttribute('aria-controls'));
+    closeMenus(menu);
+    menu.hidden = !menu.hidden;
+    opener.setAttribute('aria-expanded', String(!menu.hidden));
+    if (!menu.hidden) {
+      const first = menu.querySelector('.menu-item.active') || menu.querySelector('.menu-item');
+      if (first) first.focus();
+    }
+  };
+});
+document.addEventListener('click', (ev) => { if (!ev.target.closest('.tb-menu')) closeMenus(); });
+document.addEventListener('keydown', (ev) => {
+  if (ev.key !== 'Escape') return;
+  const open = document.querySelector('.tb-menu:not([hidden])');
+  if (!open) return;
+  closeMenus();
+  const opener = document.querySelector(`[aria-controls="${open.id}"]`);
+  if (opener) opener.focus();
+});
+window.addEventListener('resize', () => closeMenus());
 
 document.getElementById('toggle-sidebar').onclick = () => {
   document.body.classList.toggle('sidebar-collapsed');
@@ -2115,11 +2164,16 @@ function renderTopTabs() {
   html += `<button class="top-nav ${activeTab === 'rbac' ? 'active' : ''}" data-tab="rbac" onclick="switchTab('rbac', 'roles')">${svgIcon('shield', 14)}<span>Access Control</span><span class="top-count">${rbacSum.roles}</span></button>`;
   html += `<button class="top-nav ${activeTab === 'docs' ? 'active' : ''}" data-tab="docs" onclick="switchTab('docs', 'quickstart')">${svgIcon('book', 14)}<span>Docs</span></button>`;
   nav.innerHTML = html;
+  // The Sections menu lists the same tabs, standing in for the bar when it is too narrow
+  const menu = document.getElementById('tb-section-menu');
+  menu.innerHTML = html.replace(/class="top-nav /g, 'role="menuitem" class="menu-item ');
+  const current = nav.querySelector('.top-nav.active span');
+  document.getElementById('tb-section-btn').textContent = (current ? current.textContent : 'Sections') + ' ▾';
 
   document.getElementById('tb-title').textContent = schema.title || 'Lyn Admin';
   document.getElementById('tb-count').textContent = `${schema.counts.total} item${schema.counts.total === 1 ? '' : 's'} · ${schema.counts.groups} tab${schema.counts.groups === 1 ? '' : 's'}`;
   const docsBtn = document.getElementById('btn-docs');
-  if (docsBtn) docsBtn.style.background = activeTab === 'docs' ? 'var(--tb-active)' : '';
+  if (docsBtn) docsBtn.classList.toggle('active', activeTab === 'docs');
   const u = schema.user;
   document.getElementById('tb-user').textContent = u ? ((u.name || u.email || ('#' + u.id)) + (u.role ? ` (${u.role})` : '')) : (schema.mode === 'dev-loopback' ? 'Local Dev' : 'Admin');
   document.getElementById('btn-logout').style.display = schema.loggedIn ? 'inline-flex' : 'none';
@@ -2127,7 +2181,7 @@ function renderTopTabs() {
   const studioEl = document.getElementById('tb-studio');
   if (schema.studioUrl) {
     studioEl.href = schema.studioUrl;
-    studioEl.style.display = 'inline-flex';
+    studioEl.style.display = 'flex';
   } else {
     studioEl.style.display = 'none';
   }
@@ -2143,6 +2197,7 @@ function syncHash() {
 function switchTab(tab, sub = null) {
   activeTab = tab;
   activeSub = sub;
+  closeMenus();
   syncHash();
   renderTopTabs();
   renderCurrentView();

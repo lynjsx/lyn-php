@@ -48,6 +48,8 @@ final class StudioAndScaffoldTest
             Assert::same(200, $ui->status, 'Studio HTML served in dev');
             Assert::contains('Lyn Studio', $ui->body, 'Studio title present');
             Assert::contains('id="toggle-theme"', $ui->body, 'Studio theme toggle button present');
+            Assert::contains('id="tb-section-menu"', $ui->body, 'Studio has a Sections menu for a narrow bar');
+            Assert::contains('id="tb-more-menu"', $ui->body, 'Studio groups the less used actions in a menu');
             Assert::contains(':root[data-theme="light"]', $ui->body, 'Studio light theme palette present');
 
             // Overview masks secrets and includes component counts & last compile speed

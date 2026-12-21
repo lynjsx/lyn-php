@@ -17,7 +17,7 @@ vendor/bin/lyn serve
 
 Full interactive documentation is built right into `/_lyn/admin` and accessible from every screen:
 
-- **Topbar `Docs` tab & pill button** (`/_lyn/admin#docs/quickstart`) — opens the searchable 9-guide reference covering Quickstart & Architecture, Discovery & Live Inspector, `#[Admin]` & PHP API Reference, Groups/Tabs & interactive click-to-copy 23-icon SVG Gallery, Panel Types & Return Shapes (with live semantic badge preview), Forms/Fields & Validation, CSV Import & Export, Permissions & RBAC, and Login/Auth/Troubleshooting.
+- **Topbar `Docs` tab & menu item** (`/_lyn/admin#docs/quickstart`) — opens the searchable 9-guide reference covering Quickstart & Architecture, Discovery & Live Inspector, `#[Admin]` & PHP API Reference, Groups/Tabs & interactive click-to-copy 23-icon SVG Gallery, Panel Types & Return Shapes (with live semantic badge preview), Forms/Fields & Validation, CSV Import & Export, Permissions & RBAC, and Login/Auth/Troubleshooting.
 - **Fixed bottom `Documentation` dock on every tab** — keeps the `Documentation` label pinned at the bottom of the left sidebar with all 9 Docs sub-tabs right below it across Overview, Group tabs, Access Control, and Docs.
 - **Contextual `Tab Docs` button in every Group Tab** — click **Tab Docs** in any group tab header (or the compact **Tab Docs** pill in the sidebar `Documentation` header) to expand an inline guide showing that tab's `Admin::group(...)` snippet, live discovery breakdown of every panel inside that tab, quick links to matching panel-type docs, and copyable boilerplate targeting that exact group.
 
@@ -305,7 +305,7 @@ When an `Admin::TABLE` and an `Admin::IMPORT` share the same `group`, the table 
 
 ## 7. Built-in Login, Localhost Picker & Production Security
 
-`/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with brute-force rate limiting per address (`10` attempts / `60s`; an IPv6 `/64` network counts as one address) and per account (`20` attempts / `5 min` from addresses that haven't signed in to it in the last 30 days), session regeneration, and a Sign Out button in the topbar.
+`/_lyn/admin` includes a zero-dependency, Studio-styled login page (`/_lyn/admin/login`, `POST /_lyn/admin/api/login`, `POST /_lyn/admin/api/logout`) with brute-force rate limiting per address (`10` attempts / `60s`; an IPv6 `/64` network counts as one address) and per account (`20` attempts / `5 min` from addresses that haven't signed in to it in the last 30 days), session regeneration, and a Sign Out button in the topbar. When the window is narrower than 960px the group tabs fold into a **Sections ▾** menu; the item count, Docs, the theme switch, **Lyn Studio ↗** and **Open the app ↗** are always in the **⋯** menu, while the user, Sign In/Out and Refresh stay on the bar.
 
 Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `$app->admin(authenticate: fn (string $email, string $password, Request $req): array|bool|null => ...)`
