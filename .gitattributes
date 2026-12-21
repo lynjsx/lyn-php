@@ -5,7 +5,6 @@
 /bench export-ignore
 /devtools export-ignore
 /docs/site export-ignore
-/editors export-ignore
 /examples export-ignore
 /feedback export-ignore
 /hmr export-ignore

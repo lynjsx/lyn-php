@@ -124,7 +124,7 @@ and components that use it report that the file they need is broken.
 
 ## Editors
 
-The VS Code extension (`editors/vscode`) checks the file you're typing in against the whole project, before you
+The VS Code extension ([lynjsx/lyn-vscode](https://github.com/lynjsx/lyn-vscode)) checks the file you're typing in against the whole project, before you
 save: an unknown prop on another team's component is underlined as you type it. Go to definition jumps across
 files and namespaces, and hovering a component shows its props and the file it's declared in. It keeps its own
 cache, so it never fights with a running dev server.
