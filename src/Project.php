@@ -5,6 +5,9 @@ declare(strict_types=1);
 namespace Lyn;
 
 use FilesystemIterator;
+use Closure;
+use Lyn\Compiler\Ast\JsxElementNode;
+use Lyn\Compiler\Ast\JsxExprNode;
 use Lyn\Compiler\CompileError;
 use Lyn\Compiler\FileCompiler;
 use Lyn\Compiler\Project\CompileSession;
@@ -652,6 +655,257 @@ final class Project implements SymbolSource
         }
         ksort($out);
         return $out;
+    }
+
+    /**
+     * The component graph Lyn Studio draws: every component with its props, the components it renders (and the
+     * props it passes them), the pages and layouts, and the contexts each component reads or writes: shared
+     * browser state (context('key')) and request values on the server (Context::get('key')).
+     *
+     * @return array{components: list<array<string, mixed>>, contexts: list<array<string, mixed>>, problems: list<array{file: string, line: int, message: string}>}
+     */
+    public function graph(): array
+    {
+        $table = $this->tableOrRefresh();
+        $session = new CompileSession($table, fn (string $p): SourceUnit => $this->unit($p), $this->display(...));
+        $pages = [];
+        $layoutsOf = [];
+        $layouts = [];
+        try {
+            foreach ($this->routes()->all() as $route) {
+                $pages[$route->component] = $route->path;
+                $layoutsOf[$route->component] = $route->layouts;
+                foreach ($route->layouts as $layout) {
+                    $layouts[$layout] = true;
+                }
+            }
+        } catch (\Throwable) {
+            // a broken route table still leaves the components to draw
+        }
+
+        $components = [];
+        $contexts = [];
+        $problems = [];
+        $useContext = static function (string $kind, string $key, string $who, string $access, ?string $default = null) use (&$contexts): void {
+            $id = $kind . ':' . $key;
+            $contexts[$id] ??= ['id' => $id, 'key' => $key, 'kind' => $kind, 'default' => null, 'readers' => [], 'writers' => []];
+            if ($default !== null && $contexts[$id]['default'] === null) {
+                $contexts[$id]['default'] = $default;
+            }
+            $list = $access === 'write' ? 'writers' : 'readers';
+            if (!in_array($who, $contexts[$id][$list], true)) {
+                $contexts[$id][$list][] = $who;
+            }
+        };
+
+        foreach ($this->files() as $path) {
+            $file = $this->display($path);
+            try {
+                $unit = $this->unit($path);
+            } catch (CompileError $e) {
+                $problems[] = ['file' => $file, 'line' => $this->located($e, $path)->sourceLine ?? 0, 'message' => $e->getMessage()];
+                continue;
+            } catch (RuntimeException $e) {
+                $problems[] = ['file' => $file, 'line' => 0, 'message' => $e->getMessage()];
+                continue;
+            }
+            $analysed = [];
+            try {
+                foreach ((new \Lyn\Compiler\ComponentAnalyzer())->analyzeFile($unit->template, $unit->toSource(...))['components'] as $def) {
+                    $analysed[strtolower($def->name)] = $def;
+                }
+            } catch (CompileError $e) {
+                $problems[] = ['file' => $file, 'line' => CompileError::lineColumn($unit->source, $e->offset ?? 0)[0], 'message' => $e->getMessage()];
+            }
+            $resolver = $session->resolverFor($unit);
+
+            foreach ($unit->declarations as $decl) {
+                $fqn = $unit->qualify($decl['name']);
+                $from = $unit->toSource($decl['startOffset']);
+                $to = $unit->toSource($decl['endOffset']);
+                $text = substr($unit->source, $from, max(0, $to - $from));
+                // Request values on the server: any function can read or set them
+                foreach (self::serverContextUses($text) as [$key, $access]) {
+                    $useContext('server', $key, $fqn, $access);
+                }
+                if (!$decl['isComponent']) {
+                    continue;
+                }
+
+                $renders = [];
+                foreach ($unit->nodes as $k => $root) {
+                    $at = $unit->placeholders[$k][0] ?? -1;
+                    if ($at < $decl['startOffset'] || $at > $decl['endOffset']) {
+                        continue;
+                    }
+                    self::componentTags($root, static function (JsxElementNode $tag) use (&$renders, $resolver, $unit): void {
+                        $symbol = $resolver->resolve($tag->tag);
+                        $props = [];
+                        foreach ($tag->attributes as $attr) {
+                            $props[] = $attr->name;
+                        }
+                        if ($tag->children !== []) {
+                            $props[] = 'children';
+                        }
+                        $renders[] = [
+                            'component' => $symbol !== null && $symbol->isComponent() ? $symbol->fqn : null,
+                            'tag' => $tag->tag,
+                            'props' => array_values(array_unique($props)),
+                            'line' => CompileError::lineColumn($unit->source, $tag->offset)[0],
+                        ];
+                    });
+                }
+
+                $uses = [];
+                $def = $analysed[strtolower($decl['name'])] ?? null;
+                foreach ($def?->contexts ?? [] as $var => $key) {
+                    $default = preg_match('/\$' . preg_quote((string) $var, '/') . '\s*=\s*context\(\s*([\'"])' . preg_quote($key, '/') . '\1\s*,\s*(.+?)\);/s', $text, $m) ? trim($m[2]) : null;
+                    $access = self::writesVariable($text, (string) $var) ? 'write' : 'read';
+                    $useContext('client', $key, $fqn, 'read', $default);
+                    if ($access === 'write') {
+                        $useContext('client', $key, $fqn, 'write');
+                    }
+                    $uses[] = ['id' => 'client:' . $key, 'key' => $key, 'kind' => 'client', 'access' => $access, 'variable' => '$' . $var];
+                }
+                foreach (self::serverContextUses($text) as [$key, $access]) {
+                    $uses[] = ['id' => 'server:' . $key, 'key' => $key, 'kind' => 'server', 'access' => $access];
+                }
+
+                $symbol = $table->get($fqn);
+                $components[] = [
+                    'id' => $fqn,
+                    'name' => $decl['name'],
+                    'file' => $file,
+                    'line' => CompileError::lineColumn($unit->source, $unit->toSource($decl['nameOffset']))[0],
+                    'kind' => isset($pages[$fqn]) ? 'page' : (isset($layouts[$fqn]) ? 'layout' : 'component'),
+                    'route' => $pages[$fqn] ?? null,
+                    'layouts' => $layoutsOf[$fqn] ?? [],
+                    'props' => self::graphProps($symbol?->params ?? $decl['params'], $decl['signatureParams']),
+                    'renders' => $renders,
+                    'contexts' => $uses,
+                ];
+            }
+        }
+
+        // What the bootstrap file sets for every request
+        if ($this->bootstrap !== null && is_file($this->bootstrap)) {
+            foreach (self::serverContextUses((string) file_get_contents($this->bootstrap)) as [$key, $access]) {
+                $useContext('server', $key, $this->display($this->bootstrap), $access);
+            }
+        }
+
+        usort($components, static fn (array $a, array $b): int => [$a['file'], $a['line']] <=> [$b['file'], $b['line']]);
+        ksort($contexts);
+        return ['components' => $components, 'contexts' => array_values($contexts), 'problems' => $problems];
+    }
+
+    /** Calls $visit for every component tag in a JSX tree, nested ones (in attributes and {...}) included. */
+    private static function componentTags(JsxElementNode|JsxExprNode $node, Closure $visit): void
+    {
+        if ($node instanceof JsxExprNode) {
+            foreach ($node->nestedJsx as $nested) {
+                self::componentTags($nested, $visit);
+            }
+            return;
+        }
+        if ($node->isComponent) {
+            $visit($node);
+        }
+        foreach ($node->attributes as $attr) {
+            if ($attr->expr !== null) {
+                self::componentTags($attr->expr, $visit);
+            }
+        }
+        foreach ($node->children as $child) {
+            if ($child instanceof JsxElementNode || $child instanceof JsxExprNode) {
+                self::componentTags($child, $visit);
+            }
+        }
+    }
+
+    /**
+     * @param list<array<string, mixed>> $params
+     * @return list<array{name: string, type: string, required: bool, default: ?string}>
+     */
+    private static function graphProps(array $params, string $signature): array
+    {
+        $defaults = [];
+        foreach (self::splitTopLevel($signature) as $part) {
+            if (preg_match('/\$([A-Za-z_]\w*)\s*=\s*(.+)$/s', trim($part), $m)) {
+                $defaults[$m[1]] = trim($m[2]);
+            }
+        }
+        $out = [];
+        foreach ($params as $param) {
+            $name = (string) $param['name'];
+            $type = (string) ($param['type'] ?? '');
+            $out[] = [
+                'name' => $name,
+                'type' => ($param['nullable'] ?? false) && $type !== '' && !str_starts_with($type, '?') && $type !== 'mixed' ? '?' . $type : $type,
+                'required' => !($param['optional'] ?? false) && !($param['variadic'] ?? false),
+                'default' => $defaults[$name] ?? null,
+            ];
+        }
+        return $out;
+    }
+
+    /** @return list<string> the parts of a parameter list, split at commas outside brackets and strings */
+    private static function splitTopLevel(string $list): array
+    {
+        $parts = [];
+        $depth = 0;
+        $quote = null;
+        $current = '';
+        $len = strlen($list);
+        for ($i = 0; $i < $len; $i++) {
+            $c = $list[$i];
+            if ($quote !== null) {
+                $current .= $c;
+                if ($c === '\\' && $i + 1 < $len) {
+                    $current .= $list[++$i];
+                } elseif ($c === $quote) {
+                    $quote = null;
+                }
+                continue;
+            }
+            if ($c === '"' || $c === "'") {
+                $quote = $c;
+            } elseif ($c === '(' || $c === '[' || $c === '{') {
+                $depth++;
+            } elseif ($c === ')' || $c === ']' || $c === '}') {
+                $depth--;
+            } elseif ($c === ',' && $depth === 0) {
+                $parts[] = $current;
+                $current = '';
+                continue;
+            }
+            $current .= $c;
+        }
+        if (trim($current) !== '') {
+            $parts[] = $current;
+        }
+        return $parts;
+    }
+
+    /** Whether code assigns to $name after declaring it (in a handler: $cart[$id] = ..., $n++, $s .= ...). */
+    private static function writesVariable(string $code, string $name): bool
+    {
+        $v = preg_quote($name, '/');
+        $assign = '/(?<![\w$])\$' . $v . '\b(?:\s*\[[^\]\n]*\])*\s*(?:\?\?|\*\*|[-+*\/.%|&^])?=(?![=>])/';
+        $count = preg_match_all($assign, $code);
+        return $count > 1 || preg_match('/(?<![\w$])\$' . $v . '\b(?:\s*\[[^\]\n]*\])*\s*(?:\+\+|--)|(?:\+\+|--)\s*\$' . $v . '\b/', $code) === 1;
+    }
+
+    /** @return list<array{0: string, 1: string}> [key, read|write] for each Context::get/set/define/... with a literal key */
+    private static function serverContextUses(string $code): array
+    {
+        $out = [];
+        if (preg_match_all('/\bContext::(get|has|set|define|forget)\(\s*([\'"])([^\'"]+)\2/', $code, $all, PREG_SET_ORDER)) {
+            foreach ($all as $m) {
+                $out[$m[3] . '|' . ($m[1] === 'get' || $m[1] === 'has' ? 'read' : 'write')] = [$m[3], $m[1] === 'get' || $m[1] === 'has' ? 'read' : 'write'];
+            }
+        }
+        return array_values($out);
     }
 
     /**

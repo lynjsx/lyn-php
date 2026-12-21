@@ -67,6 +67,15 @@ final class StudioAndScaffoldTest
             Assert::true(count($rtData['pages']) >= 3, 'Studio lists scaffolded pages');
             Assert::true(count($rtData['serverFunctions']) >= 2, 'Studio lists scaffolded server functions');
 
+            // Component graph: the shared view is in the page, and the endpoint draws the scaffolded app
+            Assert::contains('data-tab="graph"', $ui->body, 'Studio has the Components tab');
+            Assert::contains('window.LynGraph = { mount, layout };', $ui->body, 'Studio page carries the shared graph view');
+            $graph = $devApp->handle('GET', Studio::PREFIX . '/api/graph');
+            Assert::same(200, $graph->status, 'Studio graph 200');
+            $graphData = json_decode($graph->body, true);
+            Assert::true(count(array_filter($graphData['components'], static fn (array $c): bool => $c['kind'] === 'page')) >= 3, 'Studio graph has the scaffolded pages');
+            Assert::true(is_array($graphData['contexts']) && $graphData['problems'] === [], 'Studio graph has contexts and no problems');
+
             // Security: mutating Studio endpoints require POST + X-Lyn-Studio: 1 + same-origin
             $badMethod = $devApp->handle('GET', Studio::PREFIX . '/api/migrations/run');
             Assert::same(405, $badMethod->status, 'Studio mutation rejects GET');
