@@ -337,7 +337,7 @@ final class CacheTest
         if ($node === '') {
             return;
         }
-        $page = escapeshellarg(dirname(__DIR__) . '/src/Admin/AdminPanel.php');
+        $page = escapeshellarg(dirname(__DIR__) . '/src/Dev/ui/admin.html');
         $out = shell_exec(escapeshellarg($node) . ' ' . escapeshellarg(__DIR__ . '/js/admin-columns.js') . " < {$page}");
         Assert::same([['id', 'email', 'hash', 'tokens_used'], ['id', 'email', 'api_token', 'hash', 'tokens_used']], json_decode((string) $out, true));
     }

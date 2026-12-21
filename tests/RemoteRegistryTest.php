@@ -176,7 +176,7 @@ PHP;
                 'content-type' => 'application/json',
             ], json_encode(['file' => 'components/StatusBadge.lyn', 'repo' => 'lynjsx/php-components']), [], '127.0.0.1'));
             Assert::same(200, $instResp->status, 'Studio ui/remote/install 200');
-            $installedPath = $dir . '/ui/Components/StatusBadge.lyn';
+            $installedPath = $dir . '/ui/components/StatusBadge.lyn';
             Assert::true(is_file($installedPath), 'StatusBadge.lyn installed');
             Assert::contains('namespace App\\Ui\\Components;', (string) file_get_contents($installedPath), 'namespace rewritten');
             Assert::same([], $project->check(), 'installed remote component passes lyn check');
@@ -197,7 +197,7 @@ PHP;
             Assert::same([], array_values(array_filter($asked, static fn (string $u): bool => str_contains($u, '/commits/'))), 'no branch lookup for a pinned install');
             Assert::true($asked !== [] && array_filter($asked, static fn (string $u): bool => str_contains($u, $sha)) !== [], 'fetched at the commit');
             $lockNow = json_decode((string) file_get_contents($dir . '/' . RemoteRegistry::LOCK_FILE), true);
-            Assert::same('main', $lockNow['components']['ui/Components/StatusBadge.lyn']['branch'] ?? null, 'the lock keeps the branch name');
+            Assert::same('main', $lockNow['components']['ui/components/StatusBadge.lyn']['branch'] ?? null, 'the lock keeps the branch name');
             RemoteRegistry::setFetcher($fetcher);
 
             $this->lockFile($dir, $sha, $badgeSrc, $fetcher);
@@ -286,7 +286,7 @@ PHP;
         $lockFile = $dir . '/lyn-ui.lock.json';
         Assert::true(is_file($lockFile), 'Studio install wrote lyn-ui.lock.json at the project root');
         $lock = json_decode((string) file_get_contents($lockFile), true);
-        $entry = $lock['components']['ui/Components/StatusBadge.lyn'] ?? null;
+        $entry = $lock['components']['ui/components/StatusBadge.lyn'] ?? null;
         Assert::true(is_array($entry), 'keyed by the installed path, relative to the project');
         Assert::same(1, $lock['lockfileVersion']);
         Assert::same('lynjsx/php-components', $entry['repo']);
@@ -294,7 +294,7 @@ PHP;
         Assert::same($sha, $entry['commit'], 'the commit it came from');
         Assert::same('components/StatusBadge.lyn', $entry['file']);
         Assert::same(hash('sha256', $badgeSrc), $entry['sourceSha256'], 'the hash of the fetched source');
-        Assert::same(hash_file('sha256', $dir . '/ui/Components/StatusBadge.lyn'), $entry['sha256'], 'the hash of the installed file');
+        Assert::same(hash_file('sha256', $dir . '/ui/components/StatusBadge.lyn'), $entry['sha256'], 'the hash of the installed file');
         Assert::same([], RemoteRegistry::verifyLock($lockFile), 'installed files match the lock');
 
         // A commit SHA as the branch: no lookup, the files of exactly that commit
@@ -303,16 +303,16 @@ PHP;
             $calls[] = $url;
             return $fetcher($url);
         });
-        $pinned = RemoteRegistry::installPinned('components/StatusBadge.lyn', $dir . '/ui/Components', 'App\\Ui\\Components', branch: strtoupper($sha), overwrite: true);
+        $pinned = RemoteRegistry::installPinned('components/StatusBadge.lyn', $dir . '/ui/components', 'App\\Ui\\Components', branch: strtoupper($sha), overwrite: true);
         Assert::same(["https://raw.githubusercontent.com/lynjsx/php-components/{$sha}/components/StatusBadge.lyn"], $calls, 'a SHA is fetched by, not resolved');
         Assert::same($sha, $pinned['commit']);
         Assert::same($lockFile, $pinned['lockFile']);
-        Assert::same($dir . '/ui/Components/StatusBadge.lyn', $pinned['path']);
+        Assert::same($dir . '/ui/components/StatusBadge.lyn', $pinned['path']);
 
         // The same commit serving other bytes: refused, nothing written
         $before = (string) file_get_contents($pinned['path']);
         RemoteRegistry::setFetcher(static fn (string $url): array => ['status' => 200, 'body' => str_replace("'ok'", "'pwned'", $badgeSrc)]);
-        Assert::throws(static fn () => RemoteRegistry::install('components/StatusBadge.lyn', $dir . '/ui/Components', branch: $sha, overwrite: true), "doesn't match the sha256");
+        Assert::throws(static fn () => RemoteRegistry::install('components/StatusBadge.lyn', $dir . '/ui/components', branch: $sha, overwrite: true), "doesn't match the sha256");
         Assert::same($before, (string) file_get_contents($pinned['path']), 'the installed file is untouched');
 
         // The branch moved to a new commit with new code: installs, and the lock records the new commit
@@ -321,8 +321,8 @@ PHP;
         RemoteRegistry::setFetcher(static fn (string $url): array => str_ends_with($url, '/commits/main')
             ? ['status' => 200, 'body' => json_encode(['sha' => $next])]
             : ['status' => 200, 'body' => $newSrc]);
-        RemoteRegistry::install('components/StatusBadge.lyn', $dir . '/ui/Components', overwrite: true);
-        $entry = json_decode((string) file_get_contents($lockFile), true)['components']['ui/Components/StatusBadge.lyn'];
+        RemoteRegistry::install('components/StatusBadge.lyn', $dir . '/ui/components', overwrite: true);
+        $entry = json_decode((string) file_get_contents($lockFile), true)['components']['ui/components/StatusBadge.lyn'];
         Assert::same($next, $entry['commit'], 'the lock follows the newly installed commit');
         Assert::same(hash('sha256', $newSrc), $entry['sourceSha256']);
 
@@ -331,8 +331,8 @@ PHP;
         RemoteRegistry::setFetcher(static fn (string $url): array => ['status' => 200, 'body' => $bundle]);
         $other = $dir . '/storage/ui.lock.json';
         @mkdir(dirname($other), 0775, true);
-        $chip = RemoteRegistry::installPinned('bundles/Chip.lyn-ui.json', $dir . '/ui/Components', branch: $sha, lockFile: $other);
-        Assert::same($dir . '/ui/Components/Chip.lyn', $chip['path']);
+        $chip = RemoteRegistry::installPinned('bundles/Chip.lyn-ui.json', $dir . '/ui/components', branch: $sha, lockFile: $other);
+        Assert::same($dir . '/ui/components/Chip.lyn', $chip['path']);
         $otherLock = json_decode((string) file_get_contents($other), true);
         $chipEntry = array_values($otherLock['components'])[0] ?? [];
         Assert::same(['bundles/Chip.lyn-ui.json', hash('sha256', $bundle)], [$chipEntry['file'] ?? null, $chipEntry['sourceSha256'] ?? null], 'bundle recorded');
@@ -340,13 +340,13 @@ PHP;
 
         // verifyLock: an edited file, a deleted one
         file_put_contents($pinned['path'], "<?php\n// edited\n", FILE_APPEND);
-        Assert::same(['ui/Components/StatusBadge.lyn' => 'modified'], RemoteRegistry::verifyLock($lockFile));
+        Assert::same(['ui/components/StatusBadge.lyn' => 'modified'], RemoteRegistry::verifyLock($lockFile));
         unlink($pinned['path']);
-        Assert::same(['ui/Components/StatusBadge.lyn' => 'missing'], RemoteRegistry::verifyLock($lockFile));
+        Assert::same(['ui/components/StatusBadge.lyn' => 'missing'], RemoteRegistry::verifyLock($lockFile));
 
         // A lock file that isn't one is never overwritten
         file_put_contents($other, 'not json');
-        Assert::throws(static fn () => RemoteRegistry::install('bundles/Chip.lyn-ui.json', $dir . '/ui/Components', branch: $sha, overwrite: true, lockFile: $other), 'is not a Lyn UI lock file');
+        Assert::throws(static fn () => RemoteRegistry::install('bundles/Chip.lyn-ui.json', $dir . '/ui/components', branch: $sha, overwrite: true, lockFile: $other), 'is not a Lyn UI lock file');
         Assert::same('not json', (string) file_get_contents($other));
     }
 

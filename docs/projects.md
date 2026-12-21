@@ -70,3 +70,11 @@ it meant. New, all optional: `name`, `components`, `public`, `database`, `migrat
 may be left out when the sources are in `ui/` with the namespace `App\Ui`. `lyn new` writes the lowercase
 folders; the api preset's endpoints moved from `ui/Api` (`App\Api\Api`) to `ui/api` (`App\Ui\Api`), and its
 database from `database/api.sqlite` to `database/app.sqlite`.
+
+**Studio and the Admin Console are shared files (lyn-php 0.14).** Their pages moved out of the PHP classes into
+`src/Dev/ui/` (`studio.html`, `studio-graph.js`, `admin.html`, `admin-login.html`, `admin-forbidden.html`), the same
+files in every Lyn port; what differs comes from their API ([Studio and Admin API](studio-api.md)). They look and
+work as before. If you read the Admin `api/schema` yourself: `framework` is now an object
+(`{"name":"Lyn PHP","id":"lyn-php",...}`; it was the string `"lyn-php"`), and parameters carry `valueType` next to
+`phpType`. Studio's UI kit, remote installs and generators put components in `ui/components` when no components
+folder exists yet (an existing `ui/Components` is still used).

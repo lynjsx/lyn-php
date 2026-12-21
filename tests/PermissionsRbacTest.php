@@ -351,7 +351,8 @@ LYN);
             $adminHtml = $app->handle('GET', AdminPanel::PREFIX)->body;
             Assert::contains('data-tab="rbac"', $adminHtml, 'Access Control tab present in topbar');
             Assert::contains('function renderRbacView(', $adminHtml, 'Access Control UI renderer present');
-            Assert::contains('Permissions & RBAC', $adminHtml, 'Permissions & RBAC docs guide present');
+            $docs = json_decode($app->handle('GET', AdminPanel::PREFIX . '/api/docs', ['x-lyn-admin' => '1'])->body, true);
+            Assert::contains('Permissions & RBAC', implode(' ', array_column($docs['sections'] ?? [], 'label')), 'Permissions & RBAC docs guide present');
         } finally {
             Db::reset();
             Env::reset();

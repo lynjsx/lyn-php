@@ -54,7 +54,7 @@ change. Paths are relative to the folder lyn.json is in (absolute paths work too
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| `name` | The app's name: the title Studio and the Admin Console show (`<name> Admin`) | none (`Lyn Admin`) |
+| `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |
 | `sources` | The source folders and the namespace each one maps to. A list (`["src"]`) gives folders without a namespace rule | `{"ui": "App\\Ui"}` when a `ui/` folder exists |
 | `pages` | The pages folder; `false` for none (`#[Route]` endpoints still work) | `pages` (or `Pages`) in the first source folder |
 | `components` | The components folder: where `lyn ui:add`, Studio's UI kit and the generators put components | `components` (or `Components`) in the first source folder |

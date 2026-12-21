@@ -25,6 +25,7 @@ Live site & documentation: [lynjsx.com/php](https://lynjsx.com/php/docs).
 - [Config, Validation, Auth, OAuth & Middleware](auth-and-middleware.md): `.env`, `validate()`, `Session`, `#[Auth]`, `OAuth` (PKCE S256 for GitHub/Google/Discord/Microsoft), `#[RateLimit]`, `#[Middleware]`, `SecurityHeaders`, `Cors`, plus Granular RBAC Permission Objects.
 - [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md): auto-discovered `#[Admin]` tabbed workspaces, 9 typed renderers (including interactive CSV Import), built-in login + localhost Quick Sign-In, fixed sidebar documentation, Permission Objects (`<div permission="key">`, `#[Permission]`, `isAllowed`/`is_allowed`), Roles, User Groups, and Effective Access Inspector.
 - [Lyn Studio & Dev Error Page](studio.md): `/_lyn/studio` management UI (RPC playground, Account Impersonation, Queue Monitor, Online Component Explorer, Middleware matrix, DB/Migrations, SQL profiler, Diagnostics).
+- [Studio and Admin API](studio-api.md): the shared pages in `src/Dev/ui/` and the API contract every Lyn port implements to serve them.
 - [Context](context.md): server-side values with access policies, and `context()` reactive state shared across islands.
 - [Project structure and lyn.json](project-structure.md): the layout and `lyn.json` keys every Lyn port shares, what `lyn new` writes, upgrading.
 - [Projects: many files, many people](projects.md): `lyn.json`, namespaces, cross-file checks.

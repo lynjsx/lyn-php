@@ -240,7 +240,7 @@ final class CliCommandsCoverageTest
         [$code, $out] = self::lyn('ui:add', 'Pagination', $proj, '--force');
         Assert::same(0, $code);
         Assert::contains('Added UI component:', $out);
-        Assert::true(is_file("{$proj}/ui/Components/Pagination.lyn"));
+        Assert::true(is_file("{$proj}/ui/components/Pagination.lyn"));
 
         // Outside project fallback for componentsTarget()
         $outside = $this->tempDir();
@@ -257,7 +257,7 @@ final class CliCommandsCoverageTest
         $bundlePath = "{$proj}/dist/Pagination.lyn-ui.json";
         [$code, $out] = self::lyn(
             'ui:export',
-            "{$proj}/ui/Components/Pagination.lyn",
+            "{$proj}/ui/components/Pagination.lyn",
             "--out={$bundlePath}",
             '--name=MyPager',
             '--version=1.2.3',
