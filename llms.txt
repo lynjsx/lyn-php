@@ -103,6 +103,7 @@ Rules that matter when writing Lyn code:
 - [Lyn in Laravel](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/laravel.md): Blade `@lyn(...)`, pages as routes, middleware, validation, configuration
 - [Running Lyn without a framework](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/standalone.md): `public/index.php`, keeping server functions safe
 - [The lyn command](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/cli.md): `new`, `check`, `list`, `serve`, `migrate`, `queue:*`, `schedule:*`, `lsp`, `make`, `make:model`, `make:migration`, `build`, `cache`, `compile`, `hmr`
+- [Project structure](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/project-structure.md): the layout and `lyn.json` keys every Lyn port shares
 - [Projects](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/projects.md): `lyn.json`, namespaces, cross-file checks
 
 ## Optional

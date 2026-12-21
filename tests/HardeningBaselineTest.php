@@ -548,7 +548,7 @@ final class HardeningBaselineTest
     {
         $target = $this->tempDir() . '/api';
         AppScaffold::createApp($target, 'api');
-        $health = (string) file_get_contents($target . '/ui/Api/Health.lyn');
+        $health = (string) file_get_contents($target . '/ui/api/Health.lyn');
         Assert::contains("'ok' => true", $health);
         Assert::notContains('PHP_VERSION', $health);
     }

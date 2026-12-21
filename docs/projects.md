@@ -10,9 +10,10 @@ says where they are:
 }
 ```
 
-Other keys: `"pages"` (the pages folder, or `false`), `"navigation"` (`"spa"` or `"ssr"`, see
-[Pages](pages.md)) and `"bootstrap"`, a PHP file every entry point runs before handling a request
-(see [Context](context.md)).
+Other keys: `"name"`, `"pages"` (the pages folder, or `false`), `"components"`, `"public"`, `"navigation"`
+(`"spa"` or `"mpa"`, see [Pages](pages.md)), `"bootstrap"` (a PHP file every entry point runs before
+handling a request, see [Context](context.md)), `"database"`, `"migrations"` and `"port"`. They are the same
+in every Lyn port: [Project structure and lyn.json](project-structure.md) lists them with their defaults.
 
 Files use PHP's own namespaces and `use function`, and the namespace follows the folder, the way PSR-4 works
 for classes (`ui/Cart/Cart.lyn` declares `namespace App\Ui\Cart;`):
@@ -58,3 +59,14 @@ demand, so a page pays only for the components it renders. `lyn cache` freezes e
 the source files aren't even checked for changes.
 
 [Lyn for large teams](teams.md) covers folder conventions, reviewing server functions, and CI.
+
+## Upgrading
+
+**To the standard project format (lyn-php 0.14).** Every Lyn port now shares one layout (`ui/pages`,
+`ui/components`, `public/`, `database/migrations/`, `app/`) and one set of `lyn.json` keys; see
+[Project structure and lyn.json](project-structure.md). Existing projects need no change: `ui/Pages` and
+`ui/Components` are still found, `"ssr"` still works (`"mpa"` is the new name), and every old key means what
+it meant. New, all optional: `name`, `components`, `public`, `database`, `migrations`, `port`; and `sources`
+may be left out when the sources are in `ui/` with the namespace `App\Ui`. `lyn new` writes the lowercase
+folders; the api preset's endpoints moved from `ui/Api` (`App\Api\Api`) to `ui/api` (`App\Ui\Api`), and its
+database from `database/api.sqlite` to `database/app.sqlite`.

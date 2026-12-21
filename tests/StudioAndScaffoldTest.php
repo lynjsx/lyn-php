@@ -30,7 +30,7 @@ final class StudioAndScaffoldTest
             $created = AppScaffold::createApp($dir);
             Assert::true(in_array('lyn.json', $created, true), 'scaffolded lyn.json');
             Assert::true(in_array('.env', $created, true), 'scaffolded .env');
-            Assert::true(in_array('ui/Pages/Dashboard.lyn', $created, true), 'scaffolded Dashboard.lyn');
+            Assert::true(in_array('ui/pages/Dashboard.lyn', $created, true), 'scaffolded Dashboard.lyn');
 
             // 2. Verify `lyn check` passes cleanly on the freshly scaffolded app!
             $project = Project::fromConfigFile($dir . '/lyn.json');
@@ -213,7 +213,10 @@ final class StudioAndScaffoldTest
                 'content-type' => 'application/json',
             ], json_encode(['name' => 'VirtualList']));
             Assert::same(200, $addResp->status, 'Studio ui/add 200');
-            Assert::true(is_file($dir . '/ui/Components/VirtualList.lyn'), 'Studio added VirtualList.lyn');
+            // In the components folder (ui/components; the folder name as it is on disk, whatever its case)
+            $added = glob($dir . '/ui/*/VirtualList.lyn') ?: [];
+            Assert::same(1, count($added), 'Studio added VirtualList.lyn');
+            $addedRel = substr($added[0], strlen($dir) + 1);
 
             $crudResp = $devApp->handle('POST', Studio::PREFIX . '/api/ui/crud', [
                 'x-lyn-studio' => '1',
@@ -226,7 +229,7 @@ final class StudioAndScaffoldTest
             $expResp = $devApp->handle('POST', Studio::PREFIX . '/api/ui/export', [
                 'x-lyn-studio' => '1',
                 'content-type' => 'application/json',
-            ], json_encode(['file' => 'ui/Components/VirtualList.lyn', 'name' => 'ExportedList']));
+            ], json_encode(['file' => $addedRel, 'name' => 'ExportedList']));
             Assert::same(200, $expResp->status, 'Studio ui/export 200');
             $expData = json_decode($expResp->body, true);
             Assert::same('lyn-ui/v1', $expData['bundle']['schema'] ?? null, 'Studio exported lyn-ui/v1 bundle');

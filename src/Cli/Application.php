@@ -228,7 +228,6 @@ final class Application
     {
         [$positional, $flags] = $this->parseArgs($args);
         $host = $flags['host'] ?? '127.0.0.1';
-        $port = $flags['port'] ?? '8080';
         $rootComponent = $flags['root'] ?? 'App';
         $title = $flags['title'] ?? 'Lyn Dev Server';
         $hot = !isset($flags['no-hot']);
@@ -241,6 +240,8 @@ final class Application
 
         $target = $positional[0] ?? (Project::findConfig((string) getcwd()) !== null ? null : 'examples/app.lyn');
         [$project, $file, $projectCode] = $this->open($target, preferProject: true);
+        // --port, else "port" in lyn.json, else 8080
+        $port = $flags['port'] ?? (string) ($project?->port() ?? 8080);
         if ($project !== null) {
             $project->refresh();
             $sourceCode = $projectCode;
@@ -256,8 +257,8 @@ final class Application
 
         if ($project !== null && ($project->routes()->all() !== [] || $project->routes()->endpoints() !== [])) {
             // A project with pages or endpoints: serve the whole app, the way public/index.php with \Lyn\Http\App does
-            $public = $project->basePath() . '/public';
-            $docRoot = is_dir($public) ? $public : null;
+            $public = $project->publicDir();
+            $docRoot = $public !== null && is_dir($public) ? $public : null;
             $routerCode = $this->pagesRouter($frameworkRoot, $projectCode, $docRoot, $hot);
             $pages = count($project->routes()->all());
             $endpoints = count($project->routes()->endpoints());
@@ -434,7 +435,7 @@ final class Application
             return 1;
         }
         $host = $flags['host'] ?? '127.0.0.1';
-        $basePort = max(1024, (int) ($flags['port'] ?? 8080));
+        $basePort = max(1024, (int) ($flags['port'] ?? $project->port() ?? 8080));
         $replicas = max(1, min(16, (int) ($flags['replicas'] ?? 1)));
 
         $discovered = \Lyn\Service\Mesh::discoverServices($project);
@@ -736,7 +737,7 @@ PHP,
 
         if (isset($flags['migration']) || isset($flags['m'])) {
             $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $name));
-            $mig = AppScaffold::createMigration("create_{$snake}s_table", $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project !== null ? $project->migrationsDir() : $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
             echo "Created migration: {$mig}\n";
         }
         return 0;
@@ -756,10 +757,10 @@ PHP,
             $sources = $project->sources();
             $firstDir = array_key_first($sources);
             $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
-            $pagesDir = $project->pagesDir() ?? (($firstDir ?? ($project->basePath() . '/ui')) . '/Pages');
-            $namespace = rtrim($baseNs, '\\') . '\\Pages';
+            $pagesDir = $project->pagesDir() ?? (($firstDir ?? ($project->basePath() . '/ui')) . '/pages');
+            $namespace = $project->namespaceOf($pagesDir) ?? rtrim((string) $baseNs, '\\') . '\\Pages';
         } else {
-            $pagesDir = (getcwd() ?: '.') . '/ui/Pages';
+            $pagesDir = (getcwd() ?: '.') . '/ui/pages';
             $namespace = 'App\\Ui\\Pages';
         }
 
@@ -851,13 +852,15 @@ PHP,
     {
         [$project] = $this->open($target, preferProject: true);
         if ($project !== null) {
+            // "components" in lyn.json, else ui/components (or an older project's ui/Components)
             $sources = $project->sources();
             $firstDir = array_key_first($sources);
             $baseDir = $firstDir ?? ($project->basePath() . '/ui');
             $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
-            return [rtrim($baseDir, '/\\') . '/Components', rtrim($baseNs, '\\') . '\\Components'];
+            $dir = $project->componentsDir() ?? rtrim($baseDir, '/\\') . '/components';
+            return [$dir, $project->namespaceOf($dir) ?? rtrim((string) $baseNs, '\\') . '\\Components'];
         }
-        return [(getcwd() ?: '.') . '/ui/Components', 'App\\Ui\\Components'];
+        return [(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components'];
     }
 
     private function handleMakeMigration(array $args): int
@@ -925,15 +928,13 @@ PHP,
     {
         [$project] = $this->open($target, preferProject: true, requireProject: true);
         $project->runBootstrap();
-        $migrationsDir = $dir ?? ($project->basePath() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
-        return new \Lyn\Db\Migrator($migrationsDir);
+        return new \Lyn\Db\Migrator($dir ?? $project->migrationsDir());
     }
 
     private function migrationsDir(?string $target): string
     {
         [$project] = $this->open($target, preferProject: true);
-        $root = $project !== null ? $project->basePath() : (getcwd() ?: '.');
-        return $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+        return $project !== null ? $project->migrationsDir() : (getcwd() ?: '.') . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
     }
 
     private function handleQueueWork(array $args): int
@@ -1033,6 +1034,7 @@ Usage:
   lyn serve [target] [--host=127.0.0.1] [--port=8080] [--split] [--replicas=1] [--worker-ports=4610-4619] [--service=name] [--root=App] [--no-hot] [--poll]
       Development server; recompiles changed files on each request. A project with pages is served
       whole (static files from its public/ folder); otherwise the --root component is rendered at /.
+      The port is --port, else "port" in lyn.json, else 8080.
       Use --split to auto-spawn isolated microservice workers for every #[Service('...')] function
       and offload their RPCs from the primary gateway (--replicas=N for round-robin load balancing;
       --worker-ports=4610-4619 to choose their ports).

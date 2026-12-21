@@ -67,6 +67,9 @@ final class Project implements SymbolSource
 
     private ?SymbolTable $routesTable = null;
 
+    /** 'spa' or 'ssr' ('mpa' in lyn.json is stored as 'ssr') */
+    private readonly string $navigation;
+
     /**
      * @param string|array<int|string, string|null> $sources directories (or single files) of .lyn sources.
      *        A map `dir => 'App\\Ui'` also enforces namespaces: files in dir/Forms must declare `namespace App\Ui\Forms;`
@@ -79,6 +82,8 @@ final class Project implements SymbolSource
      *        swap it in, keeping shared layouts alive; 'ssr': every link loads a whole page
      * @param string|null $bootstrap a PHP file every entry point runs before handling requests (lyn serve,
      *        public/index.php through App, Laravel): Context::define(), ServerRegistry::configure(), sessions
+     * @param array{name?: string, components?: string, public?: string, database?: string, migrations?: string, port?: int} $settings
+     *        the other keys of the standard project format (docs/project-structure.md), paths absolute
      */
     public function __construct(
         string|array $sources,
@@ -86,15 +91,18 @@ final class Project implements SymbolSource
         ?string $basePath = null,
         private readonly ?bool $watch = null,
         private readonly string|false|null $pages = null,
-        private readonly string $navigation = 'spa',
+        string $navigation = 'spa',
         private readonly ?string $bootstrap = null,
+        private readonly array $settings = [],
     ) {
         if ($bootstrap !== null && !is_file($bootstrap)) {
             throw new RuntimeException("The bootstrap file {$bootstrap} does not exist");
         }
-        if (!in_array($navigation, ['spa', 'ssr'], true)) {
-            throw new RuntimeException("navigation must be 'spa' or 'ssr', not '{$navigation}'");
+        if (!in_array($navigation, ['spa', 'ssr', 'mpa'], true)) {
+            throw new RuntimeException("navigation must be 'spa' or 'mpa' ('ssr' is the same as 'mpa'), not '{$navigation}'");
         }
+        // 'mpa' is the name every Lyn port uses; 'ssr' is lyn-php's own name for it, and what the browser runtime reads
+        $this->navigation = $navigation === 'mpa' ? 'ssr' : $navigation;
         foreach ((array) $sources as $key => $value) {
             [$dir, $prefix] = is_int($key) ? [$value, null] : [$key, $value];
             if ($dir === null) {
@@ -110,17 +118,29 @@ final class Project implements SymbolSource
     }
 
     /**
-     * Reads a lyn.json file: {"sources": ["src"] or {"resources/lyn": "App\\Ui"}, "cache": ".lyn-cache",
-     * "bootstrap": "app/boot.php"}.
+     * Reads a lyn.json file (the standard project format, docs/project-structure.md):
+     *
+     *     {"name": "My app", "sources": {"ui": "App\\Ui"}, "pages": "ui/pages", "components": "ui/components",
+     *      "public": "public", "cache": ".lyn-cache", "navigation": "spa", "bootstrap": "app/boot.php",
+     *      "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}
+     *
+     * Every key may be left out. Without "sources", a ui/ folder next to lyn.json is the source folder, with
+     * the namespace App\Ui. "sources" may also be a list of folders without namespace rules: ["src"].
      */
     public static function fromConfigFile(string $configPath, ?bool $watch = null): self
     {
         $json = file_get_contents($configPath);
         $config = $json === false ? null : json_decode($json, true);
-        if (!is_array($config) || !isset($config['sources'])) {
-            throw new RuntimeException("{$configPath} must be a JSON object with a \"sources\" key");
-        }
         $root = dirname((string) realpath($configPath));
+        if (is_array($config) && $config !== [] && array_is_list($config)) {
+            $config = null;
+        }
+        if (is_array($config) && !isset($config['sources']) && is_dir($root . '/ui')) {
+            $config['sources'] = ['ui' => 'App\\Ui'];
+        }
+        if (!is_array($config) || !isset($config['sources'])) {
+            throw new RuntimeException("{$configPath} must be a JSON object with a \"sources\" key (or a ui/ folder next to it)");
+        }
         $sources = [];
         foreach ((array) $config['sources'] as $key => $value) {
             if (is_int($key)) {
@@ -140,14 +160,45 @@ final class Project implements SymbolSource
         if ($bootstrap !== null && !is_string($bootstrap)) {
             throw new RuntimeException("{$configPath}: \"bootstrap\" is the path of a PHP file");
         }
-        return new self($sources, $cache, $root, $watch, $pages, (string) ($config['navigation'] ?? 'spa'),
-            $bootstrap === null ? null : self::absolute($root, $bootstrap));
+        $navigation = $config['navigation'] ?? 'spa';
+        if (!is_string($navigation)) {
+            throw new RuntimeException("{$configPath}: \"navigation\" is \"spa\" or \"mpa\"");
+        }
+
+        $settings = [];
+        if (isset($config['name'])) {
+            if (!is_string($config['name']) || trim($config['name']) === '') {
+                throw new RuntimeException("{$configPath}: \"name\" is the app's name, a string");
+            }
+            $settings['name'] = $config['name'];
+        }
+        foreach (['components' => 'folder', 'public' => 'folder', 'database' => 'SQLite file', 'migrations' => 'folder'] as $key => $what) {
+            if (!isset($config[$key])) {
+                continue;
+            }
+            if (!is_string($config[$key]) || $config[$key] === '') {
+                throw new RuntimeException("{$configPath}: \"{$key}\" is the path of a {$what}");
+            }
+            $settings[$key] = self::absolute($root, $config[$key]);
+        }
+        if (isset($config['port'])) {
+            $port = $config['port'];
+            if (is_string($port) && ctype_digit($port)) {
+                $port = (int) $port;
+            }
+            if (!is_int($port) || $port < 1 || $port > 65535) {
+                throw new RuntimeException("{$configPath}: \"port\" is a port number (1-65535)");
+            }
+            $settings['port'] = $port;
+        }
+        return new self($sources, $cache, $root, $watch, $pages, $navigation,
+            $bootstrap === null ? null : self::absolute($root, $bootstrap), $settings);
     }
 
     /** The same project (folders, pages, navigation) compiled into another cache folder. */
     public function withCache(string $cacheDir, ?bool $watch = null): self
     {
-        return new self($this->sources, $cacheDir, $this->basePath, $watch, $this->pages, $this->navigation, $this->bootstrap);
+        return new self($this->sources, $cacheDir, $this->basePath, $watch, $this->pages, $this->navigation, $this->bootstrap, $this->settings);
     }
 
     /** Runs the "bootstrap" file of lyn.json, once per process. App and the Laravel provider call it. */
@@ -157,13 +208,18 @@ final class Project implements SymbolSource
         // one project share them
         \Lyn\Cache\Cache::useDefault(fn (): \Lyn\Cache\Store => new \Lyn\Cache\FileStore($this->cacheDir . '/data'));
         static $ran = [];
-        if ($this->bootstrap === null || isset($ran[$this->bootstrap])) {
-            return;
+        if ($this->bootstrap !== null && !isset($ran[$this->bootstrap])) {
+            $ran[$this->bootstrap] = true;
+            (static function (string $file): void {
+                require $file;
+            })($this->bootstrap);
         }
-        $ran[$this->bootstrap] = true;
-        (static function (string $file): void {
-            require $file;
-        })($this->bootstrap);
+        // "database" in lyn.json: the SQLite file the app uses when the bootstrap connects no database. Lazy: a
+        // request that runs no query never opens it
+        $database = $this->databasePath();
+        if ($database !== null && !\Lyn\Db\Db::hasConnection()) {
+            \Lyn\Db\Db::register('sqlite:' . $database);
+        }
     }
 
     /** Makes this project the one compiled files load their dependencies from, and refreshes it. */
@@ -1056,15 +1112,111 @@ final class Project implements SymbolSource
             return $real;
         }
         foreach (array_keys($this->sources) as $root) {
-            if (is_dir($root . DIRECTORY_SEPARATOR . 'Pages')) {
-                return $root . DIRECTORY_SEPARATOR . 'Pages';
-            }
-            break;
+            return self::childDir($root, 'pages');
         }
         return null;
     }
 
-    /** 'spa' or 'ssr'. */
+    /**
+     * A folder of $root named $name in any case: ui/pages (the standard) or ui/Pages (older projects), with the
+     * name as it is on disk. Null if there is none.
+     */
+    private static function childDir(string $root, string $name): ?string
+    {
+        if (!is_dir($root)) {
+            return null;
+        }
+        foreach ([$name, ucfirst($name)] as $candidate) {
+            if (is_dir($root . DIRECTORY_SEPARATOR . $candidate) && in_array($candidate, scandir($root) ?: [], true)) {
+                return $root . DIRECTORY_SEPARATOR . $candidate;
+            }
+        }
+        return null;
+    }
+
+    /** The app's name ("name" in lyn.json), or null. */
+    public function name(): ?string
+    {
+        return $this->settings['name'] ?? null;
+    }
+
+    /**
+     * The components folder: "components" in lyn.json, else a components (or Components) folder in the first source
+     * folder. Absolute; null when there is none. A configured folder is returned even before it exists, so tools can
+     * create it.
+     */
+    public function componentsDir(): ?string
+    {
+        if (isset($this->settings['components'])) {
+            return realpath($this->settings['components']) ?: $this->settings['components'];
+        }
+        foreach (array_keys($this->sources) as $root) {
+            return self::childDir($root, 'components');
+        }
+        return null;
+    }
+
+    /**
+     * The namespace files in componentsDir() declare: the prefix of the source folder it is in, followed by its
+     * folders with a capital first letter (ui/components with {"ui": "App\\Ui"} => App\Ui\Components). Null without a
+     * components folder, or when its source folder has no namespace rule.
+     */
+    public function componentsNamespace(): ?string
+    {
+        $dir = $this->componentsDir();
+        return $dir === null ? null : $this->namespaceOf($dir);
+    }
+
+    /**
+     * The namespace a folder inside a source folder maps to (each folder with a capital first letter: PHP namespaces
+     * ignore case, so ui/pages and ui/Pages both hold App\Ui\Pages), or null when no source folder
+     * with a namespace contains it.
+     */
+    public function namespaceOf(string $dir): ?string
+    {
+        $real = rtrim(realpath($dir) ?: $dir, DIRECTORY_SEPARATOR);
+        foreach ($this->sources as $root => $prefix) {
+            if ($prefix === null || ($real !== $root && !str_starts_with($real, $root . DIRECTORY_SEPARATOR))) {
+                continue;
+            }
+            $relative = trim(substr($real, strlen($root)), DIRECTORY_SEPARATOR);
+            if ($relative === '') {
+                return $prefix;
+            }
+            return $prefix . '\\' . implode('\\', array_map(ucfirst(...), explode(DIRECTORY_SEPARATOR, $relative)));
+        }
+        return null;
+    }
+
+    /** The static files folder: "public" in lyn.json, else public/ next to lyn.json if it exists. Absolute or null. */
+    public function publicDir(): ?string
+    {
+        if (isset($this->settings['public'])) {
+            return realpath($this->settings['public']) ?: $this->settings['public'];
+        }
+        $default = $this->basePath . DIRECTORY_SEPARATOR . 'public';
+        return is_dir($default) ? $default : null;
+    }
+
+    /** The default SQLite database ("database" in lyn.json), absolute; null when lyn.json names none. */
+    public function databasePath(): ?string
+    {
+        return $this->settings['database'] ?? null;
+    }
+
+    /** The migrations folder: "migrations" in lyn.json, else database/migrations next to lyn.json. Absolute. */
+    public function migrationsDir(): string
+    {
+        return $this->settings['migrations'] ?? $this->basePath . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+    }
+
+    /** The port `lyn serve` listens on unless --port says otherwise ("port" in lyn.json), or null. */
+    public function port(): ?int
+    {
+        return $this->settings['port'] ?? null;
+    }
+
+    /** 'spa' or 'ssr' (lyn.json's 'mpa' is 'ssr'). */
     public function navigation(): string
     {
         return $this->navigation;
@@ -1483,8 +1635,8 @@ final class Project implements SymbolSource
             if ($prefix === null || !str_starts_with($unit->path, $root . DIRECTORY_SEPARATOR)) {
                 continue;
             }
-            $relativeDir = trim(dirname(substr($unit->path, strlen($root))), DIRECTORY_SEPARATOR . '.');
-            $expected = $prefix . ($relativeDir === '' ? '' : '\\' . str_replace(DIRECTORY_SEPARATOR, '\\', $relativeDir));
+            // PHP namespaces ignore case, so ui/pages may hold namespace App\Ui\Pages (the message suggests StudlyCase)
+            $expected = (string) $this->namespaceOf(dirname($unit->path));
             if (strcasecmp($unit->namespace, $expected) !== 0) {
                 $found = $unit->namespace === '' ? 'no namespace' : "namespace {$unit->namespace}";
                 throw new CompileError("This file declares {$found}, but files in this folder belong to `namespace {$expected};`", 0);

@@ -565,6 +565,13 @@ final class CliTest
             Assert::contains('(1 page, navigation: ssr, hot reloading: push)', $out);
             Assert::contains("\$app->hot(NULL)", (string) file_get_contents($router));
 
+            // "port" in lyn.json is the default port, --port wins; "mpa" is "ssr"
+            self::write($one, ['lyn.json' => '{"sources": {"ui": "CliP\\\\Ui"}, "navigation": "mpa", "port": 8099}']);
+            [, $out] = self::lyn('serve', "{$one}/lyn.json");
+            Assert::contains('running at http://127.0.0.1:8099 (1 page, navigation: ssr,', $out);
+            [, $out] = self::lyn('serve', "{$one}/lyn.json", '--port=8098');
+            Assert::contains('running at http://127.0.0.1:8098 (', $out);
+
             // No target and no lyn.json: the example app
             chdir(dirname(__DIR__));
             [, $out] = self::lyn('serve');

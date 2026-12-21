@@ -91,6 +91,7 @@ final class App
         if ($this->admin === null) {
             $this->admin = new AdminPanel(
                 project: $this->project,
+                title: $this->adminTitle(),
                 allowLoopbackDev: true,
                 rpcPath: $this->rpcPath,
                 studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
@@ -118,7 +119,7 @@ final class App
         ?callable $guard = null,
         ?string $ability = null,
         ?callable $authenticate = null,
-        string $title = 'Lyn Admin',
+        ?string $title = null,
         bool $builtInLogin = true,
         ?bool $requireLogin = null,
         bool $autoDiscover = true,
@@ -131,7 +132,8 @@ final class App
         }
         $this->admin = new AdminPanel(
             project: $this->project,
-            title: $title,
+            // Default: "name" in lyn.json
+            title: $title ?? $this->adminTitle(),
             guard: $guard !== null ? Closure::fromCallable($guard) : null,
             ability: $ability,
             authenticate: $authenticate !== null ? Closure::fromCallable($authenticate) : null,
@@ -146,6 +148,13 @@ final class App
             studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
         );
         return $this;
+    }
+
+    /** "<name in lyn.json> Admin", or "Lyn Admin" */
+    private function adminTitle(): string
+    {
+        $name = $this->project->name();
+        return $name !== null ? $name . ' Admin' : 'Lyn Admin';
     }
 
     /**
@@ -166,7 +175,8 @@ final class App
         $this->studio = new Studio(
             $this->project,
             $this->profiler,
-            $migrationsDir,
+            // "migrations" in lyn.json, else database/migrations
+            $migrationsDir ?? $this->project->migrationsDir(),
             $guard !== null ? Closure::fromCallable($guard) : null,
             fn (): array => $this->describeMiddlewares(),
             $allowedHosts,

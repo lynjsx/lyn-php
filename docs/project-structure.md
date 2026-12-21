@@ -1,0 +1,122 @@
+# Project structure and lyn.json
+
+Every Lyn port (PHP, Go, Python, Ruby, and the rest) uses the same project layout and the same `lyn.json`
+keys, so a Lyn app looks the same whatever language runs it. This page is the same in every port; only the
+code-entry file and the namespace syntax change. In lyn-php the code entry is `app/boot.php`, and the
+source folder has a PHP namespace (`App\Ui`).
+
+## The layout
+
+`lyn new my-app` creates:
+
+```
+my-app/
+├── lyn.json              the project's settings (below)
+├── .env                  APP_ENV, APP_KEY (random), APP_NAME, DB settings; never committed
+├── .gitignore            .env, the cache, database/*.sqlite
+├── ui/
+│   ├── pages/            pages: ui/pages/Index.lyn is /, ui/pages/Layout.lyn wraps them
+│   └── components/       components the pages use
+├── public/               static files (images, CSS, favicon), served as they are
+├── database/
+│   ├── app.sqlite        the default SQLite database (created on first use, gitignored)
+│   └── migrations/       migrations, run in file-name order
+├── app/                  server code in the port's language, with the bootstrap (lyn-php: app/boot.php)
+└── tests/                optional
+```
+
+lyn-php also writes `composer.json` (so `composer install` is all a new app needs) and `public/index.php`
+(the front controller for PHP-FPM or `php -S`).
+
+Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/` for a team's feature. Every
+`.lyn` file under a source folder belongs to the project.
+
+## lyn.json
+
+```json
+{
+    "name": "My app",
+    "sources": { "ui": "App\\Ui" },
+    "pages": "ui/pages",
+    "components": "ui/components",
+    "public": "public",
+    "cache": ".lyn-cache",
+    "navigation": "spa",
+    "bootstrap": "app/boot.php",
+    "database": "database/app.sqlite",
+    "migrations": "database/migrations",
+    "port": 8080
+}
+```
+
+Every key may be left out; the default is used then. `lyn new` writes them all so they are easy to find and
+change. Paths are relative to the folder lyn.json is in (absolute paths work too).
+
+| Key | Meaning | Default |
+| --- | --- | --- |
+| `name` | The app's name: the title Studio and the Admin Console show (`<name> Admin`) | none (`Lyn Admin`) |
+| `sources` | The source folders and the namespace each one maps to. A list (`["src"]`) gives folders without a namespace rule | `{"ui": "App\\Ui"}` when a `ui/` folder exists |
+| `pages` | The pages folder; `false` for none (`#[Route]` endpoints still work) | `pages` (or `Pages`) in the first source folder |
+| `components` | The components folder: where `lyn ui:add`, Studio's UI kit and the generators put components | `components` (or `Components`) in the first source folder |
+| `public` | Static files, served as they are (never dotfiles) | `public/` if it exists |
+| `cache` | Compiled files and the cache's data | `.lyn-cache` |
+| `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
+| `bootstrap` | The code every entry point runs first: `.env`, the database, auth, context | none |
+| `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
+| `migrations` | The migrations folder: `lyn migrate`, `lyn make:migration`, Studio's Migrations tab | `database/migrations` |
+| `port` | The port `lyn serve` listens on unless `--port` is given | `8080` |
+
+lyn-php: `"ssr"` is accepted as another name for `"mpa"`. `.env`'s `DB_DSN` (read by the bootstrap `lyn new`
+writes) can point at another database, such as MySQL or PostgreSQL; `database` is the SQLite fallback.
+
+## Folder names and case
+
+The standard folders are lowercase: `ui/pages`, `ui/components`. A port may keep another case only where its
+language has a hard rule that requires it.
+
+**lyn-php has no such rule.** Lyn loads `.lyn` files itself (Composer's PSR-4 autoloader never sees them),
+and PHP namespaces are case-insensitive. So the folders are lowercase and the namespaces keep PHP's usual
+StudlyCase: `ui/pages/Index.lyn` declares `namespace App\Ui\Pages;` and `ui/components/Card.lyn` declares
+`namespace App\Ui\Components;`. Lyn checks that a file's namespace follows its folder, ignoring case, and its
+message suggests the StudlyCase name. Component and page files keep their component's name (`Index.lyn`,
+`Card.lyn`). Composer's PSR-4 rule does apply to PHP classes in `app/` (`app/Models/Post.php` is
+`App\Models\Post`), as in any PHP project.
+
+## Compatibility
+
+Projects made before this layout keep working unchanged:
+
+- lyn-php: `ui/Pages` and `ui/Components` are still found when `pages` and `components` aren't set, and every
+  key lyn-php read before (`sources`, `cache`, `pages`, `navigation`, `bootstrap`) means what it meant. lyn-php
+  has no old key names, so it prints no notice.
+- Other ports read their old keys and folders too (for example COBOL's `src/`, Lua's `sourceDir`, Java's and
+  OCaml's `title`, `data/`, `storage/`) and print one line naming the new key or folder, such as
+  `lyn.json: "title" is now "name"`.
+
+`lyn new` only writes the standard layout.
+
+## What `lyn new` writes
+
+Every preset (`--minimal`, `--api`, `--saas`, and the default) writes the same base: `lyn.json` with every key
+above, `.env` with a random `APP_KEY`, `.gitignore`, `app/boot.php`, `public/index.php`, `ui/pages/`,
+`ui/components/`, `database/migrations/` (empty folders get a `.gitkeep`). The presets differ in what is in
+them:
+
+| Preset | ui/pages | ui/components | Other |
+| --- | --- | --- | --- |
+| default | Index, Login, Dashboard | Counter | users migration, auth in the bootstrap |
+| `--minimal` | Layout, Index | Counter | no database code (`database` still works) |
+| `--api` | (empty) | (empty) | `ui/api/` endpoints, items migration |
+| `--saas` | default + Projects, Settings | Counter | projects migration, `app/Models/ProjectRecord.php` |
+
+The app's name comes from its folder: `lyn new my-shop` names it "My Shop" in `lyn.json` and `.env`.
+
+## Upgrading an existing project
+
+Nothing has to change. To use the standard layout:
+
+1. Rename `ui/Pages` to `ui/pages` and `ui/Components` to `ui/components` (namespaces stay as they are), and
+   set `"pages": "ui/pages"` if lyn.json names the old folder. On a case-insensitive disk (macOS, Windows),
+   rename in two steps with git: `git mv ui/Pages ui/pages-tmp && git mv ui/pages-tmp ui/pages`.
+2. Add the keys you want: `name`, `components`, `database`, `migrations`, `port`.
+3. `"navigation": "ssr"` may become `"mpa"`; both work.

@@ -26,6 +26,7 @@ Live site & documentation: [lynjsx.com/php](https://lynjsx.com/php/docs).
 - [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md): auto-discovered `#[Admin]` tabbed workspaces, 9 typed renderers (including interactive CSV Import), built-in login + localhost Quick Sign-In, fixed sidebar documentation, Permission Objects (`<div permission="key">`, `#[Permission]`, `isAllowed`/`is_allowed`), Roles, User Groups, and Effective Access Inspector.
 - [Lyn Studio & Dev Error Page](studio.md): `/_lyn/studio` management UI (RPC playground, Account Impersonation, Queue Monitor, Online Component Explorer, Middleware matrix, DB/Migrations, SQL profiler, Diagnostics).
 - [Context](context.md): server-side values with access policies, and `context()` reactive state shared across islands.
+- [Project structure and lyn.json](project-structure.md): the layout and `lyn.json` keys every Lyn port shares, what `lyn new` writes, upgrading.
 - [Projects: many files, many people](projects.md): `lyn.json`, namespaces, cross-file checks.
 - [Lyn for large teams](teams.md): folder ownership, reviewing server functions, CI.
 - [Hot reloading](hot-reloading.md): updates that keep state, the `lyn-hmr` binary, and how fast it is.

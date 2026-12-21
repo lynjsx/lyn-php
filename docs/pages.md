@@ -1,6 +1,6 @@
 # Pages, Layouts & Navigation
 
-A `Pages` folder inside your first source directory (`ui/Pages`, or `resources/lyn/Pages` in Laravel) automatically maps `.lyn` files to URLs.
+A `pages` folder inside your first source directory (`ui/pages`; older projects' `ui/Pages` and Laravel's `resources/lyn/Pages` work too) automatically maps `.lyn` files to URLs. `"pages"` in lyn.json names another folder ([Project structure](project-structure.md)).
 
 ## File-Based Routing
 
@@ -151,7 +151,7 @@ Configure `"navigation"` in `lyn.json`:
     link must not change anything: that is what GET means. Links whose path has a `logout`, `logoff`, `signout`
     or `signoff` segment (`log-out` too) are never prefetched; mark any other such link `data-no-prefetch`, or
     better, make the action a button that posts.
-- **`"ssr"`**:
+- **`"mpa"`** (lyn-php also accepts `"ssr"`, its earlier name):
   - Every link is a standard full-page navigation. Static pages ship **0 bytes of JavaScript**.
 
 ### Programmatic Navigation (`navigate()`)

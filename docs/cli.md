@@ -59,6 +59,11 @@ vendor/bin/lyn new my-api --api
 vendor/bin/lyn new my-saas --saas
 ```
 
+Every preset writes the standard layout shared by all Lyn ports (`lyn.json` with every key, `.env`,
+`ui/pages`, `ui/components`, `public/`, `database/migrations/`, `app/boot.php`): see
+[Project structure and lyn.json](project-structure.md). `lyn serve` listens on `"port"` from lyn.json unless
+`--port` is given; `lyn migrate` and `lyn make:migration` use `"migrations"`; `lyn ui:add` uses `"components"`.
+
 ---
 
 ## Development Server & `--split` Microservices

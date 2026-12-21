@@ -34,7 +34,8 @@ Then add a `lyn.json` that says where your components are and which namespace th
 }
 ```
 
-Components in `ui/Pages` are pages. `ui/Pages/Index.lyn` is the home page:
+Components in `ui/pages` are pages. `ui/pages/Index.lyn` is the home page (the folder is lowercase, the
+namespace keeps PHP's StudlyCase; see [Project structure](project-structure.md)):
 
 ```php
 <?php

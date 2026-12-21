@@ -81,7 +81,11 @@ final class ProjectCoverageTest
             'pages.json' => '{"sources": ["ui"], "pages": 5}',
             'boot.json' => '{"sources": ["ui"], "bootstrap": ["boot.php"]}',
         ]);
-        Assert::throws(static fn () => Project::fromConfigFile("{$dir}/bad.json"), "{$dir}/bad.json must be a JSON object with a \"sources\" key");
+        // Without "sources", ui/ is the source folder (App\Ui); with no ui/ folder either, lyn.json is incomplete
+        Assert::same(["{$dir}/ui" => 'App\\Ui'], Project::fromConfigFile("{$dir}/bad.json")->sources(), 'no "sources": ui/ => App\\Ui');
+        $noUi = $this->dir(['lyn.json' => '{"cache": "cache"}', 'list.json' => '["ui"]']);
+        Assert::throws(static fn () => Project::fromConfigFile("{$noUi}/lyn.json"), "{$noUi}/lyn.json must be a JSON object with a \"sources\" key");
+        Assert::throws(static fn () => Project::fromConfigFile("{$noUi}/list.json"), 'must be a JSON object');
         Assert::throws(static fn () => Project::fromConfigFile("{$dir}/pages.json"), "{$dir}/pages.json: \"pages\" is a folder path, or false for none");
         Assert::throws(static fn () => Project::fromConfigFile("{$dir}/boot.json"), "{$dir}/boot.json: \"bootstrap\" is the path of a PHP file");
 

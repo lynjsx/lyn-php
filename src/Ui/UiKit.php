@@ -11,7 +11,7 @@ use RuntimeException;
 /**
  * Shareable UI Component Library manager (`lyn ui:list`, `lyn ui:add`, `lyn ui:export`, `lyn ui:install`).
  *
- * Developers can install built-in components directly into their project's `ui/Components/` folder
+ * Developers can install built-in components directly into their project's components folder (`ui/components/`, "components" in lyn.json)
  * (with namespaces rewritten automatically), or package any `.lyn` component into a portable
  * `.lyn-ui.json` bundle to share on GitHub or online UI libraries.
  */
