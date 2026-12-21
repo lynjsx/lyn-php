@@ -199,6 +199,8 @@ LYN);
             Assert::contains('const jsArg =', $page->body, 'Backslash-safe jsArg escaper present');
             Assert::contains('<svg class="ico"', $page->body, 'SVG icons rendered');
             Assert::contains('id="btn-docs"', $page->body, 'Built-in Docs topbar pill present');
+            Assert::contains('id="tb-section-menu"', $page->body, 'Admin has a Sections menu for a narrow bar');
+            Assert::contains('id="tb-more-menu"', $page->body, 'Admin groups the less used actions in a menu');
             Assert::contains('data-tab="docs"', $page->body, 'Built-in Docs main top-nav tab present');
             Assert::contains('function renderDocs(', $page->body, 'Built-in interactive Docs renderer present');
             Assert::contains('function renderSidebar(', $page->body, 'Unified fixed-Docs sidebar renderer present');

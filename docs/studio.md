@@ -12,6 +12,9 @@ vendor/bin/lyn serve
 
 ## Sections in Lyn Studio
 
+### The top bar
+The section tabs sit in the top bar. When the window is narrower than 960px they fold into a **Sections ▾** menu at the left. The signed-in user and Refresh stay on the bar; the database status, the theme switch, **Admin console ↗** and **Open the app ↗** are in the **⋯** menu. Esc or a click outside closes a menu.
+
 ### 1. Overview & Environment
 - Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
 - **Last Compile Speed**: shows the exact duration (`ms`) and file count of the most recent compile run.
@@ -95,7 +98,7 @@ never into the response, where they would break a server function's JSON or put 
 
 ## Companion: Application Admin Console (`/_lyn/admin`)
 
-While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting internals, SQL, queues, and diagnostics during development, Lyn also includes a production-ready **Application Admin Console** at `/_lyn/admin` (linked from Studio's topbar via **Admin ↗** whenever enabled with `$app->admin()`). It auto-discovers `#[Admin]` endpoints into grouped tabbed workspaces (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), ships built-in login + localhost dev Quick Admin Sign-In, and manages **Granular RBAC Permission Objects**, Roles, and User Groups. See [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
+While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting internals, SQL, queues, and diagnostics during development, Lyn also includes a production-ready **Application Admin Console** at `/_lyn/admin` (linked from the **⋯** menu in Studio's top bar whenever enabled with `$app->admin()`). It auto-discovers `#[Admin]` endpoints into grouped tabbed workspaces (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import`, `action`, `custom`), ships built-in login + localhost dev Quick Admin Sign-In, and manages **Granular RBAC Permission Objects**, Roles, and User Groups. See [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
 
 ---
 
