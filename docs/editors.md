@@ -1,13 +1,13 @@
 # Editor support
 
-The editor plugins live in their own repositories and cover every Lyn language, each using its
-language server:
+The editor plugins are in [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors) and cover every Lyn
+language, each using its language server:
 
-- **VS Code, Cursor, Windsurf, VSCodium, Antigravity**: [lynjsx/lyn-vscode](https://github.com/lynjsx/lyn-vscode)
-  (grammars, file icons, the language server client, snippets, auto-closing JSX tags, Studio and Admin
-  launchers, Chrome debugging and pushed HMR).
+- **VS Code, Cursor, Windsurf, VSCodium, Antigravity**: the Lyn extension in `vscode/` (grammars, file icons,
+  the language server client, snippets, auto-closing JSX tags, Studio and Admin launchers, Chrome debugging and
+  pushed HMR). Download the `.vsix` of its latest `vscode-v…` release and run "Extensions: Install from VSIX".
 - **Neovim, Vim, Helix, Zed, Sublime Text, JetBrains IDEs, Emacs, Kate, Kakoune, Micro, Nano, Notepad++,
-  TextMate, Visual Studio**: [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors).
+  TextMate, Visual Studio**: a folder each.
 
 The language server for `.lyn` files is `php vendor/bin/lyn lsp`.
 
