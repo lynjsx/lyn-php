@@ -55,7 +55,25 @@ final class StudioAndScaffoldTest
             Assert::same(200, $ov->status, 'Studio overview 200');
             $ovData = json_decode($ov->body, true);
             Assert::true($ovData['dbConnected'], 'Studio sees connected DB');
-            Assert::same('••••••••', $ovData['env']['APP_KEY'] ?? null, 'Studio masks APP_KEY');
+            $envRows = array_column($ovData['env'] ?? [], null, 'key');
+            $appKey = (string) \Lyn\Config\Env::loaded('APP_KEY');
+            Assert::true(strlen($appKey) >= 16, 'scaffolded APP_KEY is long enough to show its ends');
+            Assert::true($envRows['APP_KEY']['masked'] ?? false, 'Studio marks APP_KEY masked');
+            Assert::same(\Lyn\Config\Env::maskMiddle($appKey), $envRows['APP_KEY']['value'] ?? null, 'Studio hides the middle of APP_KEY');
+            Assert::true(!(str_contains($ov->body, $appKey)), 'the overview never carries the full APP_KEY');
+            Assert::true(!($envRows['APP_ENV']['masked'] ?? true), 'APP_ENV is shown as is');
+
+            // Unmask and Copy fetch the full value: a POST from Studio's page only
+            $reveal = static fn (array $headers, string $method = 'POST', string $key = 'APP_KEY'): \Lyn\Http\Response =>
+                $devApp->handle($method, Studio::PREFIX . '/api/env/reveal', $headers + ['content-type' => 'application/json'],
+                    (string) json_encode(['key' => $key]));
+            $shown = $reveal(['x-lyn-studio' => '1']);
+            Assert::same(200, $shown->status, 'Studio reveals a .env value');
+            Assert::same($appKey, json_decode($shown->body, true)['value'] ?? null, 'the revealed value is the full one');
+            Assert::same(405, $reveal(['x-lyn-studio' => '1'], 'GET')->status, 'reveal refuses GET');
+            Assert::same(403, $reveal([])->status, 'reveal needs the X-Lyn-Studio header');
+            Assert::same(403, $reveal(['x-lyn-studio' => '1', 'sec-fetch-site' => 'cross-site'])->status, 'reveal refuses another site');
+            Assert::same(404, $reveal(['x-lyn-studio' => '1'], 'POST', 'PATH')->status, 'reveal gives only .env values, not the process environment');
             Assert::true(($ovData['componentsCount'] ?? 0) >= 3, 'Studio reports componentsCount');
             Assert::true(is_array($ovData['lastCompile'] ?? null), 'Studio reports lastCompile');
             Assert::true(isset($ovData['lastCompile']['durationMs']), 'Studio reports lastCompile.durationMs');

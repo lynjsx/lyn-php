@@ -256,6 +256,45 @@ final class Env
         return $out;
     }
 
+    /**
+     * The loaded variables for Studio's .env view: a secret's value has its middle hidden (`sk_l••••••••3f9a`),
+     * and `masked` says so. The full value is only sent when asked for, through {@see loaded()}.
+     *
+     * @return list<array{key: string, value: string, masked: bool}>
+     */
+    public static function partlyMasked(): array
+    {
+        $out = [];
+        foreach (self::$values as $key => $value) {
+            $secret = self::isSecretKey($key) && $value !== '';
+            $out[] = ['key' => $key, 'value' => $secret ? self::maskMiddle($value) : $value, 'masked' => $secret];
+        }
+        usort($out, static fn (array $a, array $b): int => strcmp($a['key'], $b['key']));
+        return $out;
+    }
+
+    /**
+     * Hides the middle of a value, keeping a few characters at each end so two values can be told apart. Short
+     * values are hidden whole, so the ends never give most of them away.
+     */
+    public static function maskMiddle(string $value): string
+    {
+        // By character, so a multibyte character is never cut in half (mbstring is optional)
+        $chars = preg_split('//u', $value, -1, PREG_SPLIT_NO_EMPTY) ?: str_split($value);
+        $length = count($chars);
+        if ($length < 8) {
+            return '••••••••';
+        }
+        $keep = $length >= 16 ? 4 : 2;
+        return implode('', array_slice($chars, 0, $keep)) . '••••••••' . implode('', array_slice($chars, -$keep));
+    }
+
+    /** A value loaded from a .env file (not the process environment), or null. */
+    public static function loaded(string $key): ?string
+    {
+        return self::$values[$key] ?? null;
+    }
+
     public static function isSecretKey(string $key): bool
     {
         $upper = strtoupper($key);
