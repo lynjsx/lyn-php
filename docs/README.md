@@ -39,7 +39,7 @@ Live site & documentation: [lynjsx.com/php](https://lynjsx.com/php/docs).
 ## Reference
 
 - [Limits](limits.md): what Lyn doesn't do yet.
-- [Editor support & LSP Server](editors.md): VS Code extension and `lyn lsp` (LSP 3.17 for Neovim, Zed, Helix, Cursor, VS Code).
+- [Editor support & LSP Server](editors.md): where the editor plugins live, and `lyn lsp` (LSP 3.17).
 - [DevTools extension](../devtools/README.md): a Lyn panel in the browser's DevTools, with a page's components, their state, server calls and errors.
 - [Benchmarks](../bench/README.md): the same page in Lyn, Blade and Livewire.
 - [Contributing](contributing.md): running the tests.

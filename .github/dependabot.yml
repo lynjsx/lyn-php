@@ -13,12 +13,6 @@ updates:
     schedule:
       interval: weekly
 
-  # The VS Code extension
-  - package-ecosystem: npm
-    directory: /editors/vscode
-    schedule:
-      interval: weekly
-
   # The lyn-hmr binary
   - package-ecosystem: gomod
     directory: /hmr
