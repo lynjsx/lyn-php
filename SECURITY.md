@@ -25,8 +25,8 @@ Security fixes are made on the latest release line only.
 
 This policy covers the Composer package `lynjsx/lyn-php` (`src/`, the `lyn` CLI in `bin/`,
 the Laravel integration in `src/Laravel`), the browser runtime in `runtime/`, the `lyn-hmr`
-binary in `hmr/`. The editor extensions live in their own repositories,
-[lynjsx/lyn-vscode](https://github.com/lynjsx/lyn-vscode) and [lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors). The apps in `examples/` and
+binary in `hmr/`. The editor plugins, the VS Code extension included, are in
+[lynjsx/lyn-editors](https://github.com/lynjsx/lyn-editors). The apps in `examples/` and
 `bench/` are demos: report problems in them too, but they are not supported releases.
 
 Security-relevant defaults and what changed in recent audits are described in
