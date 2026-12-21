@@ -16,7 +16,7 @@ vendor/bin/lyn serve
 - Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
 - **Last Compile Speed**: shows the exact duration (`ms`) and file count of the most recent compile run.
 - **Cache**: the keys `Cache` keeps with their size and the time left (not the values), **Forget** for one and **Flush** for all.
-- **Environment Inspector**: displays loaded `.env` variables with sensitive keys (`SECRET`, `KEY`, `PASSWORD`, `TOKEN`, `AUTH`, `DSN`) automatically redacted.
+- **Environment Inspector**: displays loaded `.env` variables. The value of a sensitive key (`SECRET`, `KEY`, `PASSWORD`, `PASS`, `TOKEN`, `AUTH`, `PRIVATE`, `CREDENTIAL`, `DSN`, `WEBHOOK`) arrives with its middle hidden (`sk_l••••••••3f9a`; values under 8 characters are hidden whole). **Unmask** shows the full value and **Copy** copies it; both fetch it then from `POST /_lyn/studio/api/env/reveal`, which only Studio's own page can call and which only gives values loaded from `.env` files, not the process environment.
 
 ### 2. Routes, RPC Playground & Microservices
 - Lists every page, JSON endpoint, and server function with its HTTP method, typed parameter signature, and attached `#[Auth]`, `#[RateLimit]`, `#[Middleware]`, and `#[Service]` attributes.
@@ -30,7 +30,7 @@ vendor/bin/lyn serve
 
 ### 4. Database, Migrations & Queue Monitor
 - **Table Browser**: lists every table, row count, and column schema; click any table in the sidebar to browse paginated rows.
-- **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**.
+- **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**. Results show as a table, one column per field (the first 200 rows; `NULL` marked, JSON values shown inline); switch to **JSON** to see the raw response.
 - **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
 - **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).
 
@@ -125,4 +125,4 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   $app->studio(guard: fn (Request $req): bool => Auth::can('admin'));
   ```
   Only `true` lets a request in: a guard that returns `null`, a user array or `1` denies.
-- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.
+- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `env/reveal`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.
