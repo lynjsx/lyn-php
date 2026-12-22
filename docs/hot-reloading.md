@@ -78,4 +78,4 @@ Each update reports where its time went, so you can check on your own machine:
 - **In dev tools:** page responses carry a `Server-Timing` header (`lyn-compile`, `lyn-render`), shown in
   the Network panel's Timing tab.
 - **In the terminal:** the binary logs each change with how long after the save it saw it:
-  `[lyn-hmr] ui/Pages/Index.lyn changed: updating 1 page (78 ms after the save)`.
+  `[lyn-hmr] ui/pages/Index.lyn changed: updating 1 page (78 ms after the save)`.

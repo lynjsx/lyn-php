@@ -21,7 +21,7 @@ Db::transaction(function () use ($accountId, $amount) {
 PHP;
 
     $routeCode = <<<'PHP'
-// ui/Pages/Orders.lyn — realtime live() DB subscriptions
+// ui/pages/Orders.lyn — realtime live() DB subscriptions
 Live::channel('orders', fn (?array $user): bool => $user !== null);
 
 function Orders(): mixed {

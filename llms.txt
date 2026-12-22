@@ -16,7 +16,7 @@ A project has a `lyn.json`: `{"sources": {"ui": "App\\Ui"}, "cache": ".lyn-cache
 
 ```php
 <?php
-// ui/Pages/Index.lyn: the page at /
+// ui/pages/Index.lyn: the page at /
 namespace App\Ui\Pages;
 
 use Lyn\Page;

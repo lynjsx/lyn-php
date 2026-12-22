@@ -103,7 +103,7 @@ vendor/bin/lyn make:crud Task --fields="title:string,priority:int,done:bool" --v
 # Install built-in UI components or share custom bundles
 vendor/bin/lyn ui:list
 vendor/bin/lyn ui:add DataTable
-vendor/bin/lyn ui:export ui/Components/DataTable.lyn
+vendor/bin/lyn ui:export ui/components/DataTable.lyn
 vendor/bin/lyn ui:install DataTable.lyn-ui.json
 ```
 

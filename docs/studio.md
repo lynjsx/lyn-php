@@ -58,7 +58,7 @@ The section tabs sit in the top bar. When the window is narrower than 960px they
     {
         "lockfileVersion": 1,
         "components": {
-            "ui/Components/StatusBadge.lyn": {
+            "ui/components/StatusBadge.lyn": {
                 "repo": "lynjsx/php-components",
                 "branch": "main",
                 "commit": "3f9c…",

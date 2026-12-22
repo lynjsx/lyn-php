@@ -101,7 +101,7 @@ Live::channel('room:{id}', fn (?array $user, string $id): bool =>
 ```
 
 ```php
-// ui/Pages/Room.lyn
+// ui/pages/Room.lyn
 #[Route('/rooms/{roomId}')]
 function list_messages(int $roomId): array
 {
@@ -155,7 +155,7 @@ When a server function queries multiple tables, 1-arg `live()` automatically sub
 Live::channel('orders', fn (?array $u): bool => $u !== null);
 Live::channel('invoices', fn (?array $u): bool => $u !== null);
 
-// ui/Pages/Stats.lyn
+// ui/pages/Stats.lyn
 function dashboard_stats(): array
 {
     return [
@@ -180,7 +180,7 @@ Pass an initial value without a server function — whenever `Live::publish('met
 // bootstrap.php
 Live::channel('metrics', fn (): bool => true);
 
-// ui/Components/OnlineCounter.lyn
+// ui/components/OnlineCounter.lyn
 function OnlineCounter(): mixed
 {
     $m = live('metrics', ['online' => 0, 'rpm' => 0]);

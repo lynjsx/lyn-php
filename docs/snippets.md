@@ -236,7 +236,7 @@ Live::channel('orders:{id}', fn (?array $user, string $id): bool => $user !== nu
 ```
 
 ```php
-// ui/Pages/Orders.lyn
+// ui/pages/Orders.lyn
 function list_orders(): array
 {
     return Db::table('orders')->orderBy('id', 'desc')->limit(20)->get();
@@ -288,7 +288,7 @@ Queue::register('export_csv', function (array $payload, Job $job): void {
 ```
 
 ```php
-// ui/Pages/Export.lyn
+// ui/pages/Export.lyn
 function start_export(): int
 {
     return dispatch('export_csv', ['file' => 'report-' . time() . '.csv']);

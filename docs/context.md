@@ -49,7 +49,7 @@ $user = Context::get('user');
 Inside any `.lyn` component, `$var = context('name', $default)` behaves like `state()`, except **every island on the page naming `'name'` shares the exact same reactive value**.
 
 ```php
-// ui/Pages/Layout.lyn
+// ui/pages/Layout.lyn
 function Layout(mixed $children = null): mixed
 {
     $cart = context('cart', []);
@@ -68,7 +68,7 @@ function Layout(mixed $children = null): mixed
 ```
 
 ```php
-// ui/Pages/Products/Show.lyn
+// ui/pages/Products/Show.lyn
 function Show(string $sku): mixed
 {
     $cart = context('cart', []);
