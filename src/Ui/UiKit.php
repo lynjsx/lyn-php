@@ -21,6 +21,9 @@ final class UiKit
 {
     public const SCHEMA = 'lyn-ui/v1';
 
+    /** The most bytes a component to install may have (compiling this many tokens stays within 128 MB); the bundled ones have a few thousand */
+    private const MAX_SOURCE = 200_000;
+
     /**
      * Built-in shareable UI components.
      *
@@ -178,6 +181,10 @@ final class UiKit
      */
     public static function check(string $source, string $name, string $destDir, ?Project $project, array $requires = []): void
     {
+        if (strlen($source) > self::MAX_SOURCE) {
+            // Compiling takes a few hundred times the memory
+            throw new RuntimeException("{$name} is larger than " . number_format(self::MAX_SOURCE) . ' bytes, the most a component to install may have');
+        }
         try {
             if ($project === null) {
                 Lyn::compileSource($source, "{$name}.lyn");

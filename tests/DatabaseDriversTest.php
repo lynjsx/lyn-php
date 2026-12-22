@@ -71,6 +71,7 @@ final class DatabaseDriversTest
             $this->testLiveTransactions();
             $this->testLiveTablesCreatedInsideTransaction();
             $this->testSchedule();
+            $this->testStudio();
         } catch (Throwable $e) {
             // Say where: CI on a server is the only place some of these fail
             $line = $e->getFile() === __FILE__ ? $e->getLine() : null;
@@ -1125,6 +1126,63 @@ PHP);
     }
 
     // ---- helpers ----
+
+    // ---- Studio ----
+
+    /** Studio's database pages: tables with names that need quotes, without a key, with NULL and binary values. */
+    private function testStudio(): void
+    {
+        $quoted = fn (string $name): string => $this->driver === 'mysql' ? '`' . str_replace('`', '``', $name) . '`' : '"' . str_replace('"', '""', $name) . '"';
+        $names = ['order-items', 'select', 'two words', "it's", 'tëst ☕', 'a`b"c'];
+        $binary = $this->driver === 'mysql' ? 'BLOB' : 'BYTEA';
+        foreach ($names as $name) {
+            Db::pdo()->exec('CREATE TABLE ' . $quoted($name) . " (n BIGINT, {$quoted('first name')} VARCHAR(50), data {$binary})");
+            $insert = Db::pdo()->prepare('INSERT INTO ' . $quoted($name) . ' VALUES (?, ?, ?)');
+            foreach ([[9007199254740993, "Zoë \"☕\" </script>", "\xFF\x00\x01"], [2, null, null]] as [$n, $text, $bytes]) {
+                $insert->bindValue(1, $n, \PDO::PARAM_INT);
+                $insert->bindValue(2, $text);
+                $insert->bindValue(3, $bytes, $bytes === null ? \PDO::PARAM_NULL : \PDO::PARAM_LOB);
+                $insert->execute();
+            }
+        }
+        $dir = sys_get_temp_dir() . '/lyn_drivers_' . bin2hex(random_bytes(5));
+        mkdir($dir . '/ui', 0777, true);
+        file_put_contents($dir . '/lyn.json', '{"sources": {"ui": "Dd' . bin2hex(random_bytes(4)) . '"}}');
+        try {
+            $studio = new \Lyn\Dev\Studio(\Lyn\Project::fromConfigFile($dir . '/lyn.json'), new \Lyn\Dev\Profiler($dir . '/profiler'));
+            $ask = static function (string $action, array $query = [], ?array $body = null) use ($studio): array {
+                $answer = $studio->handle(new \Lyn\Http\Request($body === null ? 'GET' : 'POST', '/_lyn/studio/api/' . $action, $query, ['host' => 'localhost', 'x-lyn-studio' => '1'], $body === null ? '' : (string) json_encode($body), [], '127.0.0.1'));
+                return ['status' => $answer->status] + json_decode($answer->body, true, 512, JSON_THROW_ON_ERROR);
+            };
+            $tables = array_column($ask('db/tables')['tables'], null, 'name');
+            foreach ($names as $name) {
+                Assert::same([2, null], [$tables[$name]['rows'] ?? 'not listed', $tables[$name]['error'] ?? null], $name);
+                Assert::same(['n', 'first name', 'data'], array_column($tables[$name]['columns'], 'name'), $name);
+                $rows = $ask('db/rows', ['table' => $name]);
+                Assert::same([200, 2], [$rows['status'], $rows['total'] ?? null], $name . ': ' . ($rows['error'] ?? ''));
+                $byText = array_column($rows['items'], null, 'n');
+                Assert::same("Zoë \"☕\" </script>", $byText['9007199254740993']['first name'] ?? null, "{$name}: a number past 2^53 is a text");
+                Assert::contains('binary, 3 bytes: 0xff0001', $byText['9007199254740993']['data']);
+                Assert::same([null, null], [$byText[2]['first name'], $byText[2]['data']]);
+            }
+            foreach (['nope', 'order-items; DROP TABLE x', '', "a'b"] as $unknown) {
+                Assert::same(404, $ask('db/rows', ['table' => $unknown])['status'], $unknown);
+            }
+            $read = $ask('db/query', [], ['sql' => 'SELECT COUNT(*) AS n FROM ' . $quoted('order-items')]);
+            Assert::same([200, 'select', 1], [$read['status'], $read['type'] ?? null, $read['count'] ?? null], $read['error'] ?? '');
+            Assert::same(403, $ask('db/query', [], ['sql' => 'DELETE FROM ' . $quoted('order-items')])['status']);
+            // The connection isn't left read-only by the read
+            $write = $ask('db/query', [], ['sql' => 'DELETE FROM ' . $quoted('order-items') . ' WHERE n = 2', 'allowWrite' => true]);
+            Assert::same([200, 1], [$write['status'], $write['affected'] ?? null], $write['error'] ?? '');
+            Assert::same(500, $ask('db/query', [], ['sql' => 'SELECT nothing FROM nowhere'])['status']);
+            Assert::same(200, $ask('db/query', [], ['sql' => 'SELECT 1 AS one'])['status'], 'and works after one that failed');
+        } finally {
+            exec('rm -rf ' . escapeshellarg($dir));
+            foreach ($names as $name) {
+                Db::pdo()->exec('DROP TABLE ' . $quoted($name));
+            }
+        }
+    }
 
     /** @return list<string> */
     private function indexNames(string $table): array

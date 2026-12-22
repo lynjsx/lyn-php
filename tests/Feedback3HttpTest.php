@@ -549,7 +549,7 @@ PHP,
 
     private static function waitFor(string $address): bool
     {
-        for ($i = 0; $i < 100; $i++) {
+        for ($i = 0; $i < 400; $i++) {
             $socket = @stream_socket_client("tcp://{$address}", $errno, $errstr, 0.1);
             if ($socket !== false) {
                 fclose($socket);

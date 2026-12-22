@@ -242,6 +242,10 @@ final class Application
         [$project, $file, $projectCode] = $this->open($target, preferProject: true);
         // --port, else "port" in lyn.json, else 8080
         $port = $flags['port'] ?? (string) ($project?->port() ?? 8080);
+        if (self::portIsTaken($host, $port)) {
+            fwrite(STDERR, "[lyn] Port {$port} is already in use on {$host}, perhaps by another `lyn serve`. Stop that program, or choose another port: --port=" . ((int) $port < 65535 ? (int) $port + 1 : 8081) . "\n");
+            return 1;
+        }
         if ($project !== null) {
             $project->refresh();
             $sourceCode = $projectCode;
@@ -1218,6 +1222,20 @@ TEXT;
         'steps' => true, 'tags' => true, 'title' => true, 'to' => true,
         'version' => true, 'worker-ports' => true,
     ];
+
+    /** Whether another program listens there: said before anything starts, not after "running at" */
+    private static function portIsTaken(string $host, string $port): bool
+    {
+        if (!ctype_digit($port) || (int) $port < 1 || (int) $port > 65535) {
+            return false; // the server says what is wrong with it
+        }
+        $socket = @stream_socket_server("tcp://{$host}:{$port}", $code, $message);
+        if ($socket !== false) {
+            fclose($socket);
+            return false;
+        }
+        return in_array($code, [48, 98, 10048], true) || stripos($message, 'in use') !== false;
+    }
 
     /** @return list<int> the ports of "4610-4619" (or of "4610": that one and those after it), at least $needed */
     private static function portRange(string $range, int $needed): array

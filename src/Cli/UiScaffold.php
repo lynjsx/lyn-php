@@ -38,6 +38,14 @@ final class UiScaffold
         bool $overwrite = false,
         ?Project $project = null,
     ): array {
+        foreach ([$modelOrName, ...array_column($fields ?? [], 'name')] as $name) {
+            if (strlen($name) > self::MAX_NAME) { // (it is in the page dozens of times)
+                throw new RuntimeException('A name is ' . number_format(strlen($name)) . ' characters long: ' . self::MAX_NAME . ' is the most');
+            }
+        }
+        if (count($fields ?? []) > self::MAX_FIELDS) {
+            throw new RuntimeException('A page for ' . number_format(count($fields)) . ' fields: ' . self::MAX_FIELDS . ' is the most');
+        }
         [$singular, $plural, $table, $resolvedFields] = self::introspect($modelOrName, $fields);
         // A table called list or match: PHP has no function of that name
         $component = \PhpToken::tokenize("<?php {$plural}")[1]->id === T_STRING ? $plural : "{$plural}Page";
@@ -90,6 +98,10 @@ final class UiScaffold
             throw new RuntimeException("The page would not work here, so it was not kept: {$problem->getMessage()}");
         }
     }
+
+    /** The longest name of a table or column (SQL Server's; the others allow fewer), and the most fields of a page */
+    private const MAX_NAME = 128;
+    private const MAX_FIELDS = 200;
 
     /** @var list<string> */
     private const ALLOWED_FIELD_TYPES = ['string', 'text', 'int', 'integer', 'float', 'number', 'bool', 'boolean', 'email'];

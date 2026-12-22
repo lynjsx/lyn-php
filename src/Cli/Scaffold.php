@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Ui\UiKit;
 use RuntimeException;
 
 /**
@@ -75,10 +76,7 @@ final class Scaffold
 
                 PHP;
 
-        if (!is_dir($folder) && !mkdir($folder, 0775, true) && !is_dir($folder)) {
-            throw new RuntimeException("Cannot create {$folder}");
-        }
-        file_put_contents($path, $header . $body);
+        UiKit::writeNew($path, $header . $body, false, 'nothing was changed');
         return $path;
     }
 

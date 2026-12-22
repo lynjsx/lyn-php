@@ -31,7 +31,7 @@ final class StudioActionsTest
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'queriesKeepTheirCount',
         'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore',
         'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents',
-        'migratingTwiceAtOnce', 'readOnlyProject',
+        'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites',
     ];
 
     private string $dir = '';
@@ -258,7 +258,8 @@ final class StudioActionsTest
             });
             echo "reading";
             \Lyn\Dev\SqlGuard::read("SELECT stop_here() AS x", 1);');
-        exec(Assert::phpCommand() . ' ' . escapeshellarg($this->dir . '/stops.php') . ' 2>&1', $out);
+        // (php itself: phpdbg, which measures coverage, runs no shutdown functions after an exit() in a callback)
+        exec(escapeshellarg(Assert::php()) . ' ' . escapeshellarg($this->dir . '/stops.php') . ' 2>&1', $out);
         Assert::same("reading\nquery_only=0", implode("\n", $out));
     }
 
@@ -510,5 +511,40 @@ final class StudioActionsTest
         }
         Assert::same(200, $this->ask('overview')['status']);
         Assert::same(200, $this->ask('diagnostics')['status']);
+    }
+
+    private function aCacheThatFails(): void
+    {
+        Cache::useStore(new class implements \Lyn\Cache\Store, \Lyn\Cache\Listing {
+            public function get(string $key): ?string { return null; }
+            public function put(string $key, string $value, ?int $seconds): void {}
+            public function forget(string $key): void {}
+            public function flush(): void {}
+            public function increment(string $key, int $by, ?int $seconds): int { return $by; }
+            public function entries(int $limit): array { throw new \RuntimeException('Connection refused by "redis" ☕'); }
+        });
+        $answer = $this->ask('cache');
+        Assert::same([200, true, [], 'Connection refused by "redis" ☕'], [$answer['status'], $answer['listed'], $answer['entries'], $answer['error']], 'the page says why it is empty');
+    }
+
+    /** A page of another site can't use what Studio may do, whichever way it asks. */
+    private function callsFromOtherSites(): void
+    {
+        $ask = function (string $method, string $action, array $headers): int {
+            return $this->studio->handle(new Request($method, '/_lyn/studio/api/' . $action, ['file' => 'x.lyn', 'demo' => 'y.lyn'], $headers + ['host' => 'localhost:8080'], '{}', [], '127.0.0.1'))->status;
+        };
+        $call = ['x-lyn-studio' => '1'];
+        foreach (['cache/flush' => 'POST', 'db/query' => 'POST', 'env/reveal' => 'POST', 'ui/remote' => 'GET', 'ui/remote/preview' => 'GET'] as $action => $method) {
+            foreach ([[], ['x-lyn-studio' => '0'], $call + ['sec-fetch-site' => 'cross-site'], $call + ['sec-fetch-site' => 'same-site'], $call + ['origin' => 'https://evil.example'], $call + ['origin' => 'http://localhost:3000']] as $headers) {
+                Assert::same(403, $ask($method, $action, $headers), "{$action} " . json_encode($headers));
+            }
+        }
+        foreach (['cache/flush', 'db/query', 'queue/work', 'ui/install', 'migrations/run'] as $action) {
+            Assert::same(405, $ask('GET', $action, $call), "{$action} is no link");
+        }
+        foreach ([[], ['sec-fetch-site' => 'none'], ['sec-fetch-site' => 'same-site'], ['sec-fetch-site' => 'cross-site'], ['sec-fetch-site' => 'same-origin', 'origin' => 'https://evil.example']] as $headers) {
+            Assert::same(403, $ask('GET', 'ui/remote/demo', $headers), 'a demo runs only inside Studio: ' . json_encode($headers));
+        }
+        Assert::same(200, $ask('POST', 'cache/flush', $call + ['sec-fetch-site' => 'same-origin', 'origin' => 'http://localhost:8080']));
     }
 }

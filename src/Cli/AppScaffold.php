@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Ui\UiKit;
 use RuntimeException;
 
 /**
@@ -45,6 +46,9 @@ final class AppScaffold
         $targetDir = rtrim($targetDir, '/\\');
         if ($targetDir === '') {
             throw new RuntimeException('Name a directory for the app.');
+        }
+        if (is_file($targetDir)) {
+            throw new RuntimeException("'{$targetDir}' is a file, not a folder.");
         }
         // A folder where `composer require` or `git init` ran first is fine: their files stay as they are
         if (is_dir($targetDir) && array_diff(scandir($targetDir) ?: [], ['.', '..', ...self::KEPT]) !== []) {
@@ -314,11 +318,7 @@ PHP,
             if (is_file($full)) {
                 continue;
             }
-            $dir = dirname($full);
-            if (!is_dir($dir)) {
-                mkdir($dir, 0775, true);
-            }
-            file_put_contents($full, $content);
+            UiKit::writeNew($full, $content, false, 'nothing was changed', 'File');
             $created[] = $rel;
         }
         return $created;
@@ -727,9 +727,6 @@ PHP,
         if ($slug === '') {
             throw new RuntimeException("Invalid migration name: '{$name}'");
         }
-        if (!is_dir($migrationsDir)) {
-            mkdir($migrationsDir, 0775, true);
-        }
         $filename = date('Y_m_d_His') . '_' . $slug . '.php';
         $path = rtrim($migrationsDir, '/\\') . DIRECTORY_SEPARATOR . $filename;
         $tableGuess = preg_replace('/^(create_|add_.*_to_|drop_)/', '', $slug);
@@ -756,7 +753,7 @@ return [
 ];
 PHP;
 
-        file_put_contents($path, $stub);
+        UiKit::writeNew($path, $stub, false, 'run it again in a second', 'Migration');
         return $path;
     }
 
@@ -770,13 +767,7 @@ PHP;
             throw new RuntimeException("Invalid model name: '{$name}'");
         }
         $class = ucfirst($class);
-        if (!is_dir($modelsDir)) {
-            mkdir($modelsDir, 0775, true);
-        }
         $path = rtrim($modelsDir, '/\\') . DIRECTORY_SEPARATOR . $class . '.php';
-        if (is_file($path)) {
-            throw new RuntimeException("Model already exists: {$path}");
-        }
 
         $stub = <<<PHP
 <?php
@@ -799,7 +790,7 @@ final class {$class} extends Model
 }
 PHP;
 
-        file_put_contents($path, $stub);
+        UiKit::writeNew($path, $stub, false, 'nothing was changed', 'Model');
         return $path;
     }
 }

@@ -26,9 +26,11 @@ final class AdminActionsTest
     public const CASES = [
         'inspectingNobody', 'inspectingWithoutAUsersTable', 'inspectingWithAnotherIdColumn', 'accountsWhoseNamesAreNotText',
         'bodiesOfTheWrongShape', 'rolesAndGroupsThatAreGone', 'withoutADatabase', 'groupsNeverShareATab',
+        'onlyWhatOneMayUse', 'aFileThatDoesNotLoad', 'aDatabaseThatFails', 'whereAnItemIs',
     ];
 
     private string $dir = '';
+    private string $ns = '';
     private App $app;
 
     public function run(): void
@@ -42,7 +44,7 @@ final class AdminActionsTest
     {
         $this->dir = (string) realpath(sys_get_temp_dir()) . '/lyn_adminact_' . bin2hex(random_bytes(5));
         mkdir($this->dir . '/ui/pages', 0777, true);
-        $ns = 'Aa' . bin2hex(random_bytes(4));
+        $ns = $this->ns = 'Aa' . bin2hex(random_bytes(4));
         file_put_contents($this->dir . '/ui/pages/Index.lyn', "<?php\nnamespace {$ns}\\Ui\\Pages;\nfunction Index(): mixed { return <p>Home</p>; }\n");
         self::clear();
         Db::connect('sqlite::memory:');
@@ -233,5 +235,147 @@ final class AdminActionsTest
             Assert::same($slugs[$name] ?? null, $item['groupSlug'], "{$item['group']}'s items are in its tab");
         }
         Assert::same($slugs, array_column($this->ask('GET', 'schema')['groups'], 'slug', 'name'), 'and stay there');
+    }
+
+    /** An item's ability hides it from those without it, whatever kind it is, and refuses its call. */
+    private function onlyWhatOneMayUse(): void
+    {
+        mkdir($this->dir . '/ui/api');
+        file_put_contents($this->dir . '/ui/api/Work.lyn', <<<LYN
+            <?php
+            namespace {$this->ns}\\Ui\\Api;
+
+            use Lyn\\Admin;
+            use Lyn\\Auth;
+            use Lyn\\Route;
+
+            #[Admin(group: 'Work')]
+            #[Route('/api/admin/hours')]
+            function hours(): array { return ['items' => []]; }
+
+            #[Admin(group: 'Pay')]
+            #[Auth('boss')]
+            #[Route('/api/admin/pay')]
+            function pay(): array { return ['items' => []]; }
+
+            #[Admin(hidden: true)]
+            #[Route('/api/admin/webhook', method: 'POST')]
+            function webhook(): array { return []; }
+
+            #[Admin(group: 'Work', type: Admin::ACTION)]
+            function clock_in(): string { return 'in'; }
+
+            #[Admin(group: 'Pay', type: Admin::ACTION, ability: 'boss')]
+            function give_raise(): string { return 'raised'; }
+
+            #[Admin(group: 'Work', type: Admin::ACTION, hidden: true)]
+            function nobody_sees(): string { return 'x'; }
+            LYN);
+        file_put_contents($this->dir . '/ui/pages/Team.lyn', <<<LYN
+            <?php
+            namespace {$this->ns}\\Ui\\Pages;
+
+            use Lyn\\Admin;
+
+            #[Admin(group: 'Pay', type: Admin::ACTION, ability: 'boss')]
+            function let_go(int \$id): string { return 'gone'; }
+
+            #[Admin(group: 'Work', type: Admin::ACTION)]
+            function wave(int \$id): string { return 'hi'; }
+
+            #[Admin(hidden: true)]
+            function quiet(): string { return 'x'; }
+
+            function Team(): mixed
+            {
+                return <p><button onClick={() => let_go(1)}>Go</button><button onClick={() => wave(1)}>Wave</button><button onClick={() => quiet()}>Quiet</button></p>;
+            }
+            LYN);
+        \Lyn\Admin::register('close-shop', static fn (): string => 'closed', group: 'Pay', ability: 'boss');
+        \Lyn\Admin::register('open-shop', static fn (): string => 'open', group: 'Work');
+        $this->users();
+        Session::reset();
+        Auth::reset();
+        foreach (['staff', 'boss'] as $ability) {
+            Auth::defineGate($ability, static fn (mixed $user): bool => $user !== null && ($ability === 'staff' || ($user['role'] ?? '') === 'admin'));
+        }
+        $this->app->admin(ability: 'staff');
+        $mine = ["admin_rpc:{$this->ns}\\Ui\\Api\\clock_in", 'endpoint:GET:/api/admin/hours', 'registered:open-shop', "rpc:{$this->ns}\\Ui\\Pages\\wave"];
+        $theirs = ["admin_rpc:{$this->ns}\\Ui\\Api\\give_raise", 'endpoint:GET:/api/admin/pay', 'registered:close-shop', "rpc:{$this->ns}\\Ui\\Pages\\let_go"];
+        foreach ([2 => $mine, 1 => [...$mine, ...$theirs]] as $user => $expected) {
+            Auth::login(['id' => $user]);
+            $schema = $this->ask('GET', 'schema');
+            $ids = array_column($schema['items'], 'id');
+            sort($ids);
+            sort($expected);
+            Assert::same($expected, $ids, "what user {$user} sees");
+            Assert::same($user === 1, in_array('Pay', array_column($schema['groups'], 'name'), true), 'and no empty tab');
+            Assert::same(count($ids), $schema['counts']['total']);
+            foreach ($theirs as $id) {
+                Assert::same($user === 1 ? 200 : 403, $this->ask('POST', 'invoke', ['id' => $id, 'args' => str_contains($id, 'let_go') ? ['id' => 1] : []])['http'], "user {$user} calls {$id}");
+            }
+            Assert::same(404, $this->ask('POST', 'invoke', ['id' => "admin_rpc:{$this->ns}\\Ui\\Api\\nobody_sees"])['http'], 'hidden from everybody');
+        }
+        foreach (['', '[]', '{"id":7}', '{"id":"  "}', '{"id":["x"]}'] as $body) {
+            Assert::same(400, $this->send('POST', 'invoke', $body)->status, $body);
+        }
+        Assert::same(405, $this->send('GET', 'invoke')->status);
+    }
+
+    /** One file whose code fails when it is loaded doesn't take the console with it. */
+    private function aFileThatDoesNotLoad(): void
+    {
+        mkdir($this->dir . '/ui/api');
+        $route = static fn (string $name): string => "#[Admin(group: 'Things')]\n#[Route('/api/{$name}')]\nfunction {$name}_route(): array { return []; }\n";
+        $job = static fn (string $name): string => "#[Admin(group: 'Things', type: Admin::ACTION)]\nfunction {$name}_job(): array { return []; }\n";
+        $fails = "if (true) { throw new \\RuntimeException('not today'); }\n";
+        foreach (['Good' => $route('good') . $job('good'), 'BadRoute' => $fails . $route('bad'), 'BadJob' => $fails . $job('bad')] as $file => $code) {
+            file_put_contents("{$this->dir}/ui/api/{$file}.lyn", "<?php\nnamespace {$this->ns}\\Ui\\Api;\nuse Lyn\\Admin;\nuse Lyn\\Route;\n{$code}");
+        }
+        $answer = $this->ask('GET', 'schema');
+        Assert::same(200, $answer['http'], (string) json_encode($answer));
+        Assert::same(['Good Job', 'Good Route'], array_column($answer['items'], 'title'));
+
+        // One that isn't PHP at all: the rest stays usable
+        file_put_contents($this->dir . '/ui/api/Broken.lyn', "<?php\nnamespace {$this->ns}\\Ui\\Api;\nuse Lyn\\Admin;\nuse Lyn\\Route;\n#[Admin]\n#[Route('/api/broken')]\nfunction broken_route(: array { return []; }\n");
+        $answer = $this->ask('GET', 'schema');
+        Assert::same(200, $answer['http'], (string) json_encode($answer));
+        Assert::true(array_diff(['Good Job', 'Good Route'], array_column($answer['items'], 'title')) === [], (string) json_encode($answer['items']));
+        Assert::notContains('/api/broken', (string) json_encode($answer['items'], JSON_UNESCAPED_SLASHES));
+    }
+
+    /** Tables that can't be read or made: what is known is shown, not a 500. */
+    private function aDatabaseThatFails(): void
+    {
+        $this->app->admin(guard: static fn (): bool => true);
+        $file = $this->dir . '/app.sqlite';
+        Db::reset();
+        Db::connect('sqlite:' . $file);
+        Db::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT)');
+        Db::pdo()->exec('PRAGMA writable_schema = ON');
+        Db::pdo()->exec("UPDATE sqlite_master SET sql = 'CREATE VIRTUAL TABLE users USING nosuchmodule(id)', rootpage = 0 WHERE name = 'users'");
+        Db::reset();
+        Db::connect('sqlite:' . $file);
+        $answer = $this->ask('GET', 'rbac');
+        Assert::same([200, true, []], [$answer['http'], $answer['dbAvailable'] ?? null, $answer['users'] ?? null], (string) json_encode($answer));
+        Assert::same(200, $this->ask('GET', 'schema')['http']);
+
+        Db::reset();
+        Db::connect('sqlite:' . $this->dir . '/empty.sqlite');
+        Db::statement('CREATE TABLE t (id INTEGER)');
+        Db::pdo()->exec('PRAGMA query_only = ON'); // a database this account may only read
+        $answer = $this->ask('GET', 'rbac');
+        Assert::same([200, [], []], [$answer['http'], $answer['roles'] ?? null, $answer['groups'] ?? null], (string) json_encode($answer));
+    }
+
+    /** `source` names the file to open: relative to the project, and the whole path outside it. */
+    private function whereAnItemIs(): void
+    {
+        file_put_contents($this->dir . '/boot.php', "<?php\n\n\\Lyn\\Admin::register('inside', static fn (): int => 1);\n");
+        require $this->dir . '/boot.php';
+        \Lyn\Admin::register('outside', static fn (): int => 1);
+        \Lyn\Admin::register('of-php', strlen(...));
+        $sources = array_column($this->ask('GET', 'schema')['items'], 'source', 'id');
+        Assert::same(['boot.php:3', __FILE__ . ':' . (__LINE__ - 3), ''], [$sources['registered:inside'], $sources['registered:outside'], $sources['registered:of-php']]);
     }
 }

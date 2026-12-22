@@ -186,7 +186,26 @@ final class ProfilerTest
         Assert::same('0600', substr(sprintf('%o', fileperms($this->dir . '/studio-profiler.json')), -4));
         file_put_contents($this->dir . '/studio-profiler.json', '{"cut off');
         Assert::same([], $this->profiler->entries());
+        file_put_contents($this->dir . '/studio-profiler.json', '');
+        Assert::same([], $this->profiler->entries());
         $this->profiler->recordRequest(new Request('GET', '/again', [], [], '', [], '127.0.0.1'), null, 1.0);
         Assert::same(['/again', 500], [$this->profiler->entries()[0]['uri'], $this->profiler->entries()[0]['status']]);
+
+        // The compiler's times: none yet, some, and a file that was cut off
+        Assert::same(null, $this->profiler->lastCompile());
+        $this->profiler->recordCompile(1.234, 2, 3);
+        Assert::same([1.23, 2, 3], array_slice(array_values($this->profiler->lastCompile() ?? []), 0, 3));
+        foreach (['', '{"durat', '7'] as $broken) {
+            file_put_contents($this->dir . '/studio-compile.json', $broken);
+            Assert::same(null, $this->profiler->lastCompile(), "'{$broken}'");
+        }
+
+        // Where nothing can be written, requests still work: they just aren't recorded
+        $file = $this->dir . '/a-file';
+        file_put_contents($file, 'x');
+        $nowhere = new Profiler($file);
+        $nowhere->recordRequest(new Request('GET', '/lost', [], [], '', [], '127.0.0.1'), null, 1.0);
+        $nowhere->recordCompile(1.0, 1, 1);
+        Assert::same([[], null, 'x'], [$nowhere->entries(), $nowhere->lastCompile(), file_get_contents($file)]);
     }
 }

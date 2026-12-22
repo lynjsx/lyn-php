@@ -138,20 +138,19 @@ final class RemoteRegistry
                     $image = isset($entry['image']) && is_string($entry['image']) && self::isAllowedImageFile(ltrim($entry['image'], '/'))
                         ? ltrim($entry['image'], '/') : null;
                     $contrib = is_array($entry['contributor'] ?? null) ? $entry['contributor'] : [];
-                    $author = (string) ($contrib['name'] ?? $entry['author'] ?? explode('/', $repo)[0]);
-                    $rawWebsite = (string) ($contrib['website'] ?? $entry['website'] ?? '');
-                    $website = self::sanitizeHttpUrl($rawWebsite);
-                    $contributedAt = (string) ($contrib['date'] ?? $entry['contributedAt'] ?? $entry['date'] ?? '');
+                    $author = self::text($contrib['name'] ?? $entry['author'] ?? null, explode('/', $repo)[0]);
+                    $website = self::sanitizeHttpUrl(self::text($contrib['website'] ?? $entry['website'] ?? null));
+                    $contributedAt = self::text($contrib['date'] ?? $entry['contributedAt'] ?? $entry['date'] ?? null);
 
                     $items[] = [
-                        'name' => (string) ($entry['name'] ?? basename($file, str_ends_with($file, '.lyn-ui.json') ? '.lyn-ui.json' : '.lyn')),
-                        'version' => (string) ($entry['version'] ?? '1.0.0'),
-                        'description' => (string) ($entry['description'] ?? ''),
-                        'category' => (string) ($entry['category'] ?? 'General'),
+                        'name' => self::text($entry['name'] ?? null, basename($file, str_ends_with($file, '.lyn-ui.json') ? '.lyn-ui.json' : '.lyn')),
+                        'version' => self::text($entry['version'] ?? null, '1.0.0'),
+                        'description' => self::text($entry['description'] ?? null),
+                        'category' => self::text($entry['category'] ?? null, 'General'),
                         'author' => $author,
                         'website' => $website,
                         'contributedAt' => $contributedAt,
-                        'tags' => array_values(array_map('strval', is_array($entry['tags'] ?? null) ? $entry['tags'] : [])),
+                        'tags' => array_values(array_filter(array_map(self::text(...), is_array($entry['tags'] ?? null) ? $entry['tags'] : []), static fn (string $tag): bool => $tag !== '')),
                         'file' => $file,
                         'demo' => $demo,
                         'docs' => $docs,
@@ -181,7 +180,7 @@ final class RemoteRegistry
 
         $treeData = json_decode($treeResp['body'], true);
         $blobs = [];
-        foreach (($treeData['tree'] ?? []) as $node) {
+        foreach (is_array($treeData) && is_array($treeData['tree'] ?? null) ? $treeData['tree'] : [] as $node) {
             if (is_array($node) && ($node['type'] ?? '') === 'blob' && is_string($node['path'] ?? null)) {
                 $blobs[] = $node['path'];
             }
@@ -281,11 +280,15 @@ final class RemoteRegistry
                 'description' => "Component from {$repo} ({$file})",
                 'category' => $category,
                 'author' => explode('/', $repo)[0],
+                'website' => 'https://github.com/' . explode('/', $repo)[0],
+                'contributedAt' => '',
                 'tags' => [strtolower($category), $isBundle ? 'bundle' : 'lyn'],
                 'file' => $file,
                 'demo' => null,
                 'docs' => null,
                 'faq' => null,
+                'image' => null,
+                'imageUrl' => null,
                 'kind' => $isBundle ? 'bundle' : 'lyn',
             ];
         }
@@ -293,6 +296,12 @@ final class RemoteRegistry
         $result = self::finalizeResult($repo, $branch, 'github-tree', $items, $commit);
         self::writeCache($cacheFile, $result);
         return $result;
+    }
+
+    /** What a registry says as text; anything that isn't text or a number is as if it weren't there. */
+    private static function text(mixed $value, string $default = ''): string
+    {
+        return is_string($value) || is_int($value) || is_float($value) ? (string) $value : $default;
     }
 
     /**
@@ -317,9 +326,9 @@ final class RemoteRegistry
                 }
             }
         }
-        $catList = array_keys($categories);
+        $catList = array_map(strval(...), array_keys($categories)); // (PHP makes a number of the key "2026")
         sort($catList);
-        $tagList = array_keys($tags);
+        $tagList = array_map(strval(...), array_keys($tags));
         sort($tagList);
 
         return [
@@ -496,13 +505,32 @@ final class RemoteRegistry
             'sha256' => (string) hash_file('sha256', $path),
             'installedAt' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
-        $lock['components'][self::lockKey($lockFile, $path)] = $installed;
-        ksort($lock['components']);
-        $json = json_encode($lock, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        if (@file_put_contents($lockFile, $json . "\n", LOCK_EX) === false) {
-            throw new RuntimeException("Installed {$path}, but could not write {$lockFile}");
-        }
+        self::record($lockFile, self::lockKey($lockFile, $path), $installed, "Installed {$path}, but could not write {$lockFile}");
         return ['path' => $path] + $installed + ['lockFile' => $lockFile];
+    }
+
+    /**
+     * Adds one entry to the lock file as it is now: another install may have added its own since this one read it.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private static function record(string $lockFile, string $key, array $entry, string $problem): void
+    {
+        $file = @fopen($lockFile, 'c+');
+        if ($file === false || !flock($file, LOCK_EX)) {
+            throw new RuntimeException($problem);
+        }
+        try {
+            $lock = self::parseLock((string) stream_get_contents($file), $lockFile);
+            $lock['components'][$key] = $entry;
+            ksort($lock['components']);
+            $json = json_encode($lock, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
+            if (!rewind($file) || fwrite($file, $json) !== strlen($json) || !ftruncate($file, strlen($json))) {
+                throw new RuntimeException($problem);
+            }
+        } finally {
+            fclose($file); // (and lets go of the lock)
+        }
     }
 
     /**
@@ -551,12 +579,28 @@ final class RemoteRegistry
     /** @return array{lockfileVersion: int, components: array<string, array<string, mixed>>} */
     private static function readLock(string $lockFile): array
     {
-        $lock = is_file($lockFile) ? json_decode((string) file_get_contents($lockFile), true) : null;
-        if (is_file($lockFile) && (!is_array($lock) || !is_array($lock['components'] ?? null))) {
+        $file = is_file($lockFile) ? @fopen($lockFile, 'r') : null;
+        if ($file === null) {
+            return self::parseLock('', $lockFile);
+        }
+        if ($file === false) {
+            throw new RuntimeException("Cannot read {$lockFile}");
+        }
+        flock($file, LOCK_SH); // not while an install writes it
+        $json = (string) stream_get_contents($file);
+        fclose($file);
+        return self::parseLock($json, $lockFile);
+    }
+
+    /** @return array{lockfileVersion: int, components: array<string, array<string, mixed>>} */
+    private static function parseLock(string $json, string $lockFile): array
+    {
+        $lock = trim($json) === '' ? ['components' => []] : json_decode($json, true);
+        if (!is_array($lock) || !is_array($lock['components'] ?? null)) {
             // Never overwrite a lock file we can't read: it is the record of what was installed
             throw new RuntimeException("{$lockFile} is not a Lyn UI lock file");
         }
-        return ['lockfileVersion' => 1, 'components' => is_array($lock) ? $lock['components'] : []];
+        return ['lockfileVersion' => 1, 'components' => $lock['components']];
     }
 
     /** The installed file's path relative to the lock file's folder, with / (the lock file is shared across OSes) */

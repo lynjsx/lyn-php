@@ -12,6 +12,7 @@ use Lyn\Dev\PortInfo;
 use Lyn\Dev\RemoteDemo;
 use Lyn\Dev\Studio;
 use Lyn\Queue\Queue;
+use Lyn\Ui\RemoteRegistry;
 use RuntimeException;
 use stdClass;
 
@@ -332,6 +333,29 @@ final class StudioApiDocTest
             $ask('ui/export', ['file' => 'ui/components/Uses.lyn']);
             $ask('ui/install', ['bundle' => (string) json_encode(['schema' => 'lyn-ui/v1', 'name' => 'Added',
                 'source' => "<?php\nnamespace X;\nfunction Added(): mixed { return <b>1</b>; }\n"])]);
+            // A library whose list has the wrong types, one without a list, and an empty one
+            $sha = ['status' => 200, 'body' => (string) json_encode(['sha' => SharedUiFixture::COMMIT, 'tree' => [['type' => 'blob', 'path' => 'Loose.lyn'], ['type' => 'blob', 'path' => 'components/2026/Pill/component/Pill.lyn'], 7]])];
+            $junk = ['components' => [['file' => 'A.lyn', 'name' => ['x'], 'version' => 2, 'description' => ['a' => 1], 'category' => 2026, 'author' => null, 'tags' => ['ok', ['no'], null, 5], 'website' => ['https://x.example'],
+                'contributor' => ['name' => ['x'], 'website' => 'javascript:alert(1)', 'date' => 20261210], 'demo' => 1, 'docs' => '../../etc/passwd'], ['file' => ['B.lyn']], 'C.lyn', null]];
+            set_error_handler(static fn (int $no, string $message): never => throw new \ErrorException($message));
+            try {
+                foreach ([
+                    'A' => static fn (string $url): array => str_contains($url, 'registry.json') ? ['status' => 200, 'body' => (string) json_encode($junk)] : $sha,
+                    'Pill,Loose' => static fn (string $url): array => str_contains($url, 'registry.json') ? ['status' => 404, 'body' => ''] : $sha,
+                    '' => static fn (string $url): array => ['status' => 404, 'body' => ''],
+                ] as $names => $fetcher) {
+                    RemoteRegistry::setFetcher($fetcher);
+                    $list = $ask('ui/remote?refresh=1');
+                    Assert::same($names, implode(',', array_column($list->items, 'name')));
+                    Assert::same($names === '', $list->commit === null);
+                    if ($names === 'A') {
+                        Assert::same(['2', '', '2026', 'lynjsx', null, '20261210', ['ok', '5'], null, null], array_values(array_diff_key(get_object_vars($list->items[0]), array_flip(['name', 'file', 'faq', 'image', 'imageUrl', 'kind', 'installed']))));
+                    }
+                }
+            } finally {
+                restore_error_handler();
+                RemoteRegistry::setFetcher(SharedUiFixture::gitHub(...));
+            }
             $ask('profiler/clear', []);
             // A request with everything the profiler can tell about one
             Session::reset();

@@ -157,10 +157,11 @@ final class AdminDocsTest
     private function boots(string $where, string $code): void
     {
         Admin::reset();
-        file_put_contents($this->dir . '/app/boot.php', str_starts_with(trim($code), '<?php') ? $code : "<?php\n{$code}");
+        $boot = $this->dir . '/app/boot' . substr(hash('sha256', $where . $code), 0, 10) . '.php'; // (a new name: opcache may keep one for a second)
+        file_put_contents($boot, str_starts_with(trim($code), '<?php') ? $code : "<?php\n{$code}");
         (static function (string $file): void {
             require $file;
-        })($this->dir . '/app/boot.php');
+        })($boot);
         preg_match_all('/^Admin::group\(\s*(?:name: )?(\'[^\']+\'|"(?:[^"\\\\]|\\\\.)+")/m', $code, $groups);
         $has = array_column(Admin::groups(), 'name');
         foreach ($groups[1] as $group) {
@@ -187,8 +188,9 @@ final class AdminDocsTest
         $before = (string) array_shift($calls);
         putenv('LYN_ADMIN_PASSWORD_HASH=' . password_hash('x', PASSWORD_BCRYPT, ['cost' => 4])); // Option 4's, in .env
         foreach ($calls as $i => $call) {
-            file_put_contents("{$this->dir}/public/index{$i}.php", "<?php\nnamespace {$this->ns}\\Front;\n{$own}{$before}\n{$call}\nreturn \$app;\n");
-            $app = require "{$this->dir}/public/index{$i}.php";
+            $front = "{$this->dir}/public/index" . substr(hash('sha256', $where), 0, 10) . $i . '.php';
+            file_put_contents($front, "<?php\nnamespace {$this->ns}\\Front;\n{$own}{$before}\n{$call}\nreturn \$app;\n");
+            $app = require $front;
             Assert::true($app instanceof App, $where);
             $prefix = str_contains($call, "prefix: '/internal/admin'") ? '/internal/admin' : AdminPanel::PREFIX;
             $host = preg_match("/allowedHosts: \['([^']+)'\]/", $call, $m) === 1 ? $m[1] : 'localhost';
