@@ -218,7 +218,12 @@ final class RemoteDemo
     /** @return list<string> */
     private function command(string $dir): array
     {
-        [$functions, $classes] = self::taken();
+        // -n: no php.ini, so none of the extensions it loads (they are in files on most systems) but the ones here
+        $php = [self::php(), '-n'];
+        foreach (self::extensionFiles() as $file) {
+            array_push($php, '-d', "extension={$file}");
+        }
+        [$functions, $classes] = self::ask($php);
         $ini = [
             'open_basedir' => $dir,
             'disable_functions' => implode(',', $functions),
@@ -237,13 +242,9 @@ final class RemoteDemo
             'log_errors' => '0',
             'html_errors' => '0',
         ];
-        // -n: no php.ini, so none of the extensions it loads (they are in files on most systems) but the ones below
-        $command = [...self::macSandbox($dir), self::php(), '-n'];
+        $command = [...self::macSandbox($dir), ...$php];
         foreach ($ini as $name => $value) {
             array_push($command, '-d', "{$name}={$value}");
-        }
-        foreach (self::extensionFiles() as $file) {
-            array_push($command, '-d', "extension={$file}");
         }
         array_push($command, '-r', 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
             '--', $dir, self::macSandbox($dir) !== [] ? 'sandboxed' : 'php');
@@ -251,11 +252,32 @@ final class RemoteDemo
     }
 
     /**
-     * The functions and classes that are taken away.
+     * What taken() is in the PHP that will run the demo: another program than this one under PHP-FPM or Apache, with
+     * extensions this one hasn't (pcntl).
      *
+     * @param list<string> $php
      * @return array{list<string>, list<string>}
      */
-    private static function taken(): array
+    private static function ask(array $php): array
+    {
+        $process = proc_open([...$php, '-r', 'require $argv[1]; echo json_encode(Lyn\Dev\RemoteDemo::taken());', '--', __FILE__],
+            [1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']], $pipes);
+        $taken = is_resource($process) ? json_decode((string) stream_get_contents($pipes[1]), true) : null;
+        if (!is_array($taken)) {
+            throw new RuntimeException("The demo's process didn't start: " . self::php());
+        }
+        fclose($pipes[1]);
+        proc_close($process);
+        return $taken;
+    }
+
+    /**
+     * The functions and classes that are taken away from a demo in this PHP.
+     *
+     * @return array{list<string>, list<string>}
+     * @internal
+     */
+    public static function taken(): array
     {
         $functions = self::DISABLED;
         $classes = [];
@@ -269,8 +291,8 @@ final class RemoteDemo
     }
 
     /**
-     * What this process could still do that a demo may not, or null. The parent took everything it knows of away; its
-     * PHP can be another one than the one that runs here (PHP-FPM's), and classes stay on PHP 8.5.
+     * What this process could still do that a demo may not, or null: a last look before the demo runs, and classes stay
+     * on PHP 8.5.
      *
      * @internal
      */
@@ -285,9 +307,20 @@ final class RemoteDemo
                 return "{$left[0]}() of the extension {$extension}";
             }
         }
-        foreach ($sandboxed || PHP_VERSION_ID < 80500 ? [] : self::CONNECT as $extension) {
+        return $sandboxed || PHP_VERSION_ID < 80500 ? null : self::classLeft(!function_exists('posix_setrlimit'));
+    }
+
+    /**
+     * A built-in extension whose classes reach out of the process, where they can't be taken away.
+     *
+     * @param bool $writes whether a demo can write files: Pdo\Sqlite loads any library it is given
+     * @internal
+     */
+    public static function classLeft(bool $writes): ?string
+    {
+        foreach ([...self::CONNECT, ...($writes ? ['pdo_sqlite'] : [])] as $extension) {
             if (extension_loaded($extension)) {
-                return "the extension {$extension}, which connects to other computers";
+                return "the extension {$extension}, whose classes reach beyond it";
             }
         }
         return null;

@@ -223,6 +223,18 @@ final class RemoteDemoTest
         Assert::same([], $told[1]);
         // A PHP that has something left (this process: nothing was taken from it) runs no demo
         Assert::true(preg_match('/^\w[\w\\\\]*\(\) of the extension /', (string) RemoteDemo::missing(true)) === 1, (string) RemoteDemo::missing(true));
+        [$functions, $classes] = RemoteDemo::taken();
+        foreach (array_filter(['curl_init', 'socket_create', 'socket_addrinfo_connect', 'pcntl_fork', 'posix_kill', 'simplexml_load_file'], 'function_exists') as $function) {
+            Assert::true(in_array($function, $functions, true), $function);
+        }
+        Assert::same(class_exists(\SoapClient::class), in_array('SoapClient', $classes, true));
+        Assert::same(class_exists(\PDO::class), in_array('PDO', $classes, true));
+        Assert::same([], array_intersect(['posix_setrlimit', 'strlen', 'mb_strlen', 'token_get_all'], $functions));
+        // Classes stay on PHP 8.5: SoapClient calls Studio itself, Pdo\Sqlite loads a library the demo wrote
+        $connects = array_values(array_filter(['soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'], extension_loaded(...)));
+        foreach ([[false, $connects], [true, [...$connects, ...(extension_loaded('pdo_sqlite') ? ['pdo_sqlite'] : [])]]] as [$writes, $has]) {
+            Assert::same($has === [] ? null : "the extension {$has[0]}, whose classes reach beyond it", RemoteDemo::classLeft($writes));
+        }
     }
 
     private function theTimeLimitKillsIt(): void
@@ -234,7 +246,9 @@ final class RemoteDemoTest
         }
         Assert::true(microtime(true) - $before < 9, 'each ended at its limit');
         if (function_exists('posix_kill')) {
-            Assert::same('', trim((string) shell_exec('ps -axo command 2>/dev/null | grep ' . escapeshellarg('RemoteDemo::chil[d]') . ' | grep ' . escapeshellarg(PrivateDir::temp('demos')))), 'and none is left');
+// (only this process's: other tests, or a Studio, may run demos of their own at the same time)
+            exec('ps -axo ppid=,command= 2>/dev/null', $processes);
+            Assert::same([], array_values(preg_grep('/^\s*' . getmypid() . ' .*RemoteDemo::child/', $processes) ?: []), 'and none is left');
         }
     }
 
@@ -359,8 +373,8 @@ final class RemoteDemoTest
         $child = $this->dir . '/child';
         mkdir($child);
         file_put_contents($child . '/demo.json', '{"title":"T <1>"}');
-        file_put_contents($this->dir . '/child.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register(); $code = \Lyn\Dev\RemoteDemo::child($argv[1]); echo "\nCODE ", $code;');
-        $run = fn (): string => (string) shell_exec(Assert::phpCommand() . ' ' . escapeshellarg($this->dir . '/child.php') . ' ' . escapeshellarg($child) . ' 2>&1');
+        file_put_contents($this->dir . '/child.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register(); $code = \Lyn\Dev\RemoteDemo::child($argv[1], $argv[2] ?? \'\'); echo "\nCODE ", $code;');
+        $run = fn (string $by = ''): string => (string) shell_exec(Assert::phpCommand() . ' ' . escapeshellarg($this->dir . '/child.php') . ' ' . escapeshellarg($child) . ' ' . $by . ' 2>&1');
         file_put_contents($child . '/demo.lyn', RemoteDemo::source(self::COMPONENT, self::DEMO));
         $html = $run();
         Assert::contains('<title>T &lt;1&gt;</title>', $html);
@@ -370,5 +384,10 @@ final class RemoteDemoTest
         $failed = $run();
         Assert::contains("Stopped\n", $failed);
         Assert::contains("\nCODE 1", $failed);
+        // By a PHP that could still do anything (nothing was taken from it here): it doesn't get to the demo
+        $refused = $run('php');
+        Assert::contains("This PHP can't keep a demo to itself: it has ", $refused);
+        Assert::notContains('Stopped', $refused);
+        Assert::contains("\nCODE 1", $refused);
     }
 }
