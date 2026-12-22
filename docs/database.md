@@ -243,7 +243,7 @@ return [
 
 Plain `.sql` migrations are also supported (use a `-- down` comment line to separate rollback SQL).
 
-Run migrations from the CLI (or with one click from [Lyn Studio](studio.md)):
+Run migrations from the CLI (or with one click from [Lyn Studio](studio.md), on any connection of the app):
 
 ```bash
 php bin/lyn migrate

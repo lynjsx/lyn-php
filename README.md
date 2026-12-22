@@ -86,7 +86,7 @@ vendor/bin/lyn serve
 - **Application Admin Console (`/_lyn/admin`)**: enable `$app->admin()` to auto-discover `#[Admin]` endpoints and RPCs into grouped tabbed workspaces with 9 typed renderers (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Quick Admin Sign-In, fixed bottom Documentation dock, and live RBAC Roles, User Groups, Permission Objects catalog, and Effective Access Inspector.
 - **Cache**: `Cache::remember('fx:usd', 300, fn () => fetch_rates())` with files (no setup), APCu, Redis or Laravel's cache ([docs](docs/cache.md)).
 - **Built-in HTTP & Headless Browser E2E Testing**: `AppTester` (`actingAs()`, `rpc()`, `postMultipart()`, fluent assertions) and `BrowserSession` (Lyn's browser runtime in Node, without a browser to install: click, type, drag-and-drop, history `back()`, zero-console-error assertions).
-- **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
+- **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Activity (Live Hub, Schedules with Run now, Sent Mail), Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
 - **Standalone or Laravel**: run standalone via a 3-line `public/index.php` or drop components into Laravel Blade with `@lyn(...)`.
 
 ---

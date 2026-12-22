@@ -52,6 +52,10 @@ Schedule::call(fn () => send_daily_digest(), 'daily-digest')
 
 If the cache can't be reached, the task fails and says so; it doesn't run twice. A task that takes longer than its interval can still overlap with itself on another server: for `withoutOverlapping()` across hosts, point `Schedule::setLockDir()` at a shared filesystem whose `flock()` works across hosts (many NFS setups don't).
 
+## Trying a Task
+
+[Lyn Studio](studio.md) → **Activity → Schedules** lists the tasks with their next and last run, and **Run now** runs one, due or not. The dev server doesn't run due tasks by itself: keep `lyn schedule:work` open for that.
+
 ## Running the Scheduler
 
 Add a single system cron entry in production:

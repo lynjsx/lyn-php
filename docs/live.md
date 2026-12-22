@@ -249,6 +249,31 @@ Browsers receive events from the hub, and the hub's own history serves `Last-Eve
 
 Clients (or FrankenPHP / long-running runtimes) can request `GET /_lyn/live?channels=orders&since=0&stream=1` (or send `Accept: text/event-stream` and `Last-Event-ID`) to receive standard Server-Sent Events (`text/event-stream`).
 
+## Seeing Events in Lyn Studio
+
+In development, [Lyn Studio](studio.md) → **Activity → Live Hub** lists the channels and the last 50 events, whichever process published them, and can send one. It reads what the transport keeps: the `_lyn_live_events` table, or Redis (up to 1,000 channels). Mercure keeps its events itself, so there the page only lists the channels.
+
+For a transport of your own (`Live::useTransport()`), implement `Lyn\Live\Listing` next to `TransportInterface`:
+
+```php
+use Lyn\Live\Listing;
+use Lyn\Live\TransportInterface;
+
+final class MyTransport implements TransportInterface, Listing
+{
+    /** The newest $limit events of all channels, and the channels that have events, latest first. It must not change anything. */
+    public function recent(int $limit): array
+    {
+        return [
+            'events' => [['id' => 7, 'channel' => 'orders', 'event' => 'change', 'payload' => '{"id":1}', 'createdAt' => time()]],
+            'channels' => ['orders'],
+        ];
+    }
+
+    // ... publish(), since() and latestCursor()
+}
+```
+
 ## Built for Production Scale
 
 Holding open SSE connections inside PHP-FPM ties up one worker per browser tab. Lyn avoids PHP-FPM starvation with layered scalability built in:

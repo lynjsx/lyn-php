@@ -42,6 +42,7 @@ final class SharedUiFixture
         'features' => ['activity.workflows', 'activity.traces'],
         'text' => ['workflowsEmpty', 'tracesEmpty'],
         'actions' => ['workflows', 'workflows/run', 'traces', 'traces/trace', 'traces/clear'],
+        'fields' => ['diagnostics.problems[].severity'], // (lyn check has no warnings)
     ];
 
     public const COMMIT = 'a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4';

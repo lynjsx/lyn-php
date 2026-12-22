@@ -79,6 +79,10 @@ non-ASCII name as RFC 2047 encoded words, so a name like `Bob <attacker@evil.com
 can't add a recipient. Addresses with a quoted local part (`"a,b"@x.com`) and header names containing `:` or spaces
 are refused.
 
+## Seeing Mail in Development
+
+[Lyn Studio](studio.md) → **Activity → Sent Mail** shows the last 50 mails the app sent, or failed to send, from the web server and from `lyn queue:work`, however they went out. To look at mail without sending it, use `Mailer::useLog()` or no mailer at all in development: it is listed as `logged`. Nothing is kept in production ([what is kept](studio.md#what-is-kept-for-these-pages)).
+
 ## Testing Emails
 
 ```php

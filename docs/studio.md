@@ -13,7 +13,7 @@ vendor/bin/lyn serve
 ## Sections in Lyn Studio
 
 ### The top bar
-The section tabs sit in the top bar. When the window is narrower than 960px they fold into a **Sections ▾** menu at the left. The signed-in user and Refresh stay on the bar; the database status, the theme switch, **Admin console ↗** and **Open the app ↗** are in the **⋯** menu. Esc or a click outside closes a menu.
+The section tabs sit in the top bar. When the window is narrower than 1040px they fold into a **Sections ▾** menu at the left. The signed-in user and Refresh stay on the bar; the database status, the theme switch, **Admin console ↗** and **Open the app ↗** are in the **⋯** menu. Esc or a click outside closes a menu.
 
 ### 1. Overview & Environment
 - Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
@@ -45,7 +45,36 @@ The section tabs sit in the top bar. When the window is narrower than 960px they
 - **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
 - **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).
 
-### 6. UI Library, Online Explorer & CRUD Generator
+- **Connection**: an app with several connections (`Db::register(..., name: 'reports')`) gets a select above the sidebar. Tables, rows, SQL and migrations are then those of the chosen one, and every heading, result and message names it. The rows of another connection than the default aren't counted: it may be a warehouse with billions of them. Opening a MySQL or PostgreSQL server that doesn't answer gives up after 5 seconds.
+  - **Run Migrations on reports** and **Roll back last batch on reports** ask once more, because the app's migrations may not be meant for that database. While they run, `reports` stands in for the default connection: `Schema::create('orders', ...)` creates the table there, and the default database isn't touched.
+  - The jobs under **Queue & Jobs** are always the default connection's.
+
+### 6. Activity: what the app does when nobody looks
+
+**Live Hub**: the channels the app registers (`Live::channel('orders:{id}', ...)`) and those that have events, and the last 50 events with their payload, from the table, from Redis or from a transport of your own that is a [`Live\Listing`](live.md#seeing-events-in-lyn-studio). **Send** publishes a test event, as `Live::publish()` does, so every page that follows the channel gets it. It says so when no page can: the app registers no channel for that name.
+
+**Schedules**: every task of `Schedule::call()` and `Schedule::job()` with its expression, its time zone, when it runs next, and how its last run went: from `lyn schedule:work`, `lyn schedule:run` or this page. **Run now** runs one, due or not:
+- in a process of its own (`lyn schedule:run`, with the same `lyn.json`), as from the scheduler: nobody is signed in, there is no request, and a task that calls `exit()` or crashes doesn't take the dev server along. What it prints is in the terminal of `lyn serve`;
+- `when()`, `skip()` and `onOneServer()` aren't asked, and it doesn't count as this minute's run. `withoutOverlapping()` is kept, and a second **Run now** of a task that runs is refused;
+- a task that takes longer goes on by itself, and its result is in the list later. (`php -S` answers one request at a time, so Studio waits 3 seconds for it, not 30.)
+
+It needs a `lyn.json` whose `bootstrap` registers the tasks. In a Laravel app without one, use `php artisan schedule:run`.
+
+**Sent Mail**: the last mails the app sent, or failed to send, with every recipient, the headers, the text, and the HTML as it looks. Links are listed next to it to be copied (a sign-in link, a password reset): they don't work inside the picture of the mail, pictures from the web aren't loaded, and no script of a mail runs. Queued mail is there too, once `lyn queue:work` has sent it.
+
+#### What is kept for these pages
+
+The last 50 mails (8 MB, 24 hours, 256 KiB of each body; of an attachment only its name, type and size) and each task's last run, in `.lyn-cache/studio`, which only your own user can read. Events are read from where they already are.
+
+Mails hold sign-in links and people's addresses, so nothing is kept
+- in production (`APP_ENV`), also when Studio is switched on there: it has no **Sent Mail** then;
+- in tests, where `Mailer::fake()` is what keeps them;
+- by a script that isn't the app's web server or one of the `lyn` commands;
+- when nobody has opened Studio for 24 hours, or on another computer than the one where `lyn serve` was started (the folder may have been copied to a server). What was kept is deleted when the 24 hours are over.
+
+Two containers of one app, a web server and a worker, have a host name each, so the worker's mails aren't kept. Give both the same `hostname:`, or set `Mailer::useLog()` in development.
+
+### 7. UI Library, Online Explorer & CRUD Generator
 - **Built-in UI Kit**: browse and install built-in components (`DataTable`, `Pagination`, `VirtualList`, `CrudPanel`) directly into your project.
 - **Online Component Explorer**: browse community components from `lynjsx/php-components` by category and tag, inspect live rendered demos, rendered Markdown docs, contributor attribution, and install with one click.
   - **Pinned to a commit**: a branch can move between the moment you look at a component and the moment you
@@ -79,11 +108,12 @@ The section tabs sit in the top bar. When the window is narrower than 960px they
 - **CRUD Generator**: generate full-stack database CRUD pages from any Model or field list right from the browser.
 - **Export / Install Bundles**: export your own `.lyn` components as portable `lyn-ui/v1` JSON bundles.
 
-### 7. Live Request & SQL Profiler
+### 8. Live Request & SQL Profiler
 - Ring-buffer timeline of recent HTTP requests and RPC calls showing status code, total duration, route match, redacted headers, `Lyn\Context` values, response size, and every executed SQL query with individual timings.
 
-### 8. Diagnostics (`lyn check`)
+### 9. Diagnostics (`lyn check`)
 - Runs `$project->check()` on demand and displays every compile, type, or route problem with exact `file:line:column` locations.
+- **Checked files** lists every file that was checked, those with problems first; **Show** opens one file's.
 
 ---
 
@@ -152,4 +182,4 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   Only `true` lets a request in: a guard that returns `null`, a user array or `1` denies.
   This needs your own entry file (`public/index.php`), with `studio(guard: …)` after `hot()` if you call both: `lyn serve`
   runs Studio without a guard, for this computer only.
-- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `env/reveal`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.
+- **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `env/reveal`, `queue/*`, `live/send`, `schedules/run`, `mail/clear`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`. The events and the mails are only given to Studio's own page too.
