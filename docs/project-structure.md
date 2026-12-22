@@ -52,6 +52,11 @@ Other folders under `ui/` are yours: `ui/api/` for JSON endpoints, `ui/billing/`
 Every key may be left out; the default is used then. `lyn new` writes them all so they are easy to find and
 change. Paths are relative to the folder lyn.json is in (absolute paths work too).
 
+A key with a wrong value is named once on the command line (or in the web server's log) and its default is used:
+the other keys still count. `lyn check` and `lyn cache` fail until it is right. Only a wrong `sources` or
+`bootstrap` stops the app: without its bootstrap it would run without its sign-in and access rules. Keys Lyn
+doesn't know are ignored.
+
 | Key | Meaning | Default |
 | --- | --- | --- |
 | `name` | The app's name: the Admin Console's title (`<name> Admin`) | none (`Lyn Admin`) |

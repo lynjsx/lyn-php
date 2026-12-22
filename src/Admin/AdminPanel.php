@@ -883,13 +883,19 @@ final class AdminPanel
             return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'GET']);
         }
         $this->project->boot();
-        $userId = trim((string) ($request->query['userId'] ?? ''));
+        $userId = $request->query['userId'] ?? '';
+        $userId = is_string($userId) ? trim($userId) : '';
         if ($userId === '') {
             return Response::json(['ok' => false, 'error' => 'Specify userId'], 400);
         }
-        $uid = ctype_digit($userId) ? (int) $userId : $userId;
-        $info = Permissions::inspectUser($uid);
-        $checkKey = trim((string) ($request->query['check'] ?? ''));
+        $uid = (string) (int) $userId === $userId ? (int) $userId : $userId; // "007" and numbers past 2^63 stay text
+        $account = Auth::findAccount($uid);
+        $info = $account !== null || !self::hasUsersTable() ? Permissions::inspectUser($account[Auth::idColumn()] ?? $uid) : null;
+        if ($info === null || ($account === null && $info['groups'] === [] && $info['roles'] === [])) {
+            return Response::json(['ok' => false, 'error' => "No user has the id {$userId}"], 404);
+        }
+        $checkKey = $request->query['check'] ?? '';
+        $checkKey = is_string($checkKey) ? trim($checkKey) : '';
         if ($checkKey !== '') {
             $info['check'] = [
                 'key' => $checkKey,
@@ -902,13 +908,18 @@ final class AdminPanel
         return Response::json(['ok' => true] + $info);
     }
 
+    private static function hasUsersTable(): bool
+    {
+        return Db::hasConnection() && Schema::hasTable(Auth::tableName());
+    }
+
     /** @return list<array<string, mixed>> */
     private function rbacUsers(): array
     {
         $table = Auth::tableName();
         $idCol = Auth::idColumn();
         $pwCol = Auth::passwordColumn();
-        if (!Db::hasConnection() || !Schema::hasTable($table)) {
+        if (!self::hasUsersTable()) {
             return [];
         }
         try {
@@ -1205,7 +1216,7 @@ final class AdminPanel
     private function hasDbUsersTable(): bool
     {
         try {
-            return Db::hasConnection() && Schema::hasTable(Auth::tableName());
+            return self::hasUsersTable();
         } catch (Throwable) {
             return false;
         }
@@ -1814,10 +1825,16 @@ final class AdminPanel
     private function pageVars(): array
     {
         return [
-            '__BASE_JSON__' => (string) json_encode($this->prefix, JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT),
+            '__BASE_JSON__' => self::json($this->prefix),
             '__ADMIN_TITLE__' => htmlspecialchars($this->title, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
             '__ADMIN_PREFIX__' => htmlspecialchars($this->prefix, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'),
         ];
+    }
+
+    /** Data for a <script> of a page: safe inside HTML, and never empty, whatever bytes an account's name has */
+    private static function json(mixed $value): string
+    {
+        return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
     private function renderHtml(): string
@@ -1842,7 +1859,7 @@ final class AdminPanel
             'devAccounts' => $accounts,
         ];
         return self::page('admin-login.html', $this->pageVars() + [
-            '__LOGIN_JSON__' => (string) json_encode($login, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT),
+            '__LOGIN_JSON__' => self::json($login),
         ]);
     }
 

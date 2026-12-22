@@ -193,7 +193,8 @@ final class DevCoverageTest
         // Impersonate: empty -> 400, by matching email in accounts, by numeric ID not in accounts
         Assert::same(400, $studio->handle(new Request('POST', '/_lyn/studio/api/impersonation/start', [], $hdr, '{}', [], '127.0.0.1'))->status);
         Assert::same(200, $studio->handle(new Request('POST', '/_lyn/studio/api/impersonation/start', [], $hdr, '{"email":"dev@example.test"}', [], '127.0.0.1'))->status);
-        Assert::same(200, $studio->handle(new Request('POST', '/_lyn/studio/api/impersonation/start', [], $hdr, '{"id":"999"}', [], '127.0.0.1'))->status);
+        // Nobody has this id: the session stays with the account it was given
+        Assert::same(404, $studio->handle(new Request('POST', '/_lyn/studio/api/impersonation/start', [], $hdr, '{"id":"999"}', [], '127.0.0.1'))->status);
 
         // UI & remote validation errors + ui/install + catch(Throwable) -> 500
         Assert::same(400, $studio->handle(new Request('GET', '/_lyn/studio/api/ui/remote/preview', [], $hdr, '', [], '127.0.0.1'))->status);
@@ -207,6 +208,11 @@ final class DevCoverageTest
         // Export a real bundle and install via /api/ui/install
         $compPath = UiKit::add('Pagination', "{$dir}/ui/Components", 'DevStu\\Ui\\Components', overwrite: true);
         $bundleJson = json_encode(UiKit::export($compPath, "{$dir}/tmp.lyn-ui.json", ['name' => 'StuPager'])) ?: '';
+        // A bundle under another name with the same component: two of them would break the build
+        $twice = $studio->handle(new Request('POST', '/_lyn/studio/api/ui/install', [], $hdr, json_encode(['bundle' => $bundleJson]) ?: '', [], '127.0.0.1'));
+        Assert::same(500, $twice->status);
+        Assert::contains('is already declared in', $twice->body);
+        unlink($compPath);
         $rInstall = $studio->handle(new Request('POST', '/_lyn/studio/api/ui/install', [], $hdr, json_encode(['bundle' => $bundleJson, 'force' => true]) ?: '', [], '127.0.0.1'));
         Assert::same(200, $rInstall->status);
         Assert::contains('"ok":true', $rInstall->body);

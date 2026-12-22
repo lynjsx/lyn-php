@@ -754,11 +754,7 @@ PHP,
         [$project] = $this->open($positional[1] ?? null, preferProject: true);
         if ($project !== null) {
             $project->runBootstrap();
-            $sources = $project->sources();
-            $firstDir = array_key_first($sources);
-            $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
-            $pagesDir = $project->pagesDir() ?? (($firstDir ?? ($project->basePath() . '/ui')) . '/pages');
-            $namespace = $project->namespaceOf($pagesDir) ?? rtrim((string) $baseNs, '\\') . '\\Pages';
+            [$pagesDir, $namespace] = $project->pagesTarget();
         } else {
             $pagesDir = (getcwd() ?: '.') . '/ui/pages';
             $namespace = 'App\\Ui\\Pages';
@@ -773,6 +769,7 @@ PHP,
             virtual: isset($flags['virtual']),
             auth: isset($flags['auth']),
             overwrite: isset($flags['force']),
+            project: $project,
         );
 
         echo "Generated CRUD page: {$res['path']}\n";
@@ -827,7 +824,8 @@ PHP,
             'tags' => isset($flags['tags']) ? array_map('trim', explode(',', $flags['tags'])) : null,
         ], static fn (mixed $v): bool => $v !== null);
 
-        $bundle = \Lyn\Ui\UiKit::export($file, $out, $meta);
+        // The project the file is in, if any: the component may use others of it
+        $bundle = \Lyn\Ui\UiKit::export($file, $out, $meta, Project::locate($file));
         echo "Exported shareable UI bundle: {$out}\n";
         echo '  Components: ' . implode(', ', $bundle['components']) . "\n";
         return 0;
@@ -841,26 +839,21 @@ PHP,
             fwrite(STDERR, "Usage: lyn ui:install <bundle.lyn-ui.json> [target] [--force]\n");
             return 1;
         }
-        [$destDir, $namespace] = $this->componentsTarget($positional[1] ?? null);
-        $path = \Lyn\Ui\UiKit::install($bundle, $destDir, $namespace, overwrite: isset($flags['force']));
+        [$destDir, $namespace, $project] = $this->componentsTarget($positional[1] ?? null);
+        $path = \Lyn\Ui\UiKit::install($bundle, $destDir, $namespace, overwrite: isset($flags['force']), project: $project);
         echo "Installed UI component: {$path} (namespace {$namespace})\n";
         return 0;
     }
 
-    /** @return array{0: string, 1: string} [destDir, namespace] */
+    /** @return array{0: string, 1: string, 2: Project|null} the folder, its namespace and the project */
     private function componentsTarget(?string $target): array
     {
         [$project] = $this->open($target, preferProject: true);
         if ($project !== null) {
             // "components" in lyn.json, else ui/components (or an older project's ui/Components)
-            $sources = $project->sources();
-            $firstDir = array_key_first($sources);
-            $baseDir = $firstDir ?? ($project->basePath() . '/ui');
-            $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
-            $dir = $project->componentsDir() ?? rtrim($baseDir, '/\\') . '/components';
-            return [$dir, $project->namespaceOf($dir) ?? rtrim((string) $baseNs, '\\') . '\\Components'];
+            return [...$project->componentsTarget(), $project];
         }
-        return [(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components'];
+        return [(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components', null];
     }
 
     private function handleMakeMigration(array $args): int

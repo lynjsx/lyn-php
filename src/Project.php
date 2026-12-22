@@ -82,8 +82,9 @@ final class Project implements SymbolSource
      *        swap it in, keeping shared layouts alive; 'ssr': every link loads a whole page
      * @param string|null $bootstrap a PHP file every entry point runs before handling requests (lyn serve,
      *        public/index.php through App, Laravel): Context::define(), ServerRegistry::configure(), sessions
-     * @param array{name?: string, components?: string, public?: string, database?: string, migrations?: string, port?: int} $settings
-     *        the other keys of the standard project format (docs/project-structure.md), paths absolute
+     * @param array{name?: string, components?: string, public?: string, database?: string, migrations?: string, port?: int, problems?: array<string, list<string>>} $settings
+     *        the other keys of the standard project format (docs/project-structure.md), paths absolute; problems: what
+     *        is wrong in it, by file name
      */
     public function __construct(
         string|array $sources,
@@ -124,13 +125,17 @@ final class Project implements SymbolSource
      *      "public": "public", "cache": ".lyn-cache", "navigation": "spa", "bootstrap": "app/boot.php",
      *      "database": "database/app.sqlite", "migrations": "database/migrations", "port": 8080}
      *
-     * Every key may be left out. Without "sources", a ui/ folder next to lyn.json is the source folder, with
-     * the namespace App\Ui. "sources" may also be a list of folders without namespace rules: ["src"].
+     * Every key may be left out, and one that is wrong is reported (`lyn check` fails) and its default used, except
+     * "sources" and "bootstrap", which are errors. Without "sources", a ui/ folder next to lyn.json is the source
+     * folder, with the namespace App\Ui. "sources" may also be a list of folders without namespace rules: ["src"].
      */
     public static function fromConfigFile(string $configPath, ?bool $watch = null): self
     {
-        $json = file_get_contents($configPath);
-        $config = $json === false ? null : json_decode($json, true);
+        $json = (string) file_get_contents($configPath);
+        $config = json_decode(str_starts_with($json, "\xEF\xBB\xBF") ? substr($json, 3) : $json, true); // a BOM: some Windows editors
+        if (json_last_error() !== JSON_ERROR_NONE) {
+            throw new RuntimeException("{$configPath} is not valid JSON: " . json_last_error_msg());
+        }
         $root = dirname((string) realpath($configPath));
         if (is_array($config) && $config !== [] && array_is_list($config)) {
             $config = null;
@@ -141,58 +146,84 @@ final class Project implements SymbolSource
         if (!is_array($config) || !isset($config['sources'])) {
             throw new RuntimeException("{$configPath} must be a JSON object with a \"sources\" key (or a ui/ folder next to it)");
         }
+        // Without the source folders there is no app, and without the bootstrap it would run without its sign-in and
+        // access rules: those two are errors. Any other key that is wrong is reported, and its default used
         $sources = [];
         foreach ((array) $config['sources'] as $key => $value) {
+            if (!is_string($value) && !($value === null && is_string($key))) {
+                throw new RuntimeException("{$configPath}: \"sources\" maps folders to namespaces, or is a list of folders");
+            }
             if (is_int($key)) {
-                $sources[] = self::absolute($root, (string) $value);
+                $sources[] = self::absolute($root, $value);
             } else {
                 $sources[self::absolute($root, $key)] = $value;
             }
-        }
-        $cache = self::absolute($root, (string) ($config['cache'] ?? '.lyn-cache'));
-        $pages = $config['pages'] ?? null;
-        if (is_string($pages)) {
-            $pages = self::absolute($root, $pages);
-        } elseif ($pages !== null && $pages !== false) {
-            throw new RuntimeException("{$configPath}: \"pages\" is a folder path, or false for none");
         }
         $bootstrap = $config['bootstrap'] ?? null;
         if ($bootstrap !== null && !is_string($bootstrap)) {
             throw new RuntimeException("{$configPath}: \"bootstrap\" is the path of a PHP file");
         }
-        $navigation = $config['navigation'] ?? 'spa';
-        if (!is_string($navigation)) {
-            throw new RuntimeException("{$configPath}: \"navigation\" is \"spa\" or \"mpa\"");
-        }
 
-        $settings = [];
-        if (isset($config['name'])) {
-            if (!is_string($config['name']) || trim($config['name']) === '') {
-                throw new RuntimeException("{$configPath}: \"name\" is the app's name, a string");
+        $problems = [];
+        $read = static function (string $key, string $what, Closure $valid) use ($config, &$problems): mixed {
+            $value = $config[$key] ?? null;
+            if ($value === null || $valid($value)) {
+                return $value;
             }
-            $settings['name'] = $config['name'];
-        }
+            $problems[] = "\"{$key}\" is {$what}";
+            return null;
+        };
+        $isPath = static fn (mixed $v): bool => is_string($v) && $v !== '' && !str_contains($v, "\0");
+        $cache = $read('cache', 'the path of a folder', $isPath) ?? '.lyn-cache';
+        $pages = $read('pages', 'a folder path, or false for none', static fn (mixed $v): bool => $v === false || $isPath($v));
+        $navigation = $read('navigation', '"spa" or "mpa"', static fn (mixed $v): bool => in_array($v, ['spa', 'mpa', 'ssr'], true)) ?? 'spa';
+        $settings = [
+            'name' => $read('name', 'the app\'s name, a string', static fn (mixed $v): bool => is_string($v) && trim($v) !== ''),
+            'port' => $read('port', 'a port number (1-65535)', static fn (mixed $v): bool => (is_int($v) || (is_string($v) && ctype_digit($v))) && (int) $v >= 1 && (int) $v <= 65535),
+        ];
         foreach (['components' => 'folder', 'public' => 'folder', 'database' => 'SQLite file', 'migrations' => 'folder'] as $key => $what) {
-            if (!isset($config[$key])) {
-                continue;
-            }
-            if (!is_string($config[$key]) || $config[$key] === '') {
-                throw new RuntimeException("{$configPath}: \"{$key}\" is the path of a {$what}");
-            }
-            $settings[$key] = self::absolute($root, $config[$key]);
+            $path = $read($key, "the path of a {$what}", $isPath);
+            $settings[$key] = $path === null ? null : self::absolute($root, $path);
         }
-        if (isset($config['port'])) {
-            $port = $config['port'];
-            if (is_string($port) && ctype_digit($port)) {
-                $port = (int) $port;
-            }
-            if (!is_int($port) || $port < 1 || $port > 65535) {
-                throw new RuntimeException("{$configPath}: \"port\" is a port number (1-65535)");
-            }
-            $settings['port'] = $port;
+        if ($settings['port'] !== null) {
+            $settings['port'] = (int) $settings['port'];
         }
-        return new self($sources, $cache, $root, $watch, $pages, $navigation,
+        $settings = array_filter($settings, static fn (mixed $v): bool => $v !== null);
+        $cache = self::absolute($root, $cache);
+        if ($problems !== []) {
+            $settings['problems'] = [basename($configPath) => $problems];
+            self::report((string) realpath($configPath), $problems, $cache);
+        }
+        return new self($sources, $cache, $root, $watch, is_string($pages) ? self::absolute($root, $pages) : $pages, $navigation,
             $bootstrap === null ? null : self::absolute($root, $bootstrap), $settings);
+    }
+
+    /**
+     * Says once what is wrong in lyn.json: once per process on the command line (`lyn serve` when it starts), and
+     * once per version of the file for a web server, whose log would get it with every request.
+     *
+     * @param list<string> $problems
+     */
+    private static function report(string $configPath, array $problems, string $cacheDir): void
+    {
+        static $told = [];
+        $text = $configPath . ': ' . implode('; ', $problems) . ' (the default is used)';
+        $version = sha1($text . @file_get_contents($configPath));
+        if (isset($told[$version])) {
+            return;
+        }
+        $told[$version] = true;
+        if (in_array(PHP_SAPI, ['cli', 'phpdbg'], true)) {
+            fwrite(STDERR, $text . "\n");
+            return;
+        }
+        $mark = $cacheDir . '/lyn-json-reported';
+        if (@file_get_contents($mark) !== $version) {
+            error_log($text);
+            if (is_dir($cacheDir) || @mkdir($cacheDir, 0775, true)) {
+                @file_put_contents($mark, $version);
+            }
+        }
     }
 
     /** The same project (folders, pages, navigation) compiled into another cache folder. */
@@ -338,6 +369,24 @@ final class Project implements SymbolSource
         } catch (CompileError $e) {
             throw $e->withLocation($source, $this->display($real));
         }
+    }
+
+    /**
+     * What a file compiled with compileFile() takes from the project's other files: components and functions.
+     *
+     * @return list<string> their full names
+     */
+    public function dependenciesOf(\Lyn\Compiler\CompiledFile $compiled, string $path): array
+    {
+        $uses = [];
+        foreach (array_keys($compiled->lookups) as $name) {
+            $symbol = $this->tableOrRefresh()->get((string) $name);
+            if ($symbol !== null && $symbol->path !== (realpath($path) ?: $path)) {
+                $uses[] = $symbol->fqn;
+            }
+        }
+        sort($uses);
+        return $uses;
     }
 
     /** Whether $path is inside one of the project's source directories. */
@@ -511,6 +560,11 @@ final class Project implements SymbolSource
     {
         $manifest = $this->manifestOrRefresh();
         $out = [];
+        foreach ($this->settings['problems'] ?? [] as $file => $wrong) {
+            foreach ($wrong as $problem) {
+                $out[] = (new CompileError($problem, 0))->withPath($file);
+            }
+        }
         foreach ($manifest['files'] as $path => $entry) {
             if ($entry['error'] !== null) {
                 $out[] = self::errorFromArray($entry['error']);
@@ -1168,6 +1222,37 @@ final class Project implements SymbolSource
     }
 
     /**
+     * Where a generator puts a new component, and the namespace it declares there: componentsDir(), else
+     * components/ in the first source folder.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function componentsTarget(): array
+    {
+        return $this->target($this->componentsDir(), 'components');
+    }
+
+    /**
+     * Where a generator puts a new page, and the namespace it declares there: pagesDir(), else pages/ in the first
+     * source folder.
+     *
+     * @return array{0: string, 1: string}
+     */
+    public function pagesTarget(): array
+    {
+        return $this->target($this->pagesDir(), 'pages');
+    }
+
+    /** @return array{0: string, 1: string} */
+    private function target(?string $dir, string $name): array
+    {
+        $root = array_key_first($this->sources) ?? $this->basePath . DIRECTORY_SEPARATOR . 'ui';
+        $dir ??= $root . DIRECTORY_SEPARATOR . $name;
+        $prefix = $this->sources === [] ? 'App\\Ui' : (string) $this->sources[$root];
+        return [$dir, $this->namespaceOf($dir) ?? ltrim($prefix . '\\' . ucfirst($name), '\\')];
+    }
+
+    /**
      * The namespace a folder inside a source folder maps to (each folder with a capital first letter: PHP namespaces
      * ignore case, so ui/pages and ui/Pages both hold App\Ui\Pages), or null when no source folder
      * with a namespace contains it.
@@ -1349,9 +1434,14 @@ final class Project implements SymbolSource
         $this->recompiled = [];
 
         // 1. Scan: what each file declares (and record directory mtimes for fast-path refresh)
+        $startedAt = time();
         [$files, $dirMtimes] = $this->scanSources();
         if (($manifest['dirMtimes'] ?? null) !== $dirMtimes) {
             $manifest['dirMtimes'] = $dirMtimes;
+            $changed = true;
+        }
+        if ($dirMtimes !== [] && max($dirMtimes) >= ($manifest['scannedAt'] ?? 0) - 1) {
+            $manifest['scannedAt'] = $startedAt;
             $changed = true;
         }
         $present = array_flip($files);
@@ -1474,9 +1564,11 @@ final class Project implements SymbolSource
         if (!is_array($dirMtimes) || $dirMtimes === []) {
             return false;
         }
+        $scannedAt = $manifest['scannedAt'] ?? 0;
         foreach ($dirMtimes as $dir => $mtime) {
             clearstatcache(true, (string) $dir);
-            if (!is_dir((string) $dir) || (int) @filemtime((string) $dir) !== $mtime) {
+            // As for files: one changed in the second it was read may have got another file in that second
+            if (!is_dir((string) $dir) || (int) @filemtime((string) $dir) !== $mtime || $mtime >= $scannedAt - 1) {
                 return false;
             }
         }

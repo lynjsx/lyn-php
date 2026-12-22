@@ -12,13 +12,16 @@ use Lyn\Cli\UiScaffold;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Db\Migrator;
+use Lyn\Db\Query;
 use Lyn\Db\Schema;
 use Lyn\Http\Attributes;
+use Lyn\Http\JsonBody;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
 use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
+use Lyn\Runtime\RpcError;
 use Lyn\Ui\RemoteRegistry;
 use Lyn\Ui\UiKit;
 use Throwable;
@@ -149,6 +152,8 @@ final class Studio
                 'diagnostics' => $this->apiDiagnostics(),
                 default => Response::json(['error' => 'Unknown studio endpoint'], 404),
             };
+        } catch (RpcError $e) {
+            return Response::json(['error' => $e->getMessage()], $e->status); // what is wrong with the request
         } catch (Throwable $e) {
             return Response::json(['error' => $e->getMessage()], 500);
         }
@@ -538,32 +543,21 @@ final class Studio
     private function apiImpersonateStart(Request $request): Response
     {
         $this->project->boot();
-        $payload = $request->json() ?? [];
-        $id = $payload['id'] ?? null;
-        $email = $payload['email'] ?? null;
-
-        $accounts = Auth::impersonatableAccounts(100);
-        $target = null;
-
-        foreach ($accounts as $acc) {
-            if ($id !== null && isset($acc['id']) && (string) $acc['id'] === (string) $id) {
-                $target = $acc;
-                break;
-            }
-            if ($email !== null && isset($acc['email']) && strcasecmp((string) $acc['email'], (string) $email) === 0) {
-                $target = $acc;
-                break;
-            }
+        $body = JsonBody::of($request);
+        $id = $body->id();
+        $email = trim($body->text('email'));
+        if ($id === null && $email === '') {
+            return Response::json(['error' => 'Specify an account id or email to impersonate'], 400);
         }
-
+        // Nothing about the session changes before there is an account to change to
+        $target = Auth::findAccount($id, $email);
         if ($target === null) {
-            if ($id !== null && $id !== '') {
-                $target = is_numeric($id) ? (int) $id : (string) $id;
-            } else {
-                return Response::json(['error' => 'Specify an account id or email to impersonate'], 400);
-            }
+            return Response::json(['error' => 'No account with ' . ($id !== null ? "the id '{$id}'" : "the email '{$email}'")], 404);
         }
-
+        if (!Auth::canImpersonate()) {
+            return Response::json(['error' => "The app decides itself who is signed in (currentUserResolver, or a stateless token), so Studio can't switch the account."
+                . ' Pass impersonateHandler and stopImpersonatingHandler to Auth::configure() to say how.'], 409);
+        }
         Auth::impersonate($target);
         Auth::clearCache();
 
@@ -595,11 +589,12 @@ final class Studio
         }
         $out = [];
         foreach (Schema::tables() as $table) {
-            $out[] = [
-                'name' => $table,
-                'rows' => Db::table($table)->count(),
-                'columns' => Schema::columns($table),
-            ];
+            try {
+                $out[] = ['name' => $table, 'rows' => Query::of($table)->count(), 'columns' => Schema::columns($table)];
+            } catch (Throwable $e) {
+                // One table that can't be read (no permission, a missing extension) doesn't hide the others
+                $out[] = ['name' => $table, 'rows' => null, 'columns' => [], 'error' => $e->getMessage()];
+            }
         }
         return Response::json(['connected' => true, 'driver' => Db::driver(), 'tables' => $out]);
     }
@@ -609,21 +604,49 @@ final class Studio
         if (!Db::hasConnection()) {
             return Response::json(['error' => 'Database is not connected'], 400);
         }
-        $table = (string) ($request->query['table'] ?? '');
-        if ($table === '' || !Schema::hasTable($table)) {
+        $table = $request->query['table'] ?? '';
+        if (!is_string($table) || $table === '' || !Schema::hasTable($table)) {
             return Response::json(['error' => 'Unknown table'], 404);
         }
-        $page = max(1, (int) ($request->query['page'] ?? 1));
-        $perPage = max(1, min(100, (int) ($request->query['perPage'] ?? 25)));
-        $data = Db::table($table)->paginate($perPage, $page);
+        $page = max(1, (int) self::query($request, 'page'));
+        $perPage = max(1, min(100, (int) (self::query($request, 'perPage') ?: 25)));
+        $data = Query::of($table)->paginate($perPage, $page);
+        $data['items'] = self::cells($data['items']);
         $data['columns'] = Schema::columns($table);
         return Response::json($data);
     }
 
+    /**
+     * Rows as the page can show them: binary values as text that says so, and whole numbers that JavaScript would round
+     * (past 2^53) as text.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private static function cells(array $rows): array
+    {
+        return array_map(static fn (array $row): array => array_map(self::cell(...), $row), $rows);
+    }
+
+    private static function cell(mixed $value): mixed
+    {
+        if (is_resource($value)) {
+            $value = (string) stream_get_contents($value); // (PostgreSQL's bytea)
+        }
+        if (is_string($value) && preg_match('//u', $value) !== 1) {
+            return 'binary, ' . number_format(strlen($value)) . ' bytes: 0x' . bin2hex(substr($value, 0, 32)) . (strlen($value) > 32 ? '...' : '');
+        }
+        return is_int($value) ? self::safeInt($value) : $value;
+    }
+
+    private static function safeInt(int $value): int|string
+    {
+        return abs($value) > 9_007_199_254_740_991 ? (string) $value : $value;
+    }
+
     private function apiEnvReveal(Request $request): Response
     {
-        $payload = $request->json() ?? [];
-        $key = is_string($payload['key'] ?? null) ? $payload['key'] : '';
+        $key = JsonBody::of($request)->text('key');
         $value = $key === '' ? null : Env::loaded($key);
         if ($value === null) {
             return Response::json(['error' => 'Unknown .env variable'], 404);
@@ -636,9 +659,9 @@ final class Studio
         if (!Db::hasConnection()) {
             return Response::json(['error' => 'Database is not connected'], 400);
         }
-        $payload = $request->json() ?? [];
-        $sql = trim((string) ($payload['sql'] ?? ''));
-        $allowWrite = (bool) ($payload['allowWrite'] ?? false);
+        $body = JsonBody::of($request);
+        $sql = trim($body->text('sql'));
+        $allowWrite = $body->flag('allowWrite');
         if ($sql === '') {
             return Response::json(['error' => 'SQL query is required'], 400);
         }
@@ -650,9 +673,9 @@ final class Studio
 
         $start = hrtime(true);
         if ($problem === null) {
-            $rows = SqlGuard::select($sql);
+            $read = SqlGuard::read($sql, 200);
             $ms = round((hrtime(true) - $start) / 1e6, 2);
-            return Response::json(['type' => 'select', 'rows' => array_slice($rows, 0, 200), 'count' => count($rows), 'durationMs' => $ms]);
+            return Response::json(['type' => 'select', 'rows' => self::cells($read['rows']), 'count' => $read['count'], 'durationMs' => $ms]);
         }
 
         $affected = Db::statement($sql);
@@ -720,7 +743,7 @@ final class Studio
 
         $stats = Queue::stats();
         $jobs = array_map(static fn (Job $j): array => [
-            'id' => $j->id,
+            'id' => self::safeInt($j->id),
             'queue' => $j->queue,
             'name' => $j->name,
             'payload' => $j->payload,
@@ -740,8 +763,8 @@ final class Studio
             'initialized' => true,
             'stats' => $stats,
             'jobs' => $jobs,
-            'failed' => Queue::failed(50),
-            'progress' => Schema::hasTable(Queue::PROGRESS_TABLE) ? Queue::recentProgress(25) : [],
+            'failed' => self::cells(Queue::failed(50)),
+            'progress' => array_map(static fn (array $p): array => ['jobId' => self::cell($p['jobId'] ?? null)] + $p, Queue::recentProgress(25)),
         ]);
     }
 
@@ -751,13 +774,13 @@ final class Studio
             return Response::json(['error' => 'Database is not connected'], 400);
         }
         $this->project->boot();
-        $payload = $request->json() ?? [];
-        $queue = trim((string) ($payload['queue'] ?? ''));
+        $body = JsonBody::of($request);
+        $queue = trim($body->text('queue'));
         if ($queue === '') {
             $activeQueues = array_keys(Queue::stats()['queues']);
             $queue = $activeQueues !== [] ? implode(',', $activeQueues) : 'default';
         }
-        $maxJobs = max(1, min(100, (int) ($payload['maxJobs'] ?? 25)));
+        $maxJobs = $body->number('maxJobs', 25, 1, 100);
         $processed = Queue::work(queues: $queue, sleepMs: 10, maxJobs: $maxJobs, stopWhenEmpty: true);
         return Response::json(['ok' => true, 'processed' => $processed, 'stats' => Queue::stats()]);
     }
@@ -767,17 +790,24 @@ final class Studio
         if (!Db::hasConnection()) {
             return Response::json(['error' => 'Database is not connected'], 400);
         }
-        $payload = $request->json() ?? [];
-        if (!empty($payload['all'])) {
+        $body = JsonBody::of($request);
+        if ($body->flag('all')) {
             $count = Queue::retryAll();
             return Response::json(['ok' => true, 'retried' => $count, 'stats' => Queue::stats()]);
         }
-        $id = (int) ($payload['id'] ?? 0);
-        if ($id <= 0) {
+        $id = $body->rowId();
+        if ($id === null) {
             return Response::json(['error' => 'Specify a failed job id or all=true'], 400);
         }
-        $newId = Queue::retry($id);
-        return Response::json(['ok' => true, 'retried' => 1, 'jobId' => $newId, 'stats' => Queue::stats()]);
+        try {
+            $newId = Queue::retry($id);
+        } catch (\RuntimeException $e) {
+            if (Db::table(Queue::FAILED_TABLE)->where('id', $id)->first() !== null) {
+                throw $e;
+            }
+            return Response::json(['error' => "There is no failed job {$id}: it was retried or removed already"], 404);
+        }
+        return Response::json(['ok' => true, 'retried' => 1, 'jobId' => self::safeInt($newId), 'stats' => Queue::stats()]);
     }
 
     private function apiQueueForget(Request $request): Response
@@ -785,17 +815,19 @@ final class Studio
         if (!Db::hasConnection()) {
             return Response::json(['error' => 'Database is not connected'], 400);
         }
-        $payload = $request->json() ?? [];
-        if (!empty($payload['all'])) {
+        $body = JsonBody::of($request);
+        if ($body->flag('all')) {
             $removed = Queue::flushFailed();
             return Response::json(['ok' => true, 'removed' => $removed, 'stats' => Queue::stats()]);
         }
-        $id = (int) ($payload['id'] ?? 0);
-        if ($id <= 0) {
+        $id = $body->rowId();
+        if ($id === null) {
             return Response::json(['error' => 'Specify a failed job id or all=true'], 400);
         }
-        $deleted = Queue::forget($id);
-        return Response::json(['ok' => $deleted, 'removed' => $deleted ? 1 : 0, 'stats' => Queue::stats()]);
+        if (!Queue::forget($id)) {
+            return Response::json(['error' => "There is no failed job {$id}: it was retried or removed already"], 404);
+        }
+        return Response::json(['ok' => true, 'removed' => 1, 'stats' => Queue::stats()]);
     }
 
     /** The keys of the cache, not the values: those may be what one visitor saw. */
@@ -819,8 +851,8 @@ final class Studio
 
     private function apiCacheForget(Request $request): Response
     {
-        $key = $request->json()['key'] ?? null;
-        if (!is_string($key) || $key === '') {
+        $key = JsonBody::of($request)->text('key');
+        if ($key === '') {
             return Response::json(['error' => 'Missing key'], 422);
         }
         return Response::json(['ok' => Cache::forget($key)]);
@@ -846,7 +878,7 @@ final class Studio
 
     private function apiUiCatalog(): Response
     {
-        [$compDir, $compNs] = $this->componentsTarget();
+        [$compDir, $compNs] = $this->project->componentsTarget();
         $catalog = [];
         foreach (UiKit::catalog() as $item) {
             $installed = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
@@ -882,12 +914,12 @@ final class Studio
 
     private function apiUiRemote(Request $request): Response
     {
-        $repo = trim((string) ($request->query['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
-        $branch = trim((string) ($request->query['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
-        $refresh = ($request->query['refresh'] ?? '0') === '1';
+        $repo = self::query($request, 'repo') ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = self::query($request, 'branch') ?: RemoteRegistry::DEFAULT_BRANCH;
+        $refresh = self::query($request, 'refresh') === '1';
 
         $data = RemoteRegistry::list($repo, $branch, $this->project->cacheDir(), $refresh);
-        [$compDir, $compNs] = $this->componentsTarget();
+        [$compDir, $compNs] = $this->project->componentsTarget();
         foreach ($data['items'] as &$item) {
             $item['installed'] = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
         }
@@ -899,9 +931,9 @@ final class Studio
 
     private function apiUiRemotePreview(Request $request): Response
     {
-        $file = trim((string) ($request->query['file'] ?? ''));
-        $repo = trim((string) ($request->query['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
-        $branch = trim((string) ($request->query['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
+        $file = self::query($request, 'file');
+        $repo = self::query($request, 'repo') ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = self::query($request, 'branch') ?: RemoteRegistry::DEFAULT_BRANCH;
         if ($file === '') {
             return Response::json(['error' => 'File parameter is required'], 400);
         }
@@ -939,19 +971,21 @@ final class Studio
 
     private function apiUiRemoteInstall(Request $request): Response
     {
-        $payload = $request->json() ?? [];
-        $file = trim((string) ($payload['file'] ?? ''));
-        $repo = trim((string) ($payload['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
-        $branch = trim((string) ($payload['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
-        $force = (bool) ($payload['force'] ?? false);
+        $body = JsonBody::of($request);
+        $file = trim($body->text('file'));
+        $repo = trim($body->text('repo')) ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = trim($body->text('branch')) ?: RemoteRegistry::DEFAULT_BRANCH;
+        $force = $body->flag('force');
         if ($file === '') {
             return Response::json(['error' => 'Component file is required'], 400);
         }
         // Install the commit the user looked at, not whatever the branch points to by now
-        $commit = $payload['commit'] ?? null;
-        $commit = is_string($commit) && preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/', $commit) === 1 ? $commit : null;
-        [$compDir, $compNs] = $this->componentsTarget();
-        $installed = RemoteRegistry::installPinned($file, $compDir, $compNs, $repo, $branch, overwrite: $force, commit: $commit);
+        $commit = $body->text('commit');
+        if ($commit !== '' && preg_match('/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/D', $commit) !== 1) {
+            return Response::json(['error' => '"commit" must be a full commit id (40 or 64 hexadecimal digits)'], 422);
+        }
+        [$compDir, $compNs] = $this->project->componentsTarget();
+        $installed = RemoteRegistry::installPinned($file, $compDir, $compNs, $repo, $branch, overwrite: $force, commit: $commit ?: null, project: $this->project);
         $this->project->refresh();
         return Response::json([
             'ok' => true,
@@ -964,13 +998,13 @@ final class Studio
 
     private function apiUiAdd(Request $request): Response
     {
-        $payload = $request->json() ?? [];
-        $name = trim((string) ($payload['name'] ?? ''));
-        $force = (bool) ($payload['force'] ?? false);
+        $body = JsonBody::of($request);
+        $name = trim($body->text('name'));
+        $force = $body->flag('force');
         if ($name === '') {
             return Response::json(['error' => 'Component name is required'], 400);
         }
-        [$compDir, $compNs] = $this->componentsTarget();
+        [$compDir, $compNs] = $this->project->componentsTarget();
         $path = UiKit::add($name, $compDir, $compNs, overwrite: $force);
         $this->project->refresh();
         return Response::json([
@@ -982,32 +1016,27 @@ final class Studio
 
     private function apiUiCrud(Request $request): Response
     {
-        $payload = $request->json() ?? [];
-        $model = trim((string) ($payload['model'] ?? ''));
-        $fieldsSpec = trim((string) ($payload['fields'] ?? ''));
-        $virtual = (bool) ($payload['virtual'] ?? false);
-        $auth = (bool) ($payload['auth'] ?? false);
-        $force = (bool) ($payload['force'] ?? false);
+        $body = JsonBody::of($request);
+        $model = trim($body->text('model'));
+        $fieldsSpec = trim($body->text('fields'));
+        $virtual = $body->flag('virtual');
+        $auth = $body->flag('auth');
+        $force = $body->flag('force');
 
         if ($model === '') {
             return Response::json(['error' => 'Model or table name is required'], 400);
         }
 
-        $sources = $this->project->sources();
-        $firstDir = array_key_first($sources);
-        $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
-        $pagesDir = $this->project->pagesDir() ?? (($firstDir ?? ($this->project->basePath() . '/ui')) . '/Pages');
-        $pagesNs = $this->project->namespaceOf($pagesDir) ?? (rtrim($baseNs, '\\') . '\\Pages');
-
-        $fields = $fieldsSpec !== '' ? UiScaffold::parseFields($fieldsSpec) : null;
+        [$pagesDir, $pagesNs] = $this->project->pagesTarget();
         $res = UiScaffold::generateCrud(
             modelOrName: $model,
             pagesDir: $pagesDir,
             namespace: $pagesNs,
-            fields: $fields,
+            fields: $fieldsSpec !== '' ? UiScaffold::parseFields($fieldsSpec) : null,
             virtual: $virtual,
             auth: $auth,
             overwrite: $force,
+            project: $this->project,
         );
         $this->project->refresh();
 
@@ -1024,8 +1053,8 @@ final class Studio
 
     private function apiUiExport(Request $request): Response
     {
-        $payload = $request->json() ?? [];
-        $relFile = ltrim(trim((string) ($payload['file'] ?? '')), '/\\');
+        $body = JsonBody::of($request);
+        $relFile = ltrim(trim($body->text('file')), '/\\');
         if ($relFile === '' || str_contains($relFile, '..')) {
             return Response::json(['error' => 'Valid project .lyn file is required'], 400);
         }
@@ -1044,45 +1073,31 @@ final class Studio
         }
 
         $bundle = UiKit::export($realFile, null, array_filter([
-            'name' => trim((string) ($payload['name'] ?? '')) ?: null,
-            'version' => trim((string) ($payload['version'] ?? '')) ?: '1.0.0',
-            'author' => trim((string) ($payload['author'] ?? '')),
-            'description' => trim((string) ($payload['description'] ?? '')) ?: null,
-        ], static fn (mixed $v): bool => $v !== null));
+            'name' => trim($body->text('name')) ?: null,
+            'version' => trim($body->text('version')) ?: '1.0.0',
+            'author' => trim($body->text('author')),
+            'description' => trim($body->text('description')) ?: null,
+        ], static fn (mixed $v): bool => $v !== null), $this->project);
 
         return Response::json(['ok' => true, 'bundle' => $bundle]);
     }
 
     private function apiUiInstall(Request $request): Response
     {
-        $payload = $request->json() ?? [];
-        $json = trim((string) ($payload['bundle'] ?? ''));
-        $force = (bool) ($payload['force'] ?? false);
+        $body = JsonBody::of($request);
+        $json = trim($body->text('bundle'));
+        $force = $body->flag('force');
         if ($json === '') {
             return Response::json(['error' => 'Paste a .lyn-ui.json bundle to install'], 400);
         }
-        [$compDir, $compNs] = $this->componentsTarget();
-        $path = UiKit::install($json, $compDir, $compNs, overwrite: $force);
+        [$compDir, $compNs] = $this->project->componentsTarget();
+        $path = UiKit::install($json, $compDir, $compNs, overwrite: $force, project: $this->project);
         $this->project->refresh();
         return Response::json([
             'ok' => true,
             'path' => ltrim(str_replace($this->project->basePath(), '', $path), '/\\'),
             'namespace' => $compNs,
         ]);
-    }
-
-    /** @return array{0: string, 1: string} */
-    private function componentsTarget(): array
-    {
-        $dir = $this->project->componentsDir();
-        if ($dir !== null) {
-            return [rtrim($dir, '/\\'), $this->project->componentsNamespace() ?? 'App\\Ui\\Components'];
-        }
-        $sources = $this->project->sources();
-        $firstDir = array_key_first($sources);
-        $baseDir = $firstDir ?? ($this->project->basePath() . DIRECTORY_SEPARATOR . 'ui');
-        $baseNs = $firstDir !== null ? $sources[$firstDir] : 'App\\Ui';
-        return [rtrim($baseDir, '/\\') . DIRECTORY_SEPARATOR . 'components', rtrim((string) $baseNs, '\\') . '\\Components'];
     }
 
     private function resolveMigrationsDir(): string

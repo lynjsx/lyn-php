@@ -12,6 +12,10 @@ use RuntimeException;
 final class Scaffold
 {
     /**
+     * A folder that is there already is used whatever case it is typed in ("Components/Card" goes to ui/components),
+     * so a case-sensitive disk never gets a second one beside it. A new pages or components folder is lowercase, as
+     * in the standard layout (docs/project-structure.md); any other new folder keeps the name it was given.
+     *
      * @param string $name component name, optionally in folders: "Cart/LineItem" or "Cart\LineItem"
      * @param string $dir the source directory to create it in
      * @param string|null $namespace the namespace that directory maps to (null: none)
@@ -33,13 +37,18 @@ final class Scaffold
             throw new RuntimeException("Component names start with a capital letter: {$component}");
         }
 
-        $folder = rtrim($dir, '/\\') . ($parts === [] ? '' : '/' . implode('/', $parts));
+        $folder = rtrim($dir, '/\\');
+        foreach ($parts as $depth => $part) {
+            $parts[$depth] = self::folderName($folder, $part, $depth === 0);
+            $folder .= '/' . $parts[$depth];
+        }
         $path = "{$folder}/{$component}.lyn";
         if (file_exists($path)) {
             throw new RuntimeException("{$path} already exists");
         }
 
-        $ns = trim(implode('\\', array_filter([$namespace === null ? '' : trim($namespace, '\\'), ...$parts])), '\\');
+        // Each folder with a capital first letter, as Project::namespaceOf() gives it: ui/components is App\Ui\Components
+        $ns = trim(implode('\\', array_filter([$namespace === null ? '' : trim($namespace, '\\'), ...array_map(ucfirst(...), $parts)])), '\\');
         $class = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '-$0', $component));
         $header = "<?php\n\n" . ($ns !== '' ? "namespace {$ns};\n\n" : '');
 
@@ -71,5 +80,21 @@ final class Scaffold
         }
         file_put_contents($path, $header . $body);
         return $path;
+    }
+
+    /** The name of the folder in $parent that $typed means: one that is there, whatever its case, or the one to create. */
+    private static function folderName(string $parent, string $typed, bool $top): string
+    {
+        $there = is_dir($parent) ? array_filter(scandir($parent) ?: [], static fn (string $n): bool => is_dir("{$parent}/{$n}")) : [];
+        if (in_array($typed, $there, true)) {
+            return $typed;
+        }
+        foreach ($there as $name) {
+            if (strcasecmp($name, $typed) === 0) {
+                return $name;
+            }
+        }
+        $lower = strtolower($typed);
+        return $top && in_array($lower, ['pages', 'components'], true) ? $lower : $typed;
     }
 }

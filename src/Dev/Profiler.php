@@ -20,6 +20,8 @@ use Throwable;
  * token, secret, api_key, etc.) are automatically redacted before persistence. Server function arguments are
  * sent by position, so they are matched to the function's parameter names first. SQL bindings are redacted
  * when they go to a sensitive column, look like a password hash, or repeat a value redacted from the request.
+ * What can't be parsed (cut-off JSON, a form, a page) is redacted as text, and a value redacted in one place is
+ * redacted wherever else the entry repeats it: the URL, a header, an error message.
  */
 final class Profiler
 {
@@ -30,7 +32,7 @@ final class Profiler
     private const REDACT_HEADERS = ['cookie', 'set-cookie', 'authorization', 'x-csrf-token', 'x-api-key', 'proxy-authorization'];
 
     /** @var list<string> */
-    private const REDACT_KEYS = ['password', 'password_confirmation', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'access_token', 'refresh_token', 'api_key', 'apikey', 'private_key', 'credit_card', 'cvv', 'ssn'];
+    private const REDACT_KEYS = ['password', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'apikey', 'privatekey', 'credential', 'authorization', 'creditcard', 'cardnumber', 'cvv'];
 
     private const MASK = '••••••••';
 
@@ -63,17 +65,21 @@ final class Profiler
         }
 
         $this->secrets = [];
+        $this->collectSecrets($request->query);
+        $this->collectSecrets($routeInfo['params'] ?? []);
         $parsedBody = $this->extractBody($request->body, (string) $request->header('content-type', ''));
         $rpc = null;
         if (is_array($parsedBody) && (isset($parsedBody['fn']) || isset($parsedBody['batch']))) {
             $parsedBody = $this->redactRpc($parsedBody);
             $rpc = $parsedBody;
+        } elseif (is_string($parsedBody)) {
+            $parsedBody = $this->redactText($parsedBody);
         }
 
         $userSnapshot = $this->captureUser();
         $contextSnapshot = self::sanitizeValue(Context::snapshot());
 
-        $responseHeaders = $response !== null ? self::redactHeaders($response->headers) : [];
+        $responseHeaders = $response !== null ? $this->redactHeaders($response->headers) : [];
         $responseBody = $response?->body ?? '';
         $responseSize = strlen($responseBody);
         $responsePreview = $this->extractResponsePreview($responseBody, $response?->headers['Content-Type'] ?? $response?->headers['content-type'] ?? '');
@@ -83,8 +89,8 @@ final class Profiler
             'time' => date('H:i:s'),
             'timestamp' => microtime(true),
             'method' => $request->method,
-            'uri' => $request->uri,
-            'path' => $request->path,
+            'uri' => $this->redactText($request->uri),
+            'path' => $this->forget($request->path),
             'ip' => $request->ip,
             'status' => $status,
             'durationMs' => round($durationMs, 2),
@@ -96,7 +102,7 @@ final class Profiler
                 'body' => $parsedBody,
                 'rpc' => $rpc,
             ],
-            'headers' => self::redactHeaders($request->headers),
+            'headers' => $this->redactHeaders($request->headers),
             'context' => [
                 'user' => $userSnapshot,
                 'isImpersonating' => Auth::isImpersonating(),
@@ -111,7 +117,7 @@ final class Profiler
             'queryCount' => count($queries),
             'totalSqlMs' => round($totalSqlMs, 2),
             'queries' => array_map(fn (array $q): array => $this->redactQuery($q), array_slice($queries, 0, 50)),
-            'error' => $error,
+            'error' => $error === null ? null : $this->forget($error),
         ];
 
         $this->appendAtomic($entry);
@@ -233,7 +239,7 @@ final class Profiler
         }
         return strlen($body) > self::MAX_BODY_CHARS
             ? substr($body, 0, self::MAX_BODY_CHARS) . '… (truncated)'
-            : $body;
+            : $body; // redacted as text by the caller
     }
 
     private function extractResponsePreview(string $body, string $contentType): mixed
@@ -241,13 +247,56 @@ final class Profiler
         if ($body === '') {
             return null;
         }
-        if (str_contains(strtolower($contentType), 'json')) {
+        if (str_contains(strtolower($contentType), 'json') || in_array(ltrim($body)[0] ?? '', ['{', '['], true)) {
             $decoded = json_decode($body, true);
             if (is_array($decoded)) {
                 return self::sanitizeValue($decoded);
             }
         }
-        return strlen($body) > 512 ? substr($body, 0, 512) . '…' : $body;
+        $body = $this->forget($body); // before the cut, which could leave half a secret
+        return $this->redactText(strlen($body) > 512 ? substr($body, 0, 512) . '…' : $body);
+    }
+
+    /** Takes out the values redacted elsewhere in this request (not ones so short that they are in every text). */
+    private function forget(string $text): string
+    {
+        $replace = [];
+        foreach (array_keys($this->secrets) as $secret) {
+            $secret = (string) $secret;
+            if (strlen($secret) >= 4) {
+                $json = substr((string) json_encode($secret, JSON_INVALID_UTF8_SUBSTITUTE), 1, -1);
+                foreach ([$secret, rawurlencode($secret), urlencode($secret), $json, htmlspecialchars($secret, ENT_QUOTES | ENT_SUBSTITUTE)] as $form) {
+                    $replace[$form] = self::MASK;
+                }
+            }
+        }
+        return strtr($text, $replace);
+    }
+
+    /**
+     * Redacts the values of sensitive names in text that isn't parsed: JSON that is cut off or broken, a form or a
+     * URL's query, the parts of a multipart body, the fields of a page; and tokens and password hashes anywhere.
+     */
+    private function redactText(string $text): string
+    {
+        $text = $this->forget($text);
+        $mask = static fn (array $m): string => self::isSensitiveKey(rawurldecode($m['key'])) ? $m['before'] . self::MASK : $m[0];
+        // "password": "abc, the end may be missing
+        $text = preg_replace_callback('/(?<before>"(?<key>(?:[^"\\\\]|\\\\.)*+)"\s*:\s*)(?:"(?:[^"\\\\]|\\\\.)*+"?|[^\s,}\]"\[{]+)/s', $mask, $text);
+        // "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
+        if (preg_match_all('/"((?:[^"\\\\]|\\\\.)*+)"\s*:\s*[\[{]/s', (string) $text, $lists, PREG_OFFSET_CAPTURE) > 0) {
+            foreach ($lists[1] as $i => [$key]) {
+                if ($key === 'args' || self::isSensitiveKey($key)) {
+                    $text = substr((string) $text, 0, $lists[0][$i][1] + strlen($lists[0][$i][0])) . self::MASK;
+                    break;
+                }
+            }
+        }
+        $text = $text === null ? null : preg_replace_callback('/(?<before>(?:^|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)[^&;\s"<>]+/', $mask, $text);
+        $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--).)+/s', $mask, $text);
+        $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+/', $mask, $text);
+        $text = $text === null ? null : preg_replace('/\$(?:2[abxy]|argon2id?)\$[^\s"\'<>&]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::MASK, $text);
+        return $text ?? self::MASK; // a pattern that gives up on a text says nothing about it
     }
 
     /**
@@ -307,16 +356,20 @@ final class Profiler
      */
     private function redactQuery(array $query): array
     {
+        $sql = $query['sql'] ?? null;
+        if (is_string($sql)) {
+            $query['sql'] = $this->forget($sql);
+        }
         $bindings = $query['bindings'] ?? null;
         if (!is_array($bindings) || $bindings === []) {
             return $query;
         }
-        $columns = self::placeholderColumns((string) ($query['sql'] ?? ''));
+        $columns = self::placeholderColumns((string) $sql);
         $position = 0;
         foreach ($bindings as $k => $value) {
             $column = is_string($k) ? ltrim($k, ':') : ($columns[$position++] ?? null);
             $sensitive = ($column !== null && self::isSensitiveKey($column))
-                || (is_string($value) && (isset($this->secrets[$value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', $value) === 1));
+                || (is_scalar($value) && !is_bool($value) && (isset($this->secrets[(string) $value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', (string) $value) === 1));
             if ($sensitive) {
                 $bindings[$k] = self::MASK;
             }
@@ -377,8 +430,8 @@ final class Profiler
 
     private function rememberSecret(mixed $value): void
     {
-        if (is_string($value) && $value !== '') {
-            $this->secrets[$value] = true;
+        if ((is_string($value) && $value !== '') || ((is_int($value) || is_float($value)) && strlen((string) $value) >= 4)) {
+            $this->secrets[(string) $value] = true;
         }
     }
 
@@ -386,11 +439,12 @@ final class Profiler
      * @param array<string, string> $headers
      * @return array<string, string>
      */
-    private static function redactHeaders(array $headers): array
+    private function redactHeaders(array $headers): array
     {
         $out = [];
         foreach ($headers as $k => $v) {
-            $out[$k] = in_array(strtolower($k), self::REDACT_HEADERS, true) ? self::MASK : $v;
+            $secret = in_array(strtolower($k), self::REDACT_HEADERS, true) || self::isSensitiveKey((string) $k);
+            $out[$k] = $secret ? self::MASK : $this->redactText($v); // Referer and Location have URLs
         }
         return $out;
     }
@@ -427,13 +481,13 @@ final class Profiler
 
     private static function isSensitiveKey(string $key): bool
     {
-        $lower = strtolower($key);
+        $lower = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '', $key)); // apiKey, api_key, api-key
         foreach (self::REDACT_KEYS as $pat) {
             if (str_contains($lower, $pat)) {
                 return true;
             }
         }
-        return false;
+        return preg_match('/(?<![A-Za-z])ssn(?![a-z])/i', $key) === 1; // not className
     }
 
     /**

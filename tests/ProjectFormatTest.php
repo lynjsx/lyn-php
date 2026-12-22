@@ -162,26 +162,77 @@ final class ProjectFormatTest
         Assert::same("{$dir}/ui/Pages", Project::fromConfigFile("{$dir}/lyn.json")->pagesDir());
     }
 
+    /** One wrong key is reported by its name, once, and fails `lyn check`; the others and the app still work. */
     private function badValues(): void
     {
         $dir = $this->dir(['ui/A.lyn' => "<?php\nfunction PbA(): mixed { return <p>a</p>; }\n"]);
         $bad = [
-            '{"sources": ["ui"], "port": 0}' => '"port" is a port number (1-65535)',
-            '{"sources": ["ui"], "port": 70000}' => '"port" is a port number (1-65535)',
-            '{"sources": ["ui"], "port": "http"}' => '"port" is a port number (1-65535)',
-            '{"sources": ["ui"], "name": 5}' => '"name" is the app\'s name, a string',
-            '{"sources": ["ui"], "name": " "}' => '"name" is the app\'s name, a string',
-            '{"sources": ["ui"], "components": ["ui/components"]}' => '"components" is the path of a folder',
-            '{"sources": ["ui"], "database": ""}' => '"database" is the path of a SQLite file',
-            '{"sources": ["ui"], "migrations": false}' => '"migrations" is the path of a folder',
-            '{"sources": ["ui"], "public": 1}' => '"public" is the path of a folder',
-            '{"sources": ["ui"], "navigation": 1}' => '"navigation" is "spa" or "mpa"',
-            '{"sources": ["ui"], "navigation": "static"}' => "navigation must be 'spa' or 'mpa'",
+            '"port": 0' => '"port" is a port number (1-65535)',
+            '"port": 70000' => '"port" is a port number (1-65535)',
+            '"port": 8080.5' => '"port" is a port number (1-65535)',
+            '"port": "http"' => '"port" is a port number (1-65535)',
+            '"port": {"dev": 1}' => '"port" is a port number (1-65535)',
+            '"components": ["ui/components"]' => '"components" is the path of a folder',
+            '"components": "a\u0000b"' => '"components" is the path of a folder',
+            '"database": ""' => '"database" is the path of a SQLite file',
+            '"migrations": false' => '"migrations" is the path of a folder',
+            '"public": 1' => '"public" is the path of a folder',
+            '"cache": ["x"]' => '"cache" is the path of a folder',
+            '"pages": true' => '"pages" is a folder path, or false for none',
+            '"navigation": 1' => '"navigation" is "spa" or "mpa"',
+            '"navigation": "static"' => '"navigation" is "spa" or "mpa"',
         ];
         foreach ($bad as $json => $message) {
+            file_put_contents("{$dir}/lyn.json", "{\"sources\": [\"ui\"], \"name\": \"Shop\", {$json}, \"theme\": [\"not a key Lyn knows\"]}");
+            [$said, $project] = self::reading("{$dir}/lyn.json");
+            Assert::same("{$dir}/lyn.json: {$message} (the default is used)\n", $said);
+            Assert::same('Shop', $project->name(), 'the rest of the file counts');
+            Assert::same(["lyn.json: {$message}"], array_map(static fn ($e): string => $e->getMessage(), $project->check()), '`lyn check` fails');
+            Assert::same(true, array_key_exists('PbA', $project->components()), 'the app works');
+            Assert::same([null, 'spa', "{$dir}/.lyn-cache", "{$dir}/database/migrations", null, null, null, null], [
+                $project->port(), $project->navigation(), $project->cacheDir(), $project->migrationsDir(),
+                $project->componentsDir(), $project->publicDir(), $project->pagesDir(), $project->databasePath(),
+            ], 'the defaults');
+            Assert::same(1, count($project->freeze()), 'and it is not built for production');
+        }
+        Assert::same('', self::reading("{$dir}/lyn.json")[0], 'said once');
+
+        // Two wrong keys, and a name that isn't one
+        file_put_contents("{$dir}/lyn.json", '{"sources": ["ui"], "name": 5, "port": -1}');
+        [$said, $project] = self::reading("{$dir}/lyn.json");
+Assert::contains('"name" is the app\'s name, a string; "port" is a port number (1-65535) (the default is used)', $said);
+        Assert::same([null, null, 2], [$project->name(), $project->port(), count($project->check())]);
+
+        // No source folders, no app; no bootstrap, no access rules
+        foreach ([
+            '{"sources": 5}' => '"sources" maps folders to namespaces, or is a list of folders',
+            '{"sources": {"ui": ["App"]}}' => '"sources" maps folders to namespaces, or is a list of folders',
+            '{"sources": ["ui"], "bootstrap": ["app/boot.php"]}' => '"bootstrap" is the path of a PHP file',
+            '{"sources": ["ui"], "bootstrap": "app/none.php"}' => 'app/none.php does not exist',
+            '{"sources": ["ui"],}' => 'lyn.json is not valid JSON: Syntax error',
+            '' => 'lyn.json is not valid JSON',
+            '"ui"' => 'must be a JSON object',
+            'null' => 'must be a JSON object',
+        ] as $json => $message) {
             file_put_contents("{$dir}/lyn.json", $json);
             Assert::throws(static fn () => Project::fromConfigFile("{$dir}/lyn.json"), $message);
         }
+
+        // As a Windows editor may save it
+        file_put_contents("{$dir}/lyn.json", "\xEF\xBB\xBF{\r\n  \"sources\": [\"ui\"],\r\n  \"name\": \"Café ☕\"\r\n}\r\n");
+        Assert::same('Café ☕', Project::fromConfigFile("{$dir}/lyn.json")->name());
+    }
+
+    /** @return array{0: string, 1: Project} what reading a lyn.json says on the command line, and the project */
+    private static function reading(string $config): array
+    {
+        $stderr = StderrCapture::start();
+        try {
+            $project = Project::fromConfigFile($config);
+        } finally {
+            $said = StderrCapture::stop($stderr);
+        }
+        return [$said, $project];
     }
 
     /**

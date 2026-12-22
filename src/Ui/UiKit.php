@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Lyn\Ui;
 
 use JsonException;
+use Lyn\Compiler\CompileError;
 use Lyn\Lyn;
+use Lyn\Project;
 use RuntimeException;
 
 /**
@@ -84,18 +86,25 @@ final class UiKit
     }
 
     /**
-     * Packages any `.lyn` file into a shareable `.lyn-ui.json` bundle (validating compilation first).
+     * Packages any `.lyn` file into a shareable `.lyn-ui.json` bundle (validating compilation first). A file of
+     * $project may use the project's other components: the bundle names them under `requires`, and installs where
+     * they are too.
      *
      * @param array{name?: string, version?: string, description?: string, author?: string, license?: string, tags?: list<string>} $meta
      * @return array<string, mixed> the bundle payload
      */
-    public static function export(string $lynFile, ?string $outFile = null, array $meta = []): array
+    public static function export(string $lynFile, ?string $outFile = null, array $meta = [], ?Project $project = null): array
     {
         if (!is_file($lynFile)) {
             throw new RuntimeException("Component file not found: {$lynFile}");
         }
         $source = (string) file_get_contents($lynFile);
-        $compiled = Lyn::compileSource($source, $lynFile);
+        $inProject = $project !== null && $project->contains($lynFile);
+        if ($inProject) {
+            $project->refresh();
+        }
+        $compiled = $inProject ? $project->compileFile($lynFile, $source) : Lyn::compileSource($source, $lynFile);
+        $uses = $inProject ? $project->dependenciesOf($compiled, $lynFile) : [];
         if ($compiled->componentNames === []) {
             throw new RuntimeException("No Lyn components found in {$lynFile}");
         }
@@ -111,7 +120,7 @@ final class UiKit
             'tags' => array_values($meta['tags'] ?? ['lyn-ui']),
             'components' => $compiled->componentNames,
             'source' => $source,
-        ];
+        ] + ($uses !== [] ? ['requires' => $uses] : []);
 
         if ($outFile !== null) {
             $dir = dirname($outFile);
@@ -131,7 +140,7 @@ final class UiKit
      * Installs a shareable `.lyn-ui.json` bundle (file path or raw JSON string) into $destDir,
      * rewriting its namespace to $namespace and validating compilation before writing.
      */
-    public static function install(string $pathOrJson, string $destDir, string $namespace = 'App\\Ui\\Components', bool $overwrite = false): string
+    public static function install(string $pathOrJson, string $destDir, string $namespace = 'App\\Ui\\Components', bool $overwrite = false, ?Project $project = null): string
     {
         $raw = is_file($pathOrJson) ? (string) file_get_contents($pathOrJson) : $pathOrJson;
         try {
@@ -143,17 +152,48 @@ final class UiKit
         if (!is_array($bundle) || ($bundle['schema'] ?? null) !== self::SCHEMA) {
             throw new RuntimeException('Unsupported UI bundle schema (expected ' . self::SCHEMA . ')');
         }
-        $name = self::sanitizeName((string) ($bundle['name'] ?? ''));
-        $source = (string) ($bundle['source'] ?? '');
+        foreach (['name', 'source'] as $key) {
+            if (!is_string($bundle[$key] ?? '')) {
+                throw new RuntimeException("The UI bundle's \"{$key}\" must be text");
+            }
+        }
+        $name = self::sanitizeName($bundle['name'] ?? '');
+        $source = $bundle['source'] ?? '';
         if ($source === '') {
             throw new RuntimeException('UI bundle is missing component source');
         }
 
         $rewritten = self::rewriteNamespace($source, $namespace);
         // Validate that the component compiles cleanly before installing
-        Lyn::compileSource($rewritten, "{$name}.lyn");
+        self::check($rewritten, $name, $destDir, $project, array_filter((array) ($bundle['requires'] ?? []), is_string(...)));
 
         return self::writeComponent($name, $rewritten, $destDir, $namespace, $overwrite, alreadyRewritten: true);
+    }
+
+    /**
+     * Compiles a component that is about to be installed into $destDir: in $project it may use the project's others.
+     *
+     * @internal
+     * @param array<array-key, string> $requires what its bundle says it needs
+     */
+    public static function check(string $source, string $name, string $destDir, ?Project $project, array $requires = []): void
+    {
+        try {
+            if ($project === null) {
+                Lyn::compileSource($source, "{$name}.lyn");
+                return;
+            }
+            $project->refresh();
+            $dir = rtrim(realpath($destDir) ?: $destDir, '/\\');
+            $project->compileFile($dir . DIRECTORY_SEPARATOR . "{$name}.lyn", $source);
+        } catch (CompileError $e) {
+            $have = array_map(strtolower(...), array_keys(($project?->components() ?? []) + ($project?->functions() ?? [])));
+            $missing = array_filter($requires, static fn (string $fqn): bool => !in_array(strtolower(ltrim($fqn, '\\')), $have, true));
+            if ($missing !== []) {
+                throw new RuntimeException("{$name} needs " . implode(', ', $missing) . ", which this project doesn't have: install that first ({$e->getMessage()})");
+            }
+            throw $e;
+        }
     }
 
     private static function writeComponent(
@@ -177,21 +217,24 @@ final class UiKit
      *
      * @internal
      */
-    public static function writeNew(string $path, string $contents, bool $overwrite, string $hint): void
+    public static function writeNew(string $path, string $contents, bool $overwrite, string $hint, string $what = 'Component'): void
     {
         if (is_link($path)) {
             throw new RuntimeException("{$path} is a symbolic link; not writing through it");
         }
-        if (file_exists($path) && !$overwrite) {
-            throw new RuntimeException("Component already exists: {$path} ({$hint})");
-        }
         $dir = dirname($path);
-        if (!is_dir($dir)) {
-            mkdir($dir, 0775, true);
+        if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
+            throw new RuntimeException("Cannot create {$dir}");
         }
-        if (file_put_contents($path, $contents) === false) {
+        // 'x' creates the file or fails: of two installs at once, one writes it and the other says it exists
+        $file = @fopen($path, $overwrite ? 'w' : 'x');
+        if ($file === false && !$overwrite && file_exists($path)) {
+            throw new RuntimeException("{$what} already exists: {$path} ({$hint})");
+        }
+        if ($file === false || fwrite($file, $contents) !== strlen($contents)) {
             throw new RuntimeException("Cannot write {$path}");
         }
+        fclose($file);
     }
 
     /**

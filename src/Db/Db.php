@@ -109,11 +109,10 @@ final class Db
 
         $driver = (string) $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
         if ($driver === 'sqlite') {
-            $pragmas = 'PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000';
+            $pdo->exec('PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000');
             if ($wal && ($dsnOrPdo instanceof PDO || !str_contains($dsnOrPdo, ':memory:'))) {
-                $pragmas .= '; PRAGMA journal_mode = WAL';
+                self::setWal($pdo);
             }
-            @$pdo->exec($pragmas);
         }
 
         self::$connections[$name] = $pdo;
@@ -128,7 +127,23 @@ final class Db
     public static function enableWal(string $name = 'default'): void
     {
         if (self::driver($name) === 'sqlite') {
-            @self::pdo($name)->exec('PRAGMA journal_mode = WAL');
+            self::setWal(self::pdo($name));
+        }
+    }
+
+    /** SQLite doesn't wait busy_timeout for this pragma: while another process uses the file, try again as long. */
+    private static function setWal(PDO $pdo): void
+    {
+        for ($tries = 1; ; $tries++) {
+            try {
+                $pdo->exec('PRAGMA journal_mode = WAL');
+                return;
+            } catch (\PDOException $e) {
+                if (($e->errorInfo[1] ?? null) !== 5 || $tries >= 100) { // 5: SQLITE_BUSY
+                    throw $e;
+                }
+                usleep(50_000);
+            }
         }
     }
 
@@ -446,11 +461,25 @@ final class Db
         if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $part)) {
             throw new InvalidArgumentException("Invalid SQL identifier: '{$part}'");
         }
+        return self::quoteName($part, $connection);
+    }
+
+    /**
+     * Quotes one existing name exactly as it is, however odd: quoteIdentifier() refuses "order-items", which a table
+     * may well be called. Never split at a dot, and quotes in it are doubled, so it can't end early.
+     *
+     * @internal
+     */
+    public static function quoteName(string $name, string $connection = 'default'): string
+    {
+        if ($name === '' || str_contains($name, "\0")) {
+            throw new InvalidArgumentException('A table or column name is not empty and has no NUL byte');
+        }
         $driver = self::$drivers[$connection] ?? (self::hasConnection($connection) ? self::driver($connection) : 'sqlite');
         return match ($driver) {
-            'mysql' => "`{$part}`",
-            'sqlsrv' => "[{$part}]",
-            default => "\"{$part}\"",
+            'mysql' => '`' . str_replace('`', '``', $name) . '`',
+            'sqlsrv' => '[' . str_replace(']', ']]', $name) . ']',
+            default => '"' . str_replace('"', '""', $name) . '"',
         };
     }
 

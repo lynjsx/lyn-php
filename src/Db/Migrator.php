@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Lyn\Db;
 
+use Closure;
+use Lyn\Runtime\PrivateDir;
 use RuntimeException;
 
 /**
@@ -12,6 +14,9 @@ use RuntimeException;
  * Migration files live in a directory (e.g. `database/migrations/`):
  *  - `.php` files returning `['up' => fn() => ..., 'down' => fn() => ...]` or an object with `up()` / `down()`
  *  - `.sql` files executed directly on migrate (optional `-- down` marker splits up/down SQL)
+ *
+ * On one machine only one process at a time migrates or rolls back a folder: a second one waits, and then does only
+ * what is left.
  */
 final class Migrator
 {
@@ -43,17 +48,51 @@ final class Migrator
     public function migrate(): array
     {
         $this->ensureTable();
-        $ran = $this->ranMap();
-        $files = $this->files();
-        $pending = array_values(array_filter($files, static fn (string $name): bool => !isset($ran[$name])));
-        if ($pending === []) {
-            return [];
+        if ($this->pending() === []) {
+            return []; // what an app that migrates in its bootstrap gets with every request
         }
+        return $this->alone(fn (): array => $this->runPending());
+    }
 
+    /** @return list<string> */
+    private function pending(): array
+    {
+        $ran = $this->ranMap();
+        return array_values(array_filter($this->files(), static fn (string $name): bool => !isset($ran[$name])));
+    }
+
+    /**
+     * @param Closure(): list<string> $work
+     * @return list<string>
+     */
+    private function alone(Closure $work): array
+    {
+        static $mine = [];
+        $key = sha1(realpath($this->directory) ?: $this->directory);
+        if (isset($mine[$key])) {
+            return $work(); // a migration that migrates: this process has the lock
+        }
+        $lock = fopen(PrivateDir::temp('migrations') . '/' . $key . '.lock', 'c');
+        if ($lock === false || !flock($lock, LOCK_EX)) {
+            throw new RuntimeException('Cannot lock the migrations in ' . $this->directory);
+        }
+        $mine[$key] = true;
+        try {
+            return $work();
+        } finally {
+            unset($mine[$key]);
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    /** @return list<string> */
+    private function runPending(): array
+    {
         $nextBatch = $this->lastBatch() + 1;
         $applied = [];
 
-        foreach ($pending as $name) {
+        foreach ($this->pending() as $name) {
             $path = $this->safePath($name);
             $this->runFile($path, 'up');
             Db::table(self::TABLE, $this->connection)->insert([
@@ -74,7 +113,12 @@ final class Migrator
     public function rollback(int $steps = 1): array
     {
         $this->ensureTable();
-        $steps = max(1, $steps);
+        return $this->alone(fn (): array => $this->rollBackBatches(max(1, $steps)));
+    }
+
+    /** @return list<string> */
+    private function rollBackBatches(int $steps): array
+    {
         $lastBatch = $this->lastBatch();
         if ($lastBatch === 0) {
             return [];

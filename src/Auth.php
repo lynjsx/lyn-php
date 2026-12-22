@@ -738,7 +738,7 @@ final class Auth
     public static function impersonate(array|int|string $user): void
     {
         if (!self::isImpersonating()) {
-            $originalId = self::$propagatedUser !== null ? self::sessionId() : self::id();
+            $originalId = self::$propagatedUser !== null ? self::sessionId() : self::idOf(self::user()) ?? self::id();
             if ($originalId !== null) {
                 Session::put(self::IMPERSONATOR_KEY, $originalId);
             } else {
@@ -793,6 +793,78 @@ final class Auth
         return (is_int($id) || is_string($id)) ? $id : null;
     }
 
+    /** The id of a user as user() gives it: a row, or an object of the app's own (stateless tokens, other frameworks) */
+    private static function idOf(mixed $user): int|string|null
+    {
+        $id = is_array($user) ? ($user[self::$idColumn] ?? null) : ($user->{self::$idColumn} ?? null);
+        return is_int($id) || is_string($id) ? $id : null;
+    }
+
+    /**
+     * Whether impersonate() changes who user() is: with a currentUserResolver (stateless tokens, another framework's
+     * sign-in) only an impersonateHandler can.
+     *
+     * @internal
+     */
+    public static function canImpersonate(): bool
+    {
+        return self::$impersonateHandler !== null || self::$currentUserResolver === null;
+    }
+
+    /**
+     * The account with this id or, without an id, this email address (passwords stripped), or null when there is none:
+     * from accountsResolver and the userResolver of configure(), or the users table.
+     *
+     * @internal
+     * @return array<string, mixed>|null
+     */
+    public static function findAccount(int|string|null $id, string $email = ''): ?array
+    {
+        $ownTable = self::$accountsResolver === null && Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table);
+        if ($ownTable) {
+            $column = $id !== null ? self::$idColumn : 'email';
+            $hasColumn = in_array($column, array_column(\Lyn\Db\Schema::columns(self::$table), 'name'), true);
+            $row = $hasColumn ? self::rowWhere($column, $id ?? $email) : null;
+            if ($row !== null) {
+                return self::account($row);
+            }
+        }
+        foreach (self::impersonatableAccounts($ownTable ? 200 : PHP_INT_MAX) as $account) {
+            $same = $id !== null
+                ? (string) ($account[self::$idColumn] ?? $account['id'] ?? '') === (string) $id
+                : $email !== '' && is_string($account['email'] ?? null) && strcasecmp($account['email'], $email) === 0;
+            if ($same) {
+                return $account;
+            }
+        }
+        $user = $id !== null && self::$userResolver !== null ? (self::$userResolver)($id) : null;
+        return is_array($user) ? self::account($user) : null;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function rowWhere(string $column, int|string $value): ?array
+    {
+        try {
+            return Db::table(self::$table)->where($column, $value)->first();
+        } catch (\PDOException $e) {
+            if (in_array((string) $e->getCode(), ['22P02', '22003'], true)) {
+                return null; // PostgreSQL: "abc" or 99999999999 can't be in an integer column at all
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * An account for the tools that list them: no password, and "id" also when the id column has another name.
+     *
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function account(array $row): array
+    {
+        return self::stripPassword($row) + ['id' => $row[self::$idColumn] ?? null];
+    }
+
     /**
      * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped).
      *
@@ -801,19 +873,13 @@ final class Auth
     public static function impersonatableAccounts(int $limit = 50): array
     {
         if (self::$accountsResolver !== null) {
-            $list = array_filter((self::$accountsResolver)(), is_array(...));
-            return array_values(array_map(
-                static fn (array $u): array => self::stripPassword($u),
-                array_slice($list, 0, $limit),
-            ));
+            $list = array_slice(array_values(array_filter((self::$accountsResolver)(), is_array(...))), 0, $limit);
+        } elseif (Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)) {
+            $list = Db::table(self::$table)->limit($limit)->get();
+        } else {
+            return [];
         }
-
-        if (Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)) {
-            $rows = Db::table(self::$table)->limit($limit)->get();
-            return array_values(array_map(static fn (array $u): array => self::stripPassword($u), $rows));
-        }
-
-        return [];
+        return array_map(self::account(...), $list);
     }
 
     /**

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Ui;
 
 use Closure;
-use Lyn\Lyn;
+use Lyn\Project;
 use RuntimeException;
 
 /**
@@ -24,7 +24,7 @@ use RuntimeException;
  *  2. Automatic fallback to GitHub git-tree API grouping `components/<Name>/{component,demo,docs,faq}/`
  *
  * Security: strictly validates owner/repo, branch, and relative file paths (no traversal, HTTPS GitHub only),
- * rewrites the PHP namespace to match the target project, and compiles with Lyn::compileSource() before writing.
+ * rewrites the PHP namespace to match the target project, and compiles before writing.
  *
  * Pinning: a branch moves, so what was listed or reviewed may not be what gets installed. Every call resolves
  * the branch to a commit SHA first (GitHub's commits API; a SHA passed as the branch is used as it is) and
@@ -444,7 +444,7 @@ final class RemoteRegistry
      * download was tampered with, and nothing is written.
      *
      * $commit installs that commit of $branch (say, the one a listing was read at) without looking up where the
-     * branch points now; the lock still records $branch.
+     * branch points now; the lock still records $branch. In $project, the component may use the project's others.
      *
      * @return array{path: string, repo: string, branch: string, commit: string, file: string, sourceSha256: string, sha256: string, lockFile: string}
      */
@@ -457,6 +457,7 @@ final class RemoteRegistry
         bool $overwrite = false,
         ?string $lockFile = null,
         ?string $commit = null,
+        ?Project $project = null,
     ): array {
         $file = ltrim($file, '/');
         if (!self::isAllowedComponentFile($file)) {
@@ -480,9 +481,9 @@ final class RemoteRegistry
 
         if ($preview['kind'] === 'bundle') {
             $rawJson = $preview['bundle'] !== null ? json_encode($preview['bundle'], JSON_THROW_ON_ERROR) : $preview['source'];
-            $path = UiKit::install($rawJson, $destDir, $namespace, $overwrite);
+            $path = UiKit::install($rawJson, $destDir, $namespace, $overwrite, $project);
         } else {
-            $path = self::installLyn($file, $preview['source'], $destDir, $namespace, $overwrite);
+            $path = self::installLyn($file, $preview['source'], $destDir, $namespace, $overwrite, $project);
         }
 
         $installed = [
@@ -525,7 +526,7 @@ final class RemoteRegistry
         return $problems;
     }
 
-    private static function installLyn(string $file, string $source, string $destDir, string $namespace, bool $overwrite): string
+    private static function installLyn(string $file, string $source, string $destDir, string $namespace, bool $overwrite, ?Project $project): string
     {
         $name = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', basename($file, '.lyn')) ?? '');
         if ($name === '' || !ctype_alpha($name[0])) {
@@ -540,7 +541,7 @@ final class RemoteRegistry
         }
 
         // Verify the remote component compiles cleanly before writing to disk
-        Lyn::compileSource($rewritten, "{$name}.lyn");
+        UiKit::check($rewritten, $name, $destDir, $project);
 
         $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $name . '.lyn';
         UiKit::writeNew($path, $rewritten, $overwrite, 'pass force to overwrite');

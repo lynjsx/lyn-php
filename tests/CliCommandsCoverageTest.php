@@ -273,7 +273,13 @@ final class CliCommandsCoverageTest
         Assert::same(1, $code);
         Assert::contains('Usage: lyn ui:install', $err);
 
-        [$code, $out] = self::lyn('ui:install', $bundlePath, $proj, '--force');
+        // The project it comes from has that component already: a second one would break its build
+        [$code, , $err] = self::lyn('ui:install', $bundlePath, $proj, '--force');
+        Assert::same(1, $code);
+        Assert::contains('is already declared in ui/components/Pagination.lyn', $err);
+        Assert::true(!file_exists("{$proj}/ui/components/MyPager.lyn"));
+
+        [$code, $out] = self::lyn('ui:install', $bundlePath, $this->makeDbProject(), '--force');
         Assert::same(0, $code);
         Assert::contains('Installed UI component:', $out);
     }

@@ -20,6 +20,7 @@ final class ProjectCoverageTest
 
     public function run(): void
     {
+        require_once __DIR__ . '/CliTest.php'; // StderrCapture
         try {
             $this->testConstruction();
             $this->testConfigFile();
@@ -86,7 +87,15 @@ final class ProjectCoverageTest
         $noUi = $this->dir(['lyn.json' => '{"cache": "cache"}', 'list.json' => '["ui"]']);
         Assert::throws(static fn () => Project::fromConfigFile("{$noUi}/lyn.json"), "{$noUi}/lyn.json must be a JSON object with a \"sources\" key");
         Assert::throws(static fn () => Project::fromConfigFile("{$noUi}/list.json"), 'must be a JSON object');
-        Assert::throws(static fn () => Project::fromConfigFile("{$dir}/pages.json"), "{$dir}/pages.json: \"pages\" is a folder path, or false for none");
+        // Reported, and the default used (ProjectFormatTest has every key); a wrong bootstrap would run the app without its rules
+        $stderr = StderrCapture::start();
+        try {
+            $wrong = array_map(static fn ($e): string => $e->getMessage(), Project::fromConfigFile("{$dir}/pages.json")->check());
+        } finally {
+            $said = StderrCapture::stop($stderr);
+        }
+        Assert::contains("{$dir}/pages.json: \"pages\" is a folder path, or false for none (the default is used)", $said);
+        Assert::contains('"pages" is a folder path, or false for none', $wrong[0] ?? '');
         Assert::throws(static fn () => Project::fromConfigFile("{$dir}/boot.json"), "{$dir}/boot.json: \"bootstrap\" is the path of a PHP file");
 
         $project = Project::fromConfigFile("{$dir}/list.json");

@@ -82,7 +82,9 @@ final class Schema
      */
     public static function columns(string $table, string $connection = 'default'): array
     {
-        $q = Db::quoteIdentifier($table, $connection);
+        // "schema.table", or a table whose own name has a dot (or anything else) in it
+        $q = str_contains($table, '.') && !self::hasTable($table, $connection)
+            ? Db::quoteIdentifier($table, $connection) : Db::quoteName($table, $connection);
         $driver = Db::driver($connection);
 
         if ($driver === 'sqlite') {
