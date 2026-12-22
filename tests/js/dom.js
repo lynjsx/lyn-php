@@ -29,6 +29,13 @@ class Node {
     this.parentNode = null;
     if (active && this.contains(active)) this.ownerDocument.focused = null;
   }
+  replaceWith(other) {
+    other.remove();
+    const all = this.parentNode.childNodes;
+    all[all.indexOf(this)] = other;
+    other.parentNode = this.parentNode;
+    this.parentNode = null;
+  }
   appendChild(child) { child.remove(); child.parentNode = this; this.childNodes.push(child); return child; }
   dispatchEvent(ev) {
     ev.target ||= this;
@@ -60,7 +67,10 @@ class Element extends Node {
   hasAttribute(name) { return this.attrs.has(name); }
   get children() { return this.childNodes.filter(c => c instanceof Element); }
   get dataset() {
+    const names = el => [...el.attrs.keys()].filter(k => k.startsWith('data-')).map(k => k.slice(5).replace(/-([a-z])/g, (m, c) => c.toUpperCase()));
     return new Proxy(this, {
+      ownKeys: el => [...new Set([...names(el), ...Reflect.ownKeys(el)])],
+      getOwnPropertyDescriptor: (el, key) => names(el).includes(key) ? { value: el.getAttribute('data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())), enumerable: true, configurable: true } : { ...Reflect.getOwnPropertyDescriptor(el, key), enumerable: false },
       get: (el, key) => el.getAttribute('data-' + String(key).replace(/[A-Z]/g, c => '-' + c.toLowerCase())) ?? undefined,
       set: (el, key, value) => { el.setAttribute('data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), value); return true; },
       deleteProperty: (el, key) => { el.removeAttribute('data-' + key.replace(/[A-Z]/g, c => '-' + c.toLowerCase())); return true; },
@@ -114,6 +124,8 @@ class Element extends Node {
   set value(v) { this.props.value = String(v); }
   get selectedIndex() { const all = this.querySelectorAll('option'); return this.props.index ?? Math.max(0, all.findIndex(o => o.hasAttribute('selected'))); }
   set selectedIndex(i) { this.props.index = i; const o = this.querySelectorAll('option')[i]; if (o) this.props.value = o.value; }
+  get defaultValue() { return this.getAttribute('value') ?? ''; }
+  get defaultChecked() { return this.hasAttribute('checked'); }
   get checked() { return this.props.checked ?? this.hasAttribute('checked'); }
   set checked(v) { this.props.checked = !!v; }
   focus() {
@@ -124,7 +136,7 @@ class Element extends Node {
     this.dispatchEvent(new Event('focusin', { relatedTarget: before }));
   }
   click() { if (!this.disabled) this.dispatchEvent(new Event('click')); }
-  setSelectionRange() {}
+  setSelectionRange(from, to) { this.selectionStart = from; this.selectionEnd = to; }
   scrollIntoView() {}
   select() {}
   getBoundingClientRect() { return { x: 0, y: 0, left: 0, top: 0, width: 800, height: 600 }; }

@@ -269,7 +269,7 @@ Table, log, stats, and detail cells automatically render semantic badges for boo
 - **Amber**: `pending`, `warning`, `warn`, `medium`, `lead`, `delayed`, `in progress`, `draft`
 - **Red**: `failed`, `error`, `deleted`, `blocked`, `suspended`, `rejected`, `critical`, `high`, `false`
 
-When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto-loaded panels (`table`, `stats`, `chart`, `log`, `detail`) in the same group automatically refresh so tables and KPIs stay in sync.
+When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto-loaded panels (`table`, `stats`, `chart`, `log`, `detail`) in the same group automatically refresh so tables and KPIs stay in sync. **Refresh** reads those panels again; it never repeats a form, an action or an import.
 
 ---
 
@@ -277,7 +277,7 @@ When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto
 
 ### Parameter Binding by Transport
 
-- Route placeholders (`{userId}`) are URL-encoded into the endpoint path.
+- Route placeholders (`{userId}`) are URL-encoded into the endpoint path. `.` and `..` are refused: they would make it another address.
 - `GET` / `DELETE` parameters bind as query-string parameters.
 - `POST` / `PUT` / `PATCH` parameters bind as a JSON request body.
 - `UploadedFile $file` parameters automatically switch the endpoint request to `multipart/form-data` (and `Endpoints::call()` coerces sibling `bool`/`int`/`float` multipart fields cleanly).

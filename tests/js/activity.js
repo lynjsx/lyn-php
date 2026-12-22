@@ -180,7 +180,7 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       assert.ok(!page.calls.some(c => /api\/(mail|workflows|traces)/.test(c.url)), 'and nothing is asked about the others');
       await go(page, 'db', 'tables');
       await go(page, 'diagnostics', 'files');
-      assert.ok(!page.calls.some(c => c.url.includes('db/connections')) && heading(page).startsWith('Diagnostics'));
+      assert.ok(!page.calls.some(c => c.url.includes('db/connections')) && heading(page).startsWith('Problems'));
       data.studio.overview.features = data.studio.overview.features.filter(f => !f.startsWith('activity.'));
       const without = await studio(data);
       assert.equal(without.visible('.top-nav[data-tab="activity"]'), false, 'no section, no tab');
@@ -457,7 +457,7 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       assert.equal(page.focus.id, 'live-payload');
       page.run("renderActivity('mail')");
       await page.idle();
-      assert.ok(page.focus === page.document.body, 'nothing takes the place of what is gone');
+      assert.ok(page.focus === page.find('#studio-main h1'), 'the heading takes the place of what is gone');
     },
 
     async clearingLists() {
@@ -714,6 +714,7 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       await page.click(run);
       assert.equal(sent(page, 'migrations/run').length, 1);
       assert.equal(run.textContent, 'Really run migrations on reports & "co"?');
+      assert.equal(page.text('#said'), 'Really run migrations on reports & "co"? Press the button again.');
       time.pass(5000);
       assert.equal(run.textContent, 'Run Migrations on reports & "co"', 'not for ever');
       await page.click(run);
@@ -824,7 +825,7 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       await page.idle();
       assert.ok(heading(page).startsWith(broken));
       await page.click(page.button('← All problems'));
-      assert.ok(heading(page).startsWith('Diagnostics'));
+      assert.ok(heading(page).startsWith('Problems'));
       d.problems = [];
       await go(page, 'diagnostics', 'file:' + broken);
       assert.ok(main(page).includes('✓ No problems in this file.'));
@@ -834,7 +835,7 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       // Not known this time
       delete d.checked;
       await go(page, 'diagnostics', 'files');
-      assert.ok(heading(page).startsWith('Diagnostics') && page.all('#sidebar .nav').length === 1);
+      assert.ok(heading(page).startsWith('Problems') && page.all('#sidebar .nav').length === 1);
     },
 
     async theFrameOfAMailIsAllThePageLets() {

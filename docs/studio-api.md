@@ -698,6 +698,10 @@ These hold for both APIs, and lyn-php has a test for each:
   never convert a text to a number to look it up (`"abc"` isn't `0`, `"7x"` isn't `7`).
 - **`website` is an `http:` or `https:` URL or `null`.** The library is a repository anyone may contribute to: any other
   scheme (`javascript:`, `data:`) is dropped by the server, and the page checks again before it makes a link.
+- **An address is a path of this site or an `http(s)` URL, without control characters.** This goes for `routes.pages[].path`,
+  `website`, `imageUrl`, `studioUrl`, the Admin prefix and an item's `path`. Browsers leave tabs and line breaks out of an
+  address, so `/<tab>/other.example` is `//other.example`, another site. The pages show such a text, and never make it a
+  link, an image or a place to go; without a valid Admin prefix they go to `/` after signing in or out.
 - **Text is text.** The page escapes every value it shows, whatever its type. Only `text`, `api/docs` and what this
   document calls HTML are inserted as they are: never put data in them.
 - **An answer is always valid JSON.** Bytes that aren't UTF-8 (a table's old data, a file's name) are replaced, not
@@ -742,20 +746,31 @@ everything but styles, and pictures and fonts that are in the mail. The page's p
 from showing another site. Links are listed below it as text with a **Copy** button. The server sends the HTML as the app
 wrote it, inside JSON, and **has no address that serves it as a page**.
 
+### Tables and jobs
+
+- `pk` is `true` for every column of the table's primary key, for each of a composite key's too, and for a database user
+  who may only read. (`information_schema.table_constraints` shows such a user no keys in PostgreSQL; read
+  `pg_constraint`.) The page marks these columns with **PK**. A column that is only unique isn't a key.
+- `queue.connected` speaks for the jobs' own store. It may be `true` while `db/tables` says `connected: false` (jobs in
+  Redis, an app without a database): **Queue & Jobs** is then there, and the rest of the tab says that nothing is
+  connected.
+
 ### `overview`
 
 (`phpVersion` is lyn-php's own; other ports leave it out.)
 
-- `framework.id` is the port's package name (`lyn-go`, `lyn-ruby`, ...), `lang` its language (used to pick code
-  highlighting), `runtime`/`runtimeVersion` what the "Version" card shows (`Go`, `go1.23.1`), `componentsRepo` the
+- `framework.id` is the port's package name (`lyn-go`, `lyn-ruby`, ...), `lang` its language in small letters
+  (used to pick code highlighting: comments are read as in C, except for `python ruby perl elixir tcl roc sh yaml toml`,
+  `lua sql`, `erlang`, `cobol`, `ocaml` and `pascal`), `runtime`/`runtimeVersion` what the "Version" card shows (`Go`, `go1.23.1`), `componentsRepo` the
   default repository of the Online Explorer, `keywords` extra words the code highlighter colours (letters, digits,
   `_` only).
 - `features`: the Studio sections the port has. **Every port lists all of them**, except these, which only a port with
   the thing behind it lists: `db.connections` (an app can register several connections by name), `activity.workflows`
   and `activity.traces` (nobody builds one for this). `activity.mail` isn't listed in production, where no mail is kept.
   The list also lets a port in the middle of catching up hide what it lacks instead of showing a broken section. A
-  hidden section can't be opened either: not by its tab, a link (`#auth/matrix`), the menu or the address of an old
-  bookmark; the page goes to the first section there is. Without `features` the page shows everything.
+  hidden section can't be opened either: not by its tab, the sidebar, the menu or a button in another section; the page
+  goes to the first section there is, and asks nothing about the hidden ones. Without `features` the page shows
+  everything.
   Names (tab.section):
   `overview.summary overview.env overview.cache routes.pages routes.endpoints routes.rpc routes.services
   routes.playground graph auth.impersonation auth.matrix auth.global auth.builtin db.tables db.sql db.migrations
@@ -885,6 +900,10 @@ schema = {
 ```
 
 - With an ability or guard, items the user may not use are left out.
+- An endpoint's `path` has its placeholders as `{name}`, whatever the port's router calls them, and `placeholders` lists
+  the names. The page puts the values in, URL-encoded, and refuses `.` and `..`: that would be another address.
+- The page's **Refresh** reads again what is only read (`table stats log detail chart`, and what has `autoLoad`). It never
+  repeats a `form`, `action`, `import` or `custom` item that was run by hand, so don't give one `autoLoad`.
 - An item's `id` is `endpoint:GET:/api/admin/users`, `rpc:Ns\fn`, `admin_rpc:Ns\fn` or `registered:<id>`. **What was
   registered in code has the kind `admin_rpc`** (it is called the same way) with `discovery: "registered"`.
 - `icon`, `description`, `placeholder` and `help` are `""` when they aren't set, not `null`.

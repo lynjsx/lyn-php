@@ -15,6 +15,8 @@ vendor/bin/lyn serve
 ### The top bar
 The section tabs sit in the top bar. When the window is narrower than 1040px they fold into a **Sections ▾** menu at the left. The signed-in user and Refresh stay on the bar; the database status, the theme switch, **Admin console ↗** and **Open the app ↗** are in the **⋯** menu. Esc or a click outside closes a menu.
 
+All of Studio works with the keyboard, and says to a screen reader what changed: the first Tab offers **Skip to the content**, a view that is drawn again keeps the focus where it was, and the outcome of an action is announced.
+
 ### 1. Overview & Environment
 - Live counts of **Components** (interactive vs. static), **Pages**, **JSON Endpoints**, **Server Functions**, **DB Tables**, and **Recent Errors**.
 - **Last Compile Speed**: shows the exact duration (`ms`) and file count of the most recent compile run.
@@ -31,7 +33,7 @@ The section tabs sit in the top bar. When the window is narrower than 1040px the
 - **Renders**: an arrow from a component to each component it uses, labelled with the props it passes (`title, count, children`). A layout's dashed arrow points to the pages it wraps.
 - **Contexts**: shared browser state (`context('cart', [])`) and request values on the server (`Context::get('user')`) as round boxes. An orange arrow goes from each component that writes a context (a handler assigns to it, or `Context::set`/`define`, in the bootstrap file too), a dotted one to each component that only reads it.
 - Click a box for its details: the props with their types and defaults, what it renders and with which props, who renders it (and a required prop they leave out), the layouts around it, and its contexts. Clicking a context lists who writes and who reads it.
-- The list on the left filters by name, route or file; scroll to zoom and drag to move. Components that nothing renders, and files that couldn't be read, are listed when nothing is selected.
+- The list on the left filters by name, route or file; scroll or use **+** and **−** to zoom, and drag to move. With the keyboard, Tab goes from box to box (the picture follows) and Enter or Space opens one. Components that nothing renders, and files that couldn't be read, are listed when nothing is selected.
 - `GET /_lyn/studio/api/graph` answers the same data as JSON: `{components: [{id, name, file, line, kind, route, layouts, props: [{name, type, required, default}], renders: [{component, tag, props, line}], contexts: [{id, key, kind, access}]}], contexts: [{id, key, kind, default, readers, writers}], problems: [{file, line, message}]}`. Every Lyn port answers it in this shape and draws it with the same view.
 
 ### 4. Auth & Middleware
@@ -40,7 +42,7 @@ The section tabs sit in the top bar. When the window is narrower than 1040px the
 - **Route & RPC Middleware Matrix**: filterable (`All`, `Protected`, `Public`, `Pages`, `Endpoints`, `RPC`) security audit table showing which routes are protected by `#[Auth]`.
 
 ### 5. Database, Migrations & Queue Monitor
-- **Table Browser**: lists every table, row count, and column schema; click any table in the sidebar to browse paginated rows.
+- **Table Browser**: lists every table, row count, and column schema, with **PK** at the columns of the primary key; click any table in the sidebar to browse paginated rows.
 - **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**. Results show as a table, one column per field (the first 200 rows; `NULL` marked, JSON values shown inline); switch to **JSON** to see the raw response.
 - **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
 - **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).

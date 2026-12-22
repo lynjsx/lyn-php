@@ -9,6 +9,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { open } = require(process.env.LYN_TEST_DOM || './dom.js');
+const access = require('./access.js');
 const activity = require('./activity.js');
 
 const [dir, answersFile, only] = process.argv.slice(2);
@@ -768,7 +769,7 @@ const cases = {
 };
 const page_ = { down: false };
 const more = activity.cases({ answers, one, studio, go, sent, hostile });
-Object.assign(cases, more);
+Object.assign(cases, more, access.cases({ one, start, studio, admin, go, sent, STUDIO_VIEWS, adminViews, LOGIN, FORBIDDEN }));
 
 (async () => {
   let failed = false;

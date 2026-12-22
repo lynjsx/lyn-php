@@ -26,7 +26,7 @@ final class SharedPagesTest
             $file = $fixture->dir . '/answers.json';
             file_put_contents($file, json_encode($fixture->answers(), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
             $activity = self::cases('activity.js');
-            $this->pages($node, $file, '', self::cases('pages.js') + $activity);
+            $this->pages($node, $file, '', self::cases('pages.js') + self::cases('access.js') + $activity);
             if (is_dir(dirname(__DIR__) . '/node_modules/jsdom')) {
                 $this->pages($node, $file, 'activity', $activity);
             } else {
@@ -42,7 +42,7 @@ final class SharedPagesTest
     private static function cases(string $file): array
     {
         preg_match_all('/^ {2,4}async (\w+)\(\) \{$/m', (string) file_get_contents(__DIR__ . '/js/' . $file), $m);
-        Assert::true(count($m[1]) > 20, "{$file} has its cases");
+        Assert::true(count($m[1]) > 10, "{$file} has its cases");
         return array_fill_keys($m[1], true);
     }
 
