@@ -15,6 +15,8 @@ use Lyn\Http\App;
 use Lyn\Http\Request;
 use Lyn\Project;
 
+require_once __DIR__ . '/SharedUiFixture.php';
+
 /**
  * Studio's and the Admin Console's pages are the files in src/Dev/ui, which every Lyn port serves unchanged: what
  * is served is the file with only its documented placeholders filled in (docs/studio-api.md), the files say
@@ -38,7 +40,7 @@ final class SharedUiTest
      * change of a page is a change here and a new copy in every port.
      */
     public const HASHES = [
-        'studio.html' => '3776d6deeff10f5fd40b8dc81bd443c0c27f824defcc4ae16db61a1179f2940d',
+        'studio.html' => '35268a2ea6288f5cb06de88d4390f81442b14edae22a880d20191e9c55138e9e',
         'studio-graph.js' => '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
         'admin.html' => 'e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a',
         'admin-login.html' => '6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530',
@@ -116,18 +118,31 @@ final class SharedUiTest
         }
         Assert::same('.lyn', $ov['framework']['fileExt']);
         Assert::same(PortInfo::STUDIO_FEATURES, $ov['features'] ?? null, 'overview lists every Studio feature');
-        Assert::same(24, count($ov['features']), 'all 24 Studio sections');
+        Assert::same(29, count($ov['features']), 'the 29 Studio sections of lyn-php');
+        Assert::same([], array_intersect(SharedUiFixture::NOT_HERE['features'], $ov['features']), 'and not those it has nothing for');
         Assert::same(PortInfo::studioText(), $ov['text'] ?? null, 'overview carries the port\'s texts');
         $studioPage = (string) file_get_contents(self::UI . 'studio.html');
         preg_match_all("/T\\('([A-Za-z]+)'\\)/", $studioPage, $used);
         foreach (array_unique($used[1]) as $key) {
-            Assert::true(isset($ov['text'][$key]), "Studio's text '{$key}' comes from the API");
+            Assert::same(!in_array($key, SharedUiFixture::NOT_HERE['text'], true), isset($ov['text'][$key]), "Studio's text '{$key}' comes from the API");
         }
         preg_match_all('/data-f="([a-z.]+)"/', $studioPage, $f);
         foreach (array_unique($f[1]) as $feature) {
             Assert::true(in_array($feature, PortInfo::STUDIO_FEATURES, true), "Studio feature '{$feature}' is a known one");
         }
-        foreach (['overview', 'routes', 'graph', 'auth', 'db', 'ui', 'profiler', 'diagnostics'] as $tab) {
+        // The sections in the page's own list, tab by tab, are the features
+        preg_match('/const SECTIONS = \{(.*?)\};/s', $studioPage, $m);
+        preg_match_all("/^  (\\w+): \\[(.*?)\\],$/m", $m[1] ?? '', $tabs, PREG_SET_ORDER);
+        $sections = [];
+        foreach ($tabs as [, $tab, $names]) {
+            preg_match_all("/'(\\w+)'/", $names, $of);
+            array_push($sections, ...array_map(static fn (string $name): string => "{$tab}.{$name}", $of[1]));
+        }
+        $listed = array_filter([...PortInfo::STUDIO_FEATURES, ...SharedUiFixture::NOT_HERE['features']], static fn (string $f): bool => str_contains($f, '.') && !in_array($f, ['db.connections', 'diagnostics.files'], true));
+        sort($sections);
+        sort($listed);
+        Assert::same($listed, $sections, 'the page has every section, and no other');
+        foreach (['overview', 'routes', 'graph', 'auth', 'db', 'activity', 'ui', 'profiler', 'diagnostics'] as $tab) {
             Assert::contains('data-tab="' . $tab . '"', $studioPage, "Studio tab {$tab}");
         }
     }

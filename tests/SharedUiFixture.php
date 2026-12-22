@@ -13,12 +13,18 @@ use Lyn\Cache\Cache;
 use Lyn\Config\Env;
 use Lyn\Context;
 use Lyn\Db\Db;
+use Lyn\Dev\ActivityStore;
 use Lyn\Dev\Studio;
 use Lyn\Http\App;
 use Lyn\Http\Response;
+use Lyn\Live\Live;
+use Lyn\Mail\ArrayTransport;
+use Lyn\Mail\Mailer;
+use Lyn\Mail\Message;
 use Lyn\Permissions;
 use Lyn\Project;
 use Lyn\Queue\Queue;
+use Lyn\Schedule\Schedule;
 use Lyn\Service\Mesh;
 use Lyn\Ui\RemoteRegistry;
 
@@ -28,6 +34,16 @@ use Lyn\Ui\RemoteRegistry;
  */
 final class SharedUiFixture
 {
+    /**
+     * What docs/studio-api.md describes and the shared page shows, and lyn-php doesn't have: durable workflows and
+     * traces. Its Studio must not claim them, and answers 404 to their actions.
+     */
+    public const NOT_HERE = [
+        'features' => ['activity.workflows', 'activity.traces'],
+        'text' => ['workflowsEmpty', 'tracesEmpty'],
+        'actions' => ['workflows', 'workflows/run', 'traces', 'traces/trace', 'traces/clear'],
+    ];
+
     public const COMMIT = 'a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4a1b2c3d4';
 
     public readonly string $dir;
@@ -140,6 +156,34 @@ final class SharedUiFixture
         $role = Permissions::createRole('Editors', null, 'Who edit', ['cards.view', 'cards.print']);
         Permissions::createUserGroup('Desk', null, 'The desk', [(int) $role['id']], ['2']);
 
+        // Events, tasks that ran, failed and can't run, and mail of every kind
+        Live::channel('orders', static fn (?array $user): bool => true);
+        Live::channel('orders:{id}', static fn (?array $user): bool => true);
+        Live::publish('orders', ['id' => 1, 'note' => '</script>']);
+        Live::publish('job:17', null, 'finished');
+        ActivityStore::keepIn($this->app->project()->cacheDir());
+        (new ActivityStore($this->app->project()->cacheDir()))->renew();
+        Schedule::call(static fn (): int => 1, 'clean-up')->dailyAt('03:00')->description('Old <files> go')->timezone('Asia/Tokyo');
+        Schedule::call(static fn () => throw new \RuntimeException('No space left'), 'report')->cron('0 0 31 2 *');
+        Schedule::call(static fn (): int => 1, 'odd')->expression = 'not a cron'; // (cron() refuses it)
+        foreach (array_slice(Schedule::all(), 0, 2) as $task) {
+            Schedule::runNow($task);
+        }
+        Mailer::configure(new ArrayTransport(), 'shop@example.com', 'Shop');
+        Mailer::send(Message::make()->to('ann@example.com', 'Ann')->to('bob@example.com')->cc('cy@example.com')->bcc('di@example.com')->replyTo('desk@example.com', 'Desk')
+            ->subject('Your order')->text('It is on its way')->html('<h1>Hello</h1><p><a href="https://shop.example/reset?token=abc">Choose a new password</a></p>')
+            ->header('X-Order', '7')->attachData('%PDF-1.7 secret content', 'invoice.pdf', 'application/pdf'));
+        Mailer::configure(new class implements \Lyn\Mail\TransportInterface {
+            public function send(Message $message): string
+            {
+                throw new \RuntimeException('smtp://app:S3cr/et@1@mail.example.com doesn\'t answer');
+            }
+        });
+        try {
+            Mailer::send(Message::make()->from('shop@example.com')->to('eve@example.com')->subject('')->text('Hi'));
+        } catch (\RuntimeException) {
+        }
+
         // Requests for the profiler: a page, a server function and one that fails
         $this->app->handle('GET', '/?q=1', ['Host' => 'localhost:8080']);
         $this->app->handle('POST', '/_lyn/rpc', ['Host' => 'localhost:8080', 'Content-Type' => 'application/json', 'X-Lyn-Rpc' => '1'],
@@ -188,6 +232,10 @@ final class SharedUiFixture
         Auth::reset();
         Session::reset();
         Queue::reset();
+        Live::reset();
+        Schedule::reset();
+        Mailer::reset();
+        ActivityStore::keepIn(null);
         Cache::reset();
         Mesh::reset();
         Admin::reset();
@@ -226,9 +274,12 @@ final class SharedUiFixture
     public function answers(): array
     {
         $studio = [];
-        foreach (['overview', 'routes', 'services', 'middlewares', 'impersonation', 'db/tables', 'db/rows?table=users&page=1', 'migrations', 'queue',
-            'cache', 'ui/catalog', 'ui/remote?repo=lynjsx/php-components&branch=main'] as $action) {
+        foreach (['overview', 'routes', 'services', 'middlewares', 'impersonation', 'db/connections', 'db/tables', 'db/rows?table=users&page=1', 'migrations', 'queue',
+            'live', 'schedules', 'mail', 'cache', 'ui/catalog', 'ui/remote?repo=lynjsx/php-components&branch=main'] as $action) {
             $studio[$action] = self::data($this->studio($action), $action);
+        }
+        foreach ($studio['mail']->messages as $mail) {
+            $studio['mail/message?id=' . $mail->id] = self::data($this->studio('mail/message?id=' . $mail->id), 'mail/message');
         }
         // With a file that doesn't compile and one that uses a component there isn't
         file_put_contents($this->dir . '/ui/components/Broken.lyn', "<?php\nnamespace {$this->ns}\\Ui\\Components;\nfunction Broken(): mixed { return <div>; }\n");
