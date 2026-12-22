@@ -74,6 +74,10 @@ from there for people anywhere. A visitor is local only when all of this holds:
   `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` (`for=`) is loopback too. Each part is one address with an
   optional port; anything else (`unknown`, a quote left open) counts as remote;
 - `X-Forwarded-Host` and `Forwarded`'s `host=`, when sent, are a local name or the same as `Host`.
+- `Forwarded` reads from end to end as `name=value` pairs, separated by `;` or `,`, a value in quotes or without. A
+  visitor sends the first part of it, the proxy adds the rest: text after a value (`for=127.0.0.1 x`), a quote that
+  isn't closed or `for=` after a space (`proto=https for=…`) could hide the proxy's part, so the visitor isn't local
+  then. Quotes are taken off in pairs only, in the other headers too.
 
 A `Host` is a name (or an IPv4 address, or an IPv6 one in brackets) with maybe `:` and a port, and nothing else: read
 all of it, so that `localhost:80@evil.test` and `[::1].evil.test` are no names of this computer.
@@ -375,6 +379,9 @@ diagnostics = {
 - `cache`: keys only, never values; at most 200.
 - `profiler`: newest first, at most 50 queries each. Secrets are redacted wherever they are: headers, parameters,
   bodies (also cut off or invalid ones) and the positional arguments of server functions, by the parameter's name.
+  A query's `bindings` are hidden by the column they are stored in or compared with. In an INSERT, count the values
+  of the row, not the placeholders: in `INSERT INTO t (a, secret, b) VALUES (1, ?, ?)` the first `?` is `secret`'s.
+  When the statement doesn't name the column (`INSERT INTO users VALUES (?, ?)`), no text is shown.
 - `diagnostics.checked` has one row for each of the `files`, and one for any other file a problem names (`lyn.json`), most
   errors first, then most warnings, then by file. `file` is the same text as in `problems`, so that the page can compare
   them, and the numbers are those of `problems`. `severity` missing is `error`. A port whose check gives no warnings sends
