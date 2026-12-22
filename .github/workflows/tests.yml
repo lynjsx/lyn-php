@@ -120,8 +120,8 @@ jobs:
       - name: Node packages
         run: npm ci --ignore-scripts
       - name: Coverage, with a floor
-        # The floor: just under what this job last measured (97.7%). Raise it as coverage grows, never lower it
-        run: php tests/coverage.php --summary --min=97.6
+        # The floor: just under what this job last measured (97.73%). Raise it as coverage grows, never lower it
+        run: php tests/coverage.php --summary --min=97.7
 
   # Db, Model, Queue, Live and Schedule on real database servers: DDL, dialects, savepoints, row locks and error
   # codes that SQLite can't check (tests/DatabaseDriversTest.php; tests/TestDb.php gives each run its own schema or
