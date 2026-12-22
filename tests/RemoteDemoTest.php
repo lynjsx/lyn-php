@@ -191,9 +191,10 @@ final class RemoteDemoTest
                         fn () => fsockopen('127.0.0.1', %2$d), fn () => stream_socket_client('tcp://%1$s'), fn () => file_get_contents('http://%1$s/'),
                         fn () => fopen('http://%1$s/', 'r'), fn () => curl_init('http://%1$s/'), fn () => socket_create(2, 1, 6), fn () => include 'http://%1$s/',
                         fn () => socket_addrinfo_connect(socket_addrinfo_lookup('127.0.0.1', '%2$d')[0]), fn () => snmpget('127.0.0.1:%2$d', 'x', '1.3', 1000, 0),
+                        // (up to PHP 8.4 a class that was taken away still makes an object, but one without a constructor or methods)
                         fn () => (new \SoapClient(null, ['location' => 'http://%1$s/_lyn/studio/api/env/reveal', 'uri' => 'x']))->x(),
-                        fn () => (new \mysqli('127.0.0.1', 'x', 'y', 'z', %2$d))->connect_errno === 0, fn () => new \PDO('mysql:host=127.0.0.1;port=%2$d', 'x', 'y'),
-                        fn () => new \PDO('pgsql:host=127.0.0.1;port=%2$d;connect_timeout=1', 'x', 'y'), fn () => error_log('x', 1, 'nobody@localhost'),
+                        fn () => (new \mysqli('127.0.0.1', 'x', 'y', 'z', %2$d))->connect_errno === 0, fn () => (new \PDO('mysql:host=127.0.0.1;port=%2$d', 'x', 'y'))->query('select 1'),
+                        fn () => (new \PDO('pgsql:host=127.0.0.1;port=%2$d;connect_timeout=1', 'x', 'y'))->query('select 1'), fn () => error_log('x', 1, 'nobody@localhost'),
                     ] as $try) {
                         try { $told .= @$try() === false ? 'no ' : 'OPENED '; } catch (\Throwable $e) { $told .= 'no '; }
                     }
