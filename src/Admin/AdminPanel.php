@@ -904,7 +904,7 @@ final class AdminPanel
         }
         // Only what the users list shows: the row may hold more than its password that is nobody's business here
         // (two-factor secrets, reset tokens)
-        $info['user'] = array_intersect_key($info['user'], [Auth::idColumn() => 1, 'name' => 1, 'email' => 1, 'role' => 1]);
+        $info['user'] = ['id' => $info['user'][Auth::idColumn()] ?? $uid] + array_intersect_key($info['user'], ['name' => 1, 'email' => 1, 'role' => 1]);
         return Response::json(['ok' => true] + $info);
     }
 

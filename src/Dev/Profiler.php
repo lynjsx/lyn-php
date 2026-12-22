@@ -95,7 +95,7 @@ final class Profiler
             'status' => $status,
             'durationMs' => round($durationMs, 2),
             'memoryMb' => round(memory_get_peak_usage(true) / 1048576, 2),
-            'route' => $routeInfo,
+            'route' => $routeInfo === null ? null : self::sanitizeValue($routeInfo),
             'params' => [
                 'query' => self::sanitizeValue($request->query),
                 'route' => self::sanitizeValue($routeInfo['params'] ?? []),
@@ -238,7 +238,7 @@ final class Profiler
             return self::sanitizeValue($form);
         }
         return strlen($body) > self::MAX_BODY_CHARS
-            ? substr($body, 0, self::MAX_BODY_CHARS) . '… (truncated)'
+            ? self::cut($body, self::MAX_BODY_CHARS) . '… (truncated)'
             : $body; // redacted as text by the caller
     }
 
@@ -254,7 +254,13 @@ final class Profiler
             }
         }
         $body = $this->forget($body); // before the cut, which could leave half a secret
-        return $this->redactText(strlen($body) > 512 ? substr($body, 0, 512) . '…' : $body);
+        return $this->redactText(strlen($body) > 512 ? self::cut($body, 512) . '…' : $body);
+    }
+
+    /** The first $bytes of a text, without half a character at the end. */
+    private static function cut(string $text, int $bytes): string
+    {
+        return (string) preg_replace('/(?:[\xC2-\xDF]|[\xE0-\xEF][\x80-\xBF]?|[\xF0-\xF4][\x80-\xBF]{0,2})\z/', '', substr($text, 0, $bytes));
     }
 
     /** Takes out the values redacted elsewhere in this request (not ones so short that they are in every text). */
@@ -471,7 +477,7 @@ final class Profiler
             return $out;
         }
         if (is_string($value) && strlen($value) > 1024) {
-            return substr($value, 0, 1024) . '…';
+            return self::cut($value, 1024) . '…';
         }
         if (is_scalar($value) || $value === null) {
             return $value;

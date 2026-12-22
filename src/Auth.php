@@ -825,7 +825,8 @@ final class Auth
             $column = $id !== null ? self::$idColumn : 'email';
             $hasColumn = in_array($column, array_column(\Lyn\Db\Schema::columns(self::$table), 'name'), true);
             $row = $hasColumn ? self::rowWhere($column, $id ?? $email) : null;
-            if ($row !== null) {
+            // The database may take "1.0", or MySQL "1abc", for the id 1
+            if ($row !== null && ($id === null || (string) $row[self::$idColumn] === (string) $id)) {
                 return self::account($row);
             }
         }

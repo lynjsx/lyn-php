@@ -1,0 +1,192 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Tests;
+
+use Lyn\Auth;
+use Lyn\Auth\Session;
+use Lyn\Dev\Profiler;
+use Lyn\Http\Request;
+use Lyn\Http\Response;
+
+/**
+ * What the profiler keeps of a request: its file, and Studio's page, never get a password, token or key, whatever
+ * shape the request, the answer or an error message has.
+ */
+final class ProfilerTest
+{
+    /** @var list<string> a test each */
+    public const CASES = [
+        'argumentsByPosition', 'bodiesThatDontParse', 'formsAndPages', 'secretsInUrlsHeadersAndErrors', 'answersThatAreNotJson',
+        'whatIsNotSecretStays', 'entriesAndTheFile',
+    ];
+
+    private const SECRET = 'hunter2-Zoë "x"';
+
+    private string $dir = '';
+    private Profiler $profiler;
+
+    public function run(): void
+    {
+        foreach (self::CASES as $case) {
+            $this->case($case);
+        }
+    }
+
+    public function case(string $name): void
+    {
+        $this->dir = sys_get_temp_dir() . '/lyn_prof_' . bin2hex(random_bytes(5));
+        $this->profiler = new Profiler($this->dir);
+        Auth::reset();
+        Session::reset();
+        try {
+            $this->$name();
+        } finally {
+            exec('rm -rf ' . escapeshellarg($this->dir));
+        }
+    }
+
+    /**
+     * Records a request and gives its entry back, after checking that no form of the secret is in the file.
+     *
+     * @param array<string, string> $headers
+     * @return array<string, mixed>
+     */
+    private function record(
+        string $body = '',
+        array $headers = [],
+        string $uri = '/save',
+        ?Response $response = null,
+        ?string $error = null,
+        array $queries = [],
+        ?array $route = null,
+        string $secret = self::SECRET,
+    ): array {
+        $this->profiler->clear();
+        parse_str((string) parse_url($uri, PHP_URL_QUERY), $query);
+        $request = new Request('POST', $uri, $query, $headers, $body, [], '127.0.0.1');
+        $this->profiler->recordRequest($request, $response, 1.0, $queries, $route, $error);
+        $file = (string) file_get_contents($this->dir . '/studio-profiler.json');
+        $entry = $this->profiler->entries()[0];
+        foreach ([$secret, substr($secret, 0, 7), rawurlencode($secret), urlencode($secret), trim((string) json_encode($secret), '"')] as $form) {
+            Assert::notContains($form, $file, "{$uri} {$body}: the secret is in the profiler's file");
+            Assert::notContains($form, print_r($entry, true), "{$uri} {$body}: the secret is in the entry");
+        }
+        return $entry;
+    }
+
+    private function argumentsByPosition(): void
+    {
+        $fn = 'Pf' . bin2hex(random_bytes(4)) . '_sign_in';
+        eval("function {$fn}(string \$email, string \$password, array \$more = [], mixed ...\$tokens): void {}");
+        $entry = $this->record((string) json_encode(['fn' => $fn, 'args' => ['a@example.com', self::SECRET, ['apiKey' => self::SECRET, 'city' => 'Oslo'], self::SECRET, self::SECRET]]), ['content-type' => 'application/json']);
+        $mask = '••••••••';
+        Assert::same(['a@example.com', $mask, ['apiKey' => $mask, 'city' => 'Oslo'], $mask, $mask], $entry['params']['rpc']['args']);
+        // A batch, and a function that isn't loaded: which argument is the password isn't known
+        $entry = $this->record((string) json_encode(['batch' => [['fn' => $fn, 'args' => ['a', self::SECRET]], ['fn' => 'App\none', 'args' => [self::SECRET, 7]]]]), ['content-type' => 'application/json']);
+        Assert::same([['a', $mask], [$mask, 7]], array_column($entry['params']['rpc']['batch'], 'args'));
+        // The same value where SQL binds it, and in an error
+        $entry = $this->record(
+            (string) json_encode(['fn' => $fn, 'args' => ['a', self::SECRET]]),
+            ['content-type' => 'application/json'],
+            error: 'PDOException: no account a with ' . self::SECRET,
+            queries: [['connection' => 'default', 'sql' => "SELECT * FROM u WHERE x = ? /* " . self::SECRET . ' */', 'bindings' => [self::SECRET], 'durationMs' => 0.1, 'rows' => 0, 'time' => 0.0]],
+        );
+        Assert::same(["PDOException: no account a with {$mask}", [$mask], "SELECT * FROM u WHERE x = ? /* {$mask} */"], [$entry['error'], $entry['queries'][0]['bindings'], $entry['queries'][0]['sql']]);
+    }
+
+    private function bodiesThatDontParse(): void
+    {
+        $json = (string) json_encode(self::SECRET);
+        foreach ([
+            '{"email":"a@example.com","password":' . $json . '',
+            '{"email":"a@example.com","password":' . substr($json, 0, -2),
+            '{"email":"a@example.com","password" : ' . $json . ',}',
+            '{"email":"a@example.com","user":{"api-key":' . $json . ',"x":',
+            '{"email":"a@example.com","tokens":["one",' . $json . ',"two"],"x":',
+            '{"email":"a@example.com","token":{"value":' . $json . '},"x":',
+            '{"email":"a@example.com","fn":"App\\\\sign_in","args":["me",' . $json . ']',
+            '{"email":"a@example.com","deep":' . str_repeat('[', 600) . '{"secret":' . $json . '}' . str_repeat(']', 600) . '}',
+        ] as $body) {
+            foreach (['application/json', 'text/plain', ''] as $type) {
+                $entry = $this->record($body, ['content-type' => $type]);
+                Assert::contains('a@example.com', $entry['params']['body'], 'the rest is there to see');
+                Assert::same(null, $entry['params']['rpc']);
+            }
+        }
+        // Cut off by the profiler itself, inside the secret and just after it
+        foreach ([4080, 4090, 4096, 5000] as $at) {
+            $entry = $this->record('{"note":"' . str_repeat('n', $at - 26) . '","password":' . $json, ['content-type' => 'application/json']);
+            Assert::same(true, strlen($entry['params']['body']) < 4300);
+        }
+        // Bytes that aren't text
+        $entry = $this->record("\xFF\xFE\x00 password=" . self::SECRET, ['content-type' => 'application/octet-stream'], secret: 'hunter2-Zo');
+        Assert::same(true, is_string($entry['params']['body']));
+    }
+
+    private function formsAndPages(): void
+    {
+        $entry = $this->record('email=a%40example.com&user%5Bpassword%5D=' . urlencode(self::SECRET), ['content-type' => 'application/x-www-form-urlencoded']);
+        Assert::same(['email' => 'a@example.com', 'user' => ['password' => '••••••••']], $entry['params']['body']);
+        $entry = $this->record('email=a&api_key=' . urlencode(self::SECRET) . '&page=2');
+        Assert::same('email=a&api_key=••••••••&page=2', $entry['params']['body'], 'a form that doesn\'t say it is one');
+        $entry = $this->record("--b\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\na@example.com\r\n--b\r\nContent-Disposition: form-data; name=\"password\"\r\nContent-Type: text/plain\r\n\r\n" . self::SECRET . "\r\n--b--\r\n", ['content-type' => 'multipart/form-data; boundary=b']);
+        Assert::contains("a@example.com\r\n--b", $entry['params']['body']);
+        Assert::contains("••••••••\r\n--b--", $entry['params']['body']);
+    }
+
+    private function secretsInUrlsHeadersAndErrors(): void
+    {
+        $url = '/reset?token=' . rawurlencode(self::SECRET) . '&page=2';
+        $entry = $this->record(uri: $url, headers: ['referer' => 'http://localhost' . $url, 'x-api-key' => self::SECRET, 'x-session-token' => self::SECRET, 'cookie' => 'a=' . self::SECRET, 'accept' => 'text/html;q=0.9'],
+            response: new Response(302, ['Location' => '/next?access_token=' . rawurlencode(self::SECRET), 'Set-Cookie' => self::SECRET], ''), error: 'No reset for ' . self::SECRET);
+        Assert::same(['/reset?token=••••••••&page=2', ['token' => '••••••••', 'page' => '2'], 'http://localhost/reset?token=••••••••&page=2', 'text/html;q=0.9', '/next?access_token=••••••••', 'No reset for ••••••••'],
+            [$entry['uri'], $entry['params']['query'], $entry['headers']['referer'], $entry['headers']['accept'], $entry['response']['headers']['Location'], $entry['error']]);
+        // A secret that is part of the path
+        $entry = $this->record(uri: '/invite/' . rawurlencode(self::SECRET), route: ['pattern' => '/invite/{token}', 'params' => ['token' => self::SECRET]]);
+        Assert::same(['/invite/••••••••', '/invite/••••••••', ['token' => '••••••••'], ['token' => '••••••••']], [$entry['uri'], $entry['path'], $entry['params']['route'], $entry['route']['params']]);
+    }
+
+    private function answersThatAreNotJson(): void
+    {
+        $json = (string) json_encode(['token' => self::SECRET, 'ok' => true]);
+        Assert::same(['token' => '••••••••', 'ok' => true], $this->record(response: new Response(200, ['Content-Type' => 'text/plain'], $json))['response']['preview'], 'JSON under another type');
+        $entry = $this->record(response: new Response(200, ['Content-Type' => 'application/json'], substr($json, 0, -8)));
+        Assert::contains('"token":••••••••', $entry['response']['preview'], 'cut-off JSON');
+        $entry = $this->record(response: new Response(200, ['Content-Type' => 'text/html'], '<form><input type="hidden" name="csrf_token" value="' . htmlspecialchars(self::SECRET) . '"><meta name="api-key" content="' . htmlspecialchars(self::SECRET) . '"><b>Hi</b>'));
+        Assert::contains('name="csrf_token" value="••••••••"', $entry['response']['preview']);
+        Assert::contains('<b>Hi</b>', $entry['response']['preview']);
+        // Tokens and password hashes wherever they are
+        $jwt = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl';
+        Assert::same('key: •••••••• done', $this->record(response: new Response(200, [], "key: {$jwt} done"), secret: $jwt)['response']['preview']);
+        $hash = password_hash('x', PASSWORD_BCRYPT, ['cost' => 4]);
+        Assert::same('x;••••••••;y', str_replace(' ', ';', $this->record(response: new Response(200, [], "x {$hash} y"), secret: $hash)['response']['preview']));
+        // What the request sent as a secret, repeated in the answer
+        $entry = $this->record('{"password":' . json_encode(self::SECRET) . '}', ['content-type' => 'application/json'], response: new Response(200, ['Content-Type' => 'text/plain'], str_repeat('.', 505) . self::SECRET));
+        Assert::same(str_repeat('.', 505) . '••…', $entry['response']['preview'], 'cut between two characters');
+        Assert::same(null, $this->record(response: new Response(204, [], ''))['response']['preview']);
+    }
+
+    private function whatIsNotSecretStays(): void
+    {
+        $entry = $this->record('{"className":"Card","page":7,"pwd":1,"note":"a password is needed","ssn":"123-45-6789"}', ['content-type' => 'application/json'], uri: '/a?className=x&n=1', response: new Response(200, ['Content-Type' => 'text/plain'], '1 + 1'),
+            queries: [['connection' => 'default', 'sql' => 'SELECT 1 WHERE n = ?', 'bindings' => [1], 'durationMs' => 0.1, 'rows' => 0, 'time' => 0.0]]);
+        Assert::same(['className' => 'Card', 'page' => 7, 'pwd' => '••••••••', 'note' => 'a password is needed', 'ssn' => '••••••••'], $entry['params']['body']);
+        Assert::same(['/a?className=x&n=1', '1 + 1', [1]], [$entry['uri'], $entry['response']['preview'], $entry['queries'][0]['bindings']], 'a short secret isn\'t looked for everywhere');
+        Assert::same("note: a = b\nplain text ☕", $this->record("note: a = b\nplain text ☕")['params']['body']);
+    }
+
+    private function entriesAndTheFile(): void
+    {
+        for ($i = 0; $i < 85; $i++) {
+            $this->profiler->recordRequest(new Request('GET', "/p{$i}", [], [], '', [], '127.0.0.1'), new Response(200, [], 'x'), 1.0);
+        }
+        Assert::same([80, '/p84'], [count($this->profiler->entries()), $this->profiler->entries()[0]['uri']], 'the last 80');
+        Assert::same('0600', substr(sprintf('%o', fileperms($this->dir . '/studio-profiler.json')), -4));
+        file_put_contents($this->dir . '/studio-profiler.json', '{"cut off');
+        Assert::same([], $this->profiler->entries());
+        $this->profiler->recordRequest(new Request('GET', '/again', [], [], '', [], '127.0.0.1'), null, 1.0);
+        Assert::same(['/again', 500], [$this->profiler->entries()[0]['uri'], $this->profiler->entries()[0]['status']]);
+    }
+}
