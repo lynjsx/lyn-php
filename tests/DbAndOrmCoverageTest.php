@@ -273,7 +273,7 @@ final class DbAndOrmCoverageTest
         Assert::same(['users'], Schema::tables('sch_pg'));
         $pg->nextRows = [['column_name' => 'id', 'data_type' => 'integer', 'is_nullable' => 'NO', 'column_default' => null, 'is_pk' => 1]];
         $pgCols = Schema::columns('users', 'sch_pg');
-        Assert::same('id', $pgCols[0]['name']);
+        Assert::same(['id', true], [$pgCols[0]['name'], $pgCols[0]['pk']]);
 
         $my = new FakeDriverPdo('mysql');
         $my->nextRows = [['Tables_in_app' => 'orders']];
@@ -289,11 +289,27 @@ final class DbAndOrmCoverageTest
         Assert::same(['invoices'], Schema::tables('sch_ms'));
         $ms->nextRows = [['COLUMN_NAME' => 'id', 'DATA_TYPE' => 'int', 'IS_NULLABLE' => 'NO', 'COLUMN_DEFAULT' => null, 'IS_PK' => 1]];
         $msCols = Schema::columns('invoices', 'sch_ms');
-        Assert::same('id', $msCols[0]['name']);
+        Assert::same(['id', true], [$msCols[0]['name'], $msCols[0]['pk']]);
+        $this->testSqlServerPrimaryKeys();
 
         $unk = new FakeDriverPdo('unknown_drv');
         Db::connect($unk, name: 'sch_unk');
         Assert::same([], Schema::tables('sch_unk'));
+    }
+
+    /**
+     * No SQL Server runs in these tests. The statement is plain enough for SQLite, so it runs there for real on
+     * stand-ins of the catalog views it reads (their names and columns are those in Microsoft's documentation).
+     */
+    private function testSqlServerPrimaryKeys(): void
+    {
+        $db = SqlServerStandIn::open();
+        $db->table('orders', ['tenant', 'title', 'nr'], ['nr', 'tenant'], unique: ['title']);
+        $db->table('logs', ['id', 'text'], []);
+        Db::connect($db, name: 'sch_ms_keys');
+        $keys = static fn (string $table): array => array_column(Schema::columns($table, 'sch_ms_keys'), 'pk', 'name');
+        Assert::same(['tenant' => true, 'title' => false, 'nr' => true], $keys('orders'), 'a composite key');
+        Assert::same(['id' => false, 'text' => false], $keys('logs'), 'no key');
     }
 
     private function testMigratorEdgeCases(): void
@@ -618,5 +634,55 @@ final class FakeDriverStmt extends PDOStatement
     public function rowCount(): int
     {
         return 1;
+    }
+}
+
+/** SQLite that says it is SQL Server, with the catalog views that Schema::columns() reads. */
+final class SqlServerStandIn extends PDO
+{
+    private int $objects = 0;
+
+    public static function open(): self
+    {
+        $db = new self('sqlite::memory:');
+        foreach (['INFORMATION_SCHEMA', 'sys'] as $schema) {
+            $db->exec("ATTACH DATABASE ':memory:' AS {$schema}");
+        }
+        $db->exec('CREATE TABLE INFORMATION_SCHEMA.COLUMNS (TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE, DATA_TYPE);
+            CREATE TABLE sys.schemas (name, schema_id);
+            CREATE TABLE sys.tables (name, object_id, schema_id);
+            CREATE TABLE sys.columns (object_id, name, column_id);
+            CREATE TABLE sys.indexes (object_id, name, index_id, is_unique, is_primary_key INTEGER);
+            CREATE TABLE sys.index_columns (object_id, index_id, index_column_id, column_id, is_included_column);
+            INSERT INTO sys.schemas VALUES (\'dbo\', 1)');
+        return $db;
+    }
+
+    public function getAttribute(int $attribute): mixed
+    {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? 'sqlsrv' : parent::getAttribute($attribute);
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param list<string> $key the primary key's columns, in its order
+     * @param list<string> $unique a unique index's columns
+     */
+    public function table(string $name, array $columns, array $key, array $unique = []): void
+    {
+        $id = ++$this->objects;
+        $this->prepare('INSERT INTO sys.tables VALUES (?, ?, 1)')->execute([$name, $id]);
+        foreach ($columns as $i => $column) {
+            $this->prepare("INSERT INTO INFORMATION_SCHEMA.COLUMNS VALUES ('dbo', ?, ?, ?, NULL, 'NO', 'nvarchar')")->execute([$name, $column, $i + 1]);
+            $this->prepare('INSERT INTO sys.columns VALUES (?, ?, ?)')->execute([$id, $column, $i + 1]);
+        }
+        foreach ([1 => $key, 2 => $unique] as $index => $of) {
+            if ($of !== []) {
+                $this->prepare('INSERT INTO sys.indexes VALUES (?, ?, ?, 1, ?)')->execute([$id, "index{$index}", $index, $index === 1 ? 1 : 0]);
+            }
+            foreach ($of as $i => $column) {
+                $this->prepare('INSERT INTO sys.index_columns VALUES (?, ?, ?, ?, 0)')->execute([$id, $index, $i + 1, array_search($column, $columns, true) + 1]);
+            }
+        }
     }
 }

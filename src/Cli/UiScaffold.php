@@ -184,10 +184,14 @@ final class UiScaffold
             }
         }
         if ($fields === []) {
+            $keys = count(array_filter($columns ?? [], static fn (array $col): bool => $col['pk']));
             foreach ($columns ?? [] as $col) {
-                if (!$col['pk'] && $col['name'] !== 'id' && self::usable($col['name'])
+                // A column of the key that the database fills in isn't asked for; any other (tenant_id, a code) is, or no
+                // row could be added
+                $generated = $col['pk'] && ($col['default'] !== null || ($keys === 1 && self::sqlTypeToFieldType($col['type']) === 'int'));
+                if (!$generated && $col['name'] !== 'id' && self::usable($col['name'])
                     && !in_array($col['name'], ['created_at', 'updated_at', 'deleted_at', ...$hidden], true)) {
-                    $fields[] = self::field($col['name'], self::sqlTypeToFieldType($col['type']), !$col['nullable']);
+                    $fields[] = self::field($col['name'], self::sqlTypeToFieldType($col['type']), $col['pk'] || !$col['nullable']);
                 }
             }
         }

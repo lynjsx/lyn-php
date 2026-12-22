@@ -55,6 +55,7 @@ final class DatabaseDriversTest
             Assert::true(in_array($this->driver, ['pgsql', 'mysql'], true), "a server driver, got {$this->driver}");
 
             $this->testSchemaDdl();
+            $this->testPrimaryKeys();
             $this->testQueryBuilder();
             $this->testLockForUpdate();
             $this->testTransactionsAndSavepoints();
@@ -177,6 +178,61 @@ final class DatabaseDriversTest
         Schema::dropIfExists('dd_notes');
         Schema::dropIfExists('dd_notes');
         Assert::same(false, Schema::hasTable('dd_notes'), 'dropIfExists');
+    }
+
+    /** Which columns are the primary key: one, several, none, odd names, and for a user who may only read. */
+    private function testPrimaryKeys(): void
+    {
+        $pgsql = $this->driver === 'pgsql';
+        $q = static fn (string $name): string => $pgsql ? '"' . str_replace('"', '""', $name) . '"' : '`' . $name . '`';
+        $tables = [
+            // An INCLUDE column is in the key's index, but not in the key
+            'dd_pk_one' => ['id BIGINT NOT NULL, title VARCHAR(50) NOT NULL, note VARCHAR(50), PRIMARY KEY (id)' . ($pgsql ? ' INCLUDE (title)' : ''), ['id']],
+            // Key columns out of the table's order, with others between them, and a unique key that isn't it
+            'dd_pk_two' => ['tenant VARCHAR(20) NOT NULL, title VARCHAR(50) NOT NULL UNIQUE, nr INT NOT NULL, PRIMARY KEY (nr, tenant)', ['tenant', 'nr']],
+            'dd_pk_none' => ['id BIGINT NOT NULL UNIQUE, title VARCHAR(50)', []],
+            "dd pk 'odd'" => [$q('first name') . ' VARCHAR(20) NOT NULL PRIMARY KEY, ' . $q('Select') . ' INT', ['first name']],
+        ];
+        $keys = static fn (string $table, string $connection = 'default'): array => array_column(array_filter(Schema::columns($table, $connection), static fn (array $c): bool => $c['pk']), 'name');
+        foreach ($tables as $name => [$columns, $expected]) {
+            Db::statement('CREATE TABLE ' . $q($name) . " ({$columns})");
+        }
+        // A table that refers to another: a foreign key is no primary key
+        Db::statement('CREATE TABLE dd_pk_ref (one_id BIGINT NOT NULL, FOREIGN KEY (one_id) REFERENCES dd_pk_one (id))');
+        $role = null;
+        try {
+            foreach ($tables as $name => [, $expected]) {
+                Assert::same($expected, $keys($name), $name);
+            }
+            Assert::same([], $keys('dd_pk_ref'));
+            Assert::same(['id', 'title', 'note'], array_column(Schema::columns('dd_pk_one'), 'name'), 'every column once, in order');
+            if (!$pgsql) {
+                return;
+            }
+            // information_schema's constraints are hidden from a user who may only read; the columns aren't
+            $new = 'lyn_t_reader_' . bin2hex(random_bytes(4));
+            $password = bin2hex(random_bytes(8));
+            $schema = (string) Db::selectOne('SELECT current_schema() AS s')['s'];
+            Db::statement("CREATE ROLE {$new} LOGIN PASSWORD '{$password}'");
+            $role = $new;
+            Db::statement("GRANT USAGE ON SCHEMA \"{$schema}\" TO {$role}");
+            Db::statement("GRANT SELECT ON ALL TABLES IN SCHEMA \"{$schema}\" TO {$role}");
+            Db::connect($this->dsn, $role, $password, name: 'reader');
+            Assert::same([], Db::select('SELECT constraint_name FROM information_schema.table_constraints WHERE table_schema = current_schema()', [], 'reader'), 'what this user sees there');
+            foreach ($tables as $name => [, $expected]) {
+                Assert::same($expected, $keys($name, 'reader'), "{$name}, for a user who may only read");
+            }
+        } finally {
+            Db::disconnect('reader');
+            if ($role !== null) {
+                Db::statement("DROP OWNED BY {$role}");
+                Db::statement("DROP ROLE {$role}");
+            }
+            Db::statement('DROP TABLE dd_pk_ref');
+            foreach (array_keys($tables) as $name) {
+                Db::statement('DROP TABLE ' . $q($name));
+            }
+        }
     }
 
     // ---- Query builder ----

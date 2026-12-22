@@ -134,6 +134,21 @@ final class UiKitAndCrudGeneratorTest
             $listed = json_decode($listResp->body, true);
             Assert::same(1, $listed['result']['total'] ?? 0, 'search filter matched 1 record');
 
+            // A key column is only left out of the form when the database makes its value
+            Db::statement('CREATE TABLE gen_seats (tenant_id INTEGER NOT NULL, id INTEGER NOT NULL, title TEXT, PRIMARY KEY (tenant_id, id))');
+            Db::statement('CREATE TABLE gen_countries (id INTEGER, code TEXT PRIMARY KEY, name TEXT NOT NULL)');
+            Db::statement('CREATE TABLE gen_counters (id INTEGER, counter_no INTEGER PRIMARY KEY, name TEXT)');
+            Db::statement("CREATE TABLE gen_tokens (id INTEGER, token TEXT NOT NULL PRIMARY KEY DEFAULT (hex(randomblob(8))), name TEXT)");
+            $introspect = new \ReflectionMethod(UiScaffold::class, 'introspect');
+            foreach ([
+                'gen_seats' => ['tenant_id' => true, 'title' => false],
+                'gen_countries' => ['code' => true, 'name' => true],
+                'gen_counters' => ['name' => false],
+                'gen_tokens' => ['name' => false],
+            ] as $table => $expected) {
+                Assert::same($expected, array_column($introspect->invoke(null, $table, null)[3], 'required', 'name'), $table);
+            }
+
             // Delete via generated delete RPC
             $delResp = $app->handle('POST', '/_lyn/rpc', [
                 'content-type' => 'application/json',
