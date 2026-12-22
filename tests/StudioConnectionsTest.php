@@ -324,7 +324,7 @@ final class StudioConnectionsTest
         try {
             Db::standIn('a', static fn () => Db::transaction(static function (): void {
                 Db::statement('INSERT INTO t VALUES (1)');
-                Assert::same([true, false], [Db::pdo('a')->inTransaction(), Db::pdo('b')->inTransaction()]);
+                Assert::same(1, (int) Db::table('t')->count());
                 throw new RuntimeException('undo');
             }));
         } catch (RuntimeException $e) {

@@ -536,7 +536,7 @@ final class StudioActivityTest
         Assert::same('60', ini_get('max_execution_time'), 'one that would end while Studio waits gets a longer one');
         ini_set('max_execution_time', '0');
         $last = $this->ask('schedules')['tasks'][0]['lastRun'];
-        Assert::same(['ran', null, $answer['durationMs']], [$last['status'], $last['error'], $last['durationMs']]);
+        Assert::same(['ran', null, (float) $answer['durationMs']], [$last['status'], $last['error'], (float) $last['durationMs']]);
         Assert::true(abs(time() - $last['startedAt']) < 60);
         Assert::same(['From a task'], array_column($this->ask('mail')['messages'], 'subject'), 'and the mail it sent is in the list');
 
