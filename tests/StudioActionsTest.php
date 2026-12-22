@@ -385,8 +385,10 @@ final class StudioActionsTest
         $says = 'app:S3cr/et@1@cache.internal is down, and redis://app:S3cr/et@1@cache.internal too';
         $masked = '••••••••@cache.internal is down, and redis://••••••••@cache.internal too';
         foreach (['new \\Lyn\\Runtime\\RpcError(%s, 409)' => 409, 'new \\RuntimeException(%s)' => 500] as $throws => $status) {
-            $this->file('database/migrations/001_fails.php', "<?php\nreturn ['up' => static fn () => throw " . sprintf($throws, var_export($says, true)) . ", 'down' => static fn () => null];\n");
+            // A name of its own each time: OPcache can still have the file that was here a moment ago
+            $this->file("database/migrations/{$status}_fails.php", "<?php\nreturn ['up' => static fn () => throw " . sprintf($throws, var_export($says, true)) . ", 'down' => static fn () => null];\n");
             Assert::same(['status' => $status, 'error' => $masked], $this->ask('migrations/run', []));
+            unlink($this->dir . "/database/migrations/{$status}_fails.php");
         }
         RemoteRegistry::reset();
         RemoteRegistry::setFetcher(static fn (): array => throw new \RuntimeException($says));
