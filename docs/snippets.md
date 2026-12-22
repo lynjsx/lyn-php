@@ -228,7 +228,7 @@ $orders = Order::where('status', 'paid')
 Zero manual channel strings — Lyn tracks which tables and row IDs your query reads during SSR:
 
 ```php
-// bootstrap.php — authorize & auto-watch
+// app/boot.php — authorize & auto-watch
 use Lyn\Live\Live;
 
 Live::channel('orders', fn (?array $user): bool => $user !== null);
@@ -271,7 +271,7 @@ function Orders(int $selectedId = 1): mixed
 Dispatch slow work to the durable queue, report progress with `$job->progress()`, and stream it to the browser with `live()`:
 
 ```php
-// bootstrap.php
+// app/boot.php
 use Lyn\Live\Live;
 use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
@@ -418,7 +418,7 @@ function show_order(int $id): Response
 
 ## 12. Lazy SQLite Connection for Maximum Throughput
 
-Use `Db::register()` instead of `Db::connect()` in `bootstrap.php` so endpoints that don't query the database pay zero PDO overhead (WAL mode is enabled once during migrations):
+Use `Db::register()` instead of `Db::connect()` in `app/boot.php` so endpoints that don't query the database pay zero PDO overhead (WAL mode is enabled once during migrations):
 
 ```php
 use Lyn\Db\Db;

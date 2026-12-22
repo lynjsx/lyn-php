@@ -5,7 +5,7 @@
 ## Configure a Transport
 
 ```php
-// bootstrap.php
+// app/boot.php
 use Lyn\Mail\Mailer;
 
 // Option A: SMTP (STARTTLS on 587, SSL on 465, or 'none' for Mailpit/localhost:1025)

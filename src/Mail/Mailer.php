@@ -103,7 +103,7 @@ final class Mailer
         if (Env::isProduction()) {
             throw new RuntimeException(
                 'No mailer is configured, so the email was not sent. Call Mailer::useSmtp(), useResend(), usePostmark() '
-                . 'or useMailgun() in bootstrap.php (or Mailer::useLog() to write mail to a file on purpose).'
+                . 'or useMailgun() in app/boot.php (or Mailer::useLog() to write mail to a file on purpose).'
             );
         }
         $dev = in_array($env, ['local', 'dev', 'development', 'testing', 'test'], true);
@@ -122,7 +122,7 @@ final class Mailer
 
     /**
      * Registers the durable queue worker handler for `Mailer::queue()`.
-     * Called automatically by `Mailer::queue()`; call in `bootstrap.php` for standalone queue workers.
+     * Called automatically by `Mailer::queue()`; call in `app/boot.php` for standalone queue workers.
      */
     public static function ensureQueueHandler(): void
     {

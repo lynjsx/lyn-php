@@ -6,7 +6,7 @@ your data, such as a mobile app, a partner, a script or a webhook, give a plain 
 
 ```php
 <?php
-// ui/Api/loans.lyn
+// ui/api/Loans.lyn
 namespace App\Ui\Api;
 
 use Lyn\Http\Response;

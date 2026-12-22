@@ -4,7 +4,7 @@
 
 ## Register Scheduled Tasks
 
-Register tasks in `bootstrap.php`:
+Register tasks in `app/boot.php`:
 
 ```php
 use Lyn\Live\Live;

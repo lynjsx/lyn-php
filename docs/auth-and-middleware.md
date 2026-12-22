@@ -269,7 +269,7 @@ server function call throws in the browser with status 429).
   from their `X-Forwarded-For` header:
 
   ```php
-  Request::trustProxies(['10.0.0.0/8', '127.0.0.1']);   // in bootstrap.php; or in .env:
+  Request::trustProxies(['10.0.0.0/8', '127.0.0.1']);   // in app/boot.php; or in .env:
   // LYN_TRUSTED_PROXIES=10.0.0.0/8,127.0.0.1
   ```
 
@@ -388,7 +388,7 @@ final class AuditLog
 
 ### Authorization Gates (`Auth::defineGate()`)
 
-Register reusable ability gates in `bootstrap.php` and enforce them with `#[Auth('ability')]`:
+Register reusable ability gates in `app/boot.php` and enforce them with `#[Auth('ability')]`:
 
 ```php
 use Lyn\Auth;
@@ -438,7 +438,7 @@ When `validate($data, $rules)` fails inside a JSON endpoint or server function, 
 `Lyn\Auth\OAuth` provides zero-dependency OAuth 2.0 Authorization Code + PKCE (S256) with stateless HMAC-signed `state` CSRF cookies and built-in presets for **GitHub**, **Google**, **Discord**, and **Microsoft** (plus `OAuth::registerProvider()` for any custom OIDC/OAuth2 provider).
 
 ```php
-// bootstrap.php
+// app/boot.php
 use Lyn\Auth\OAuth;
 
 OAuth::configure(
@@ -450,7 +450,7 @@ OAuth::configure(
 ```
 
 ```php
-// ui/Api/SocialAuth.lyn
+// ui/api/SocialAuth.lyn
 use Lyn\Auth;
 use Lyn\Auth\OAuth;
 use Lyn\Db\Db;

@@ -70,6 +70,9 @@ function list_admin_users(string $role = '', string $search = ''): array
     if ($role !== '') {
         $q = $q->where('role', $role);
     }
+    if ($search !== '') {
+        $q = $q->where('name', 'LIKE', '%' . $search . '%');
+    }
     return ['items' => $q->get()];
 }
 
@@ -140,7 +143,7 @@ function prune_sessions(int $olderThanDays = 30): array
 | **HTTP Endpoints** | `endpoint:METHOD:/path` | Direct HTTP `GET`/`POST`/`PUT`/`PATCH`/`DELETE` or `multipart/form-data` | Add `#[Admin(...)]` alongside `#[Route('/api/...')]` in a `.lyn` file | At its `#[Route]` URL |
 | **Public RPC Functions** | `rpc:Namespace\fn` | `POST /_lyn/rpc` | Add `#[Admin(...)]` to a server function called from a browser event handler | Via `/_lyn/rpc` |
 | **Admin-Only `.lyn` Functions** | `admin_rpc:Namespace\fn` | `POST /_lyn/admin/api/invoke` | Add `#[Admin(...)]` to a plain `.lyn` function with no `#[Route]` and no UI callers | **Admin only** (never on `/_lyn/rpc`) |
-| **Programmatic Callables** | `registered:id` | `POST /_lyn/admin/api/invoke` | Call `Admin::register('id', fn (...) => ..., ...)` in `bootstrap.php` | **Admin only** |
+| **Programmatic Callables** | `registered:id` | `POST /_lyn/admin/api/invoke` | Call `Admin::register('id', fn (...) => ..., ...)` in `app/boot.php` | **Admin only** |
 
 ### Automatic Convention Discovery (`autoDiscover: true`)
 
@@ -197,7 +200,7 @@ When properties are omitted on convention-discovered items:
 
 ### `Admin::group(...)` & `Admin::register(...)`
 
-Configure group tab metadata and register plain PHP closures/callables outside `.lyn` files in `bootstrap.php`:
+Configure group tab metadata and register plain PHP closures/callables outside `.lyn` files in `app/boot.php`:
 
 ```php
 use Lyn\Admin;
@@ -226,7 +229,7 @@ Admin::register(
 | `guard` | `?callable(Request): bool` | `null` | Explicit access predicate (must return `=== true`) |
 | `ability` | `?string` | `null` | `Auth::can($ability)` gate required to access `/_lyn/admin` |
 | `authenticate` | `?callable(string, string, Request)` | `null` | Custom login verifier returning user array, `true`, or `null`/`false` |
-| `title` | `string` | `'Lyn Admin'` | Console brand title |
+| `title` | `?string` | `null` | Console title. By default the `name` in lyn.json followed by "Admin" (`Acme Admin`), or `Lyn Admin` without a name |
 | `builtInLogin` | `bool` | `true` | Serve built-in login page (`false` redirects guests via `Auth::loginRedirect()`) |
 | `requireLogin` | `?bool` | `null` | Force login in dev (`true`) or allow loopback without login (`false`); `null` auto-enables login when auth is configured |
 | `autoDiscover` | `bool` | `true` | Enable convention discovery |
@@ -309,12 +312,21 @@ When an `Admin::TABLE` and an `Admin::IMPORT` share the same `group`, the table 
 
 Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `$app->admin(authenticate: fn (string $email, string $password, Request $req): array|bool|null => ...)`
-2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `admin`)
+2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `admin`). Make a hash with `php -r "echo password_hash('your password', PASSWORD_DEFAULT);"` (bcrypt; Argon2id works too) and put it between single quotes in `.env`, because it contains `$`: `LYN_ADMIN_PASSWORD_HASH='$2y$12$...'`
 3. **Database `users` table (`Lyn\Auth`)**: verifies email/username against `Auth::tableName()` and `Auth::passwordColumn()` with constant-time dummy-hash protection
 
 ### Localhost Quick Admin Sign-In (Development Only)
 
-When running on localhost (`127.0.0.1` / `::1`) in development (`APP_ENV !== 'production'`), the login screen automatically displays a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `['admin', 'super', 'superadmin', 'super_admin', 'owner']` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Non-admin accounts are excluded and refused, and the endpoint is **strictly disabled in production**.
+While you develop on your own machine, the login screen shows a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `['admin', 'super', 'superadmin', 'super_admin', 'owner']` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Other accounts are left out and refused. It signs in without a password, so it is there only while **all** of this holds (otherwise the list is empty and the endpoint answers `403`):
+
+- `APP_ENV` isn't `production`;
+- nothing says who may come in: no `guard`, `ability` or `authenticate`, and no `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH`;
+- the connection comes from this machine (`127.0.0.1` / `::1`), and the `Host` is `localhost`, `*.localhost` or a loopback address (a name in `LYN_ADMIN_HOSTS` or `allowedHosts` isn't enough);
+- the request carries no header of a proxy or tunnel (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`, `CF-Connecting-IP`, ...).
+
+### Which names the console answers to
+
+In development the console answers only to `localhost`, `*.localhost`, IP addresses and the names in `LYN_ADMIN_HOSTS` (comma-separated) or `allowedHosts`, so another website can't reach it through a name that points at your machine. A configured password doesn't change that: with `lyn serve --host=my-mac.local`, put `LYN_ADMIN_HOSTS=my-mac.local` in `.env`. On a server (`APP_ENV=production`), or with a `guard`, `ability` or `authenticate`, any name works unless you list some; then only those do.
 
 ### Production Configuration (Fail-Closed)
 
@@ -387,9 +399,9 @@ Permission Objects are automatically discovered across your `.lyn` project and s
        return '';
    }
    ```
-4. **Inline JSX flow (`{isAllowed('key') && ...}` / `{is_allowed('key') ? ... : ...}`)**:
+4. **Inline JSX flow (`{isAllowed('key') && ...}` / `{is_allowed('key') ? ... : ...}`)**, here with `$creating = state(false);` above:
    ```php
-   {isAllowed('tasks.create') && <button onClick={openCreate}>New Task</button>}
+   {isAllowed('tasks.create') && <button onClick={() => $creating = true}>New Task</button>}
    {is_allowed('tasks.export') ? <a href="/export">Export CSV</a> : <span>Read-only</span>}
    ```
 

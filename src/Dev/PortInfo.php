@@ -57,12 +57,12 @@ final class PortInfo
             'envEmpty' => 'No .env variables loaded via Env::load()',
             'cacheEmpty' => 'Nothing is cached. Keep a slow result with <code>Cache::remember(key, seconds, fn)</code>.',
             'servicesEmpty' => <<<'HTML'
-                No remote microservices registered. Call <code>Mesh::register('billing', 'http://.../rpc', prefixes: ['Billing\\'])</code> in bootstrap.php.
+                No remote microservices registered. Call <code>Mesh::register('billing', 'http://.../rpc', prefixes: ['Billing\\'])</code> in app/boot.php.
                 HTML,
             'rpcPlaceholder' => 'Server function name (e.g. App\Ui\save)',
             'middlewareEmpty' => 'No global middlewares registered via <code>$app->use(...)</code>.',
             'accountsEmpty' => 'No accounts discovered. Connect a DB with a <code>users</code> table or configure <code>Auth::configure(accountsResolver: ...)</code>.',
-            'dbNotConnected' => "No database connected. Call <code>Db::connect('sqlite:...')</code> in your bootstrap file.",
+            'dbNotConnected' => "No database connected. Call <code>Db::connect('sqlite:...')</code> in app/boot.php.",
             'queueEmpty' => "No active or delayed jobs in queue. Dispatch jobs with <code>dispatch('job_name', [...])</code>.",
             'queueProgressEmpty' => 'No tracked progress yet. Call <code>$job->progress($pct, $msg)</code> inside a job handler.',
             'crudAuthLabel' => 'Protect with <code>#[Auth]</code>',
@@ -96,7 +96,7 @@ final class PortInfo
             // {name} raw; {nameJson}, {iconJson}, {descriptionJson} as JSON strings; {order}, {nextOrder} numbers;
             // {slug} the group's slug and {slugIdent} the slug with non-alphanumerics as _
             'groupSnippet' => <<<'PHP'
-                // bootstrap.php — Tab configuration for "{name}"
+                // app/boot.php — Tab configuration for "{name}"
                 Admin::group({nameJson}, icon: {iconJson}, order: {order}, description: {descriptionJson});
 
                 // Add another endpoint or admin-only RPC to this tab:

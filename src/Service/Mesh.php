@@ -15,7 +15,7 @@ use RuntimeException;
 /**
  * Zero-dependency Microservice RPC Mesh for Lyn server functions.
  *
- *     // In gateway/bootstrap.php
+ *     // In gateway/app/boot.php
  *     Mesh::identify('gateway');
  *     Mesh::register(
  *         name: 'billing',

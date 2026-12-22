@@ -42,7 +42,7 @@ Generate the exact worker commands and environment variables for systemd, Docker
 vendor/bin/lyn split:plan --replicas 2 --port 8080
 ```
 
-Set these environment variables on your nodes (no `bootstrap.php` wiring needed — `Mesh::bootFromEnv()` auto-configures on boot):
+Set these environment variables on your nodes (no `app/boot.php` wiring needed — `Mesh::bootFromEnv()` auto-configures on boot):
 
 - **On each service worker**:
   ```bash
@@ -149,7 +149,7 @@ nothing changes: calls are signed and checked with `INTERNAL_SERVICE_KEY` as bef
 ### Manual Mesh Registration (Custom Timeouts, Retries & Prefixes)
 
 ```php
-// bootstrap.php
+// app/boot.php
 use Lyn\Config\Env;
 use Lyn\Service\Mesh;
 

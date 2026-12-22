@@ -498,7 +498,7 @@ function Posts(int $page = 1): mixed
 ## Performance & Concurrency Best Practices
 
 ### Lazy Connections (`Db::register()`) & SQLite WAL Mode
-In PHP-FPM, `Db::connect()` opens PDO immediately on every request. Prefer `Db::register()` in `bootstrap.php` so endpoints that don't query the database (like `/api/ping` or static pages) pay **zero** PDO overhead:
+In PHP-FPM, `Db::connect()` opens PDO immediately on every request. Prefer `Db::register()` in `app/boot.php` so endpoints that don't query the database (like `/api/ping` or static pages) pay **zero** PDO overhead:
 
 ```php
 use Lyn\Db\Db;

@@ -92,7 +92,7 @@ vendor/bin/lyn serve --service billing --port 8081
 
 ```bash
 # Create an interactive island component
-vendor/bin/lyn make Components/SearchBar --island
+vendor/bin/lyn make components/SearchBar --island
 
 # Create a Model + matching migration
 vendor/bin/lyn make:model Invoice --migration

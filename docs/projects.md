@@ -78,3 +78,8 @@ work as before. If you read the Admin `api/schema` yourself: `framework` is now 
 (`{"name":"Lyn PHP","id":"lyn-php",...}`; it was the string `"lyn-php"`), and parameters carry `valueType` next to
 `phpType`. Studio's UI kit, remote installs and generators put components in `ui/components` when no components
 folder exists yet (an existing `ui/Components` is still used).
+
+**The Admin Console's sign-in in development (lyn-php 0.14).** The quick sign-in without a password now appears only
+while no guard, ability, authenticator or `LYN_ADMIN_PASSWORD` is configured, on a `localhost` or loopback address, and
+not through a proxy or tunnel. `LYN_ADMIN_PASSWORD` no longer switches the `Host` check off in development: with
+`lyn serve --host=my-mac.local`, add `LYN_ADMIN_HOSTS=my-mac.local` to `.env`. See [Admin Console](admin.md).

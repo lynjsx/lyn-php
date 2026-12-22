@@ -434,7 +434,7 @@ final class App
             $json = $request->json();
             return [
                 'kind' => 'rpc',
-                'handler' => is_array($json) && isset($json['fn']) ? (string) $json['fn'] : 'batch',
+                'handler' => is_array($json) && is_string($json['fn'] ?? null) ? $json['fn'] : 'batch',
                 'params' => [],
             ];
         }

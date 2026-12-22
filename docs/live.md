@@ -4,7 +4,7 @@ Lyn's `live()` API lets `.lyn` components subscribe to database table mutations,
 
 ## Quickstart
 
-### 1. Authorize channels (`bootstrap.php`)
+### 1. Authorize channels (`app/boot.php`)
 
 Channels are **deny-by-default** (`403 Forbidden`) unless explicitly registered with `Live::channel()`. A guard allows only by returning exactly `true`: `null`, `1` or a user array deny, so `fn () => Auth::user()` can't let a guest in by accident. Table-shaped patterns like `'orders'` or `'orders:{id}'` automatically opt the `'orders'` table into live change notifications (unwatched tables pay zero overhead).
 
@@ -94,7 +94,7 @@ An explicit `Live::publish()` sends at once and does throw, so you decide whethe
 ### Live Chat Room (Parameterized by `$roomId`)
 
 ```php
-// bootstrap.php
+// app/boot.php
 Live::channel('room:{id}', fn (?array $user, string $id): bool =>
     $user !== null && is_room_member($user['id'], (int) $id)
 );
@@ -151,7 +151,7 @@ function Room(int $roomId): mixed
 When a server function queries multiple tables, 1-arg `live()` automatically subscribes to **all** of them:
 
 ```php
-// bootstrap.php
+// app/boot.php
 Live::channel('orders', fn (?array $u): bool => $u !== null);
 Live::channel('invoices', fn (?array $u): bool => $u !== null);
 
@@ -177,7 +177,7 @@ function Stats(): mixed
 Pass an initial value without a server function — whenever `Live::publish('metrics', $data)` runs, the pushed payload replaces state directly:
 
 ```php
-// bootstrap.php
+// app/boot.php
 Live::channel('metrics', fn (): bool => true);
 
 // ui/components/OnlineCounter.lyn

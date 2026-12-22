@@ -13,7 +13,7 @@ use Throwable;
 /**
  * Zero-dependency task scheduler registry & runner (`lyn schedule:run`, `lyn schedule:work`, `lyn schedule:list`).
  *
- * Register tasks in `bootstrap.php`:
+ * Register tasks in `app/boot.php`:
  *
  *     Schedule::call(fn () => Live::prune(3600), 'prune-live')->hourly()->withoutOverlapping();
  *     Schedule::job('export_payroll_csv', ['week' => 'current'], 'default', 'weekly-payroll')
