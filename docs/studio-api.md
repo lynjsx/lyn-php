@@ -902,6 +902,11 @@ an upload are called by the page directly at their own URL (`multipart/form-data
 Only for administrators and holders of `admin.rbac` (`403` otherwise). Someone who isn't an administrator may only
 grant permissions they hold (`403` naming the permission).
 
+A role or group id that doesn't exist is refused with `422` and "Role #9 not found." or "User group #9 not found.", and
+nothing is changed then: not the name in the same request, and no group is left without its roles. It must not be
+stored either: the role that gets the id later would go to that group unchecked. Check and change belong in one
+transaction. Member ids aren't looked up, since the app's users needn't be in this database.
+
 | Action | Method | Request | Refused with |
 |--------|--------|---------|--------------|
 | `rbac` | GET | | |

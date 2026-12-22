@@ -48,6 +48,8 @@ final class AdminAndPermissionsCoverageTest
             $this->testAdminAndPermissionAttributes();
             $this->testPermissionsUnitAndDbEdgeCases();
             $this->testAdminPanelDiscoveryAndInvoke();
+            $this->testUnknownRolesAndGroups();
+            $this->testDelegateNamesARoleTooEarly();
             $this->testAdminPanelRbacHttpApi();
             $this->testAdminPanelAuthLoginAndSecurity();
         } finally {
@@ -305,6 +307,100 @@ final class AdminAndPermissionsCoverageTest
         $rCrash = $panel->handle(new Request('POST', '/_lyn/admin/api/invoke', [], $hdr, json_encode(['id' => 'registered:prog.crash', 'args' => []]) ?: '', [], '127.0.0.1'), '127.0.0.1');
         Assert::same(500, $rCrash->status);
         Assert::contains('Crash boom', $rCrash->body);
+    }
+
+    /** Roles and groups that don't exist are refused, and a change that is refused or fails changes nothing. */
+    private function testUnknownRolesAndGroups(): void
+    {
+        Db::reset();
+        Auth::reset();
+        Permissions::reset();
+        Db::connect('sqlite::memory:');
+        Permissions::ensureTables();
+        $viewer = Permissions::createRole('Viewer', permissions: ['reports.view']);
+        $group = Permissions::createUserGroup('Ops', description: 'before', roleIds: [$viewer['id']], memberIds: ['7']);
+        $refused = static function (callable $change, string $message) use ($group, $viewer): void {
+            $before = [Permissions::listRoles(), Permissions::listUserGroups(), Db::table(Permissions::TABLE_GROUP_ROLES)->get(), Db::table(Permissions::TABLE_GROUP_MEMBERS)->get()];
+            try {
+                $change();
+                Assert::true(false, "refused: {$message}");
+            } catch (\InvalidArgumentException $e) {
+                Assert::same($message, $e->getMessage());
+            }
+            Assert::same($before, [Permissions::listRoles(), Permissions::listUserGroups(), Db::table(Permissions::TABLE_GROUP_ROLES)->get(), Db::table(Permissions::TABLE_GROUP_MEMBERS)->get()], "nothing changed: {$message}");
+            Assert::same(0, Db::transactionLevel());
+        };
+        foreach ([[9, '9'], ['9', '9'], ['abc', 'abc'], [0, '0'], ['', ''], [-1, '-1'], ['1.5', '1.5'], [PHP_INT_MAX, (string) PHP_INT_MAX], [PHP_INT_MAX . '0', PHP_INT_MAX . '0']] as [$id, $shown]) {
+            $refused(static fn () => Permissions::setGroupRoles($group['id'], [$viewer['id'], $id]), "Role #{$shown} not found.");
+        }
+        $refused(static fn () => Permissions::setGroupRoles(9, [$viewer['id']]), 'User group #9 not found.');
+        $refused(static fn () => Permissions::setGroupRoles(9, []), 'User group #9 not found.');
+        $refused(static fn () => Permissions::setGroupMembers(9, ['7']), 'User group #9 not found.');
+        $refused(static fn () => Permissions::setRolePermissions(9, ['*']), 'Role #9 not found.');
+        $refused(static fn () => Permissions::updateRole(9, 'Nine', permissions: ['*']), 'Role #9 not found.');
+        $refused(static fn () => Permissions::updateUserGroup($group['id'], 'Renamed', 'after', [9], ['8']), 'Role #9 not found.');
+        $refused(static fn () => Permissions::createUserGroup('Half', roleIds: [9], memberIds: ['7']), 'Role #9 not found.');
+
+        // The same role twice, as a number and as a text, is one; none is allowed as well
+        Assert::same([$viewer['id']], Permissions::setGroupRoles($group['id'], [$viewer['id'], (string) $viewer['id']]));
+        Assert::same([], Permissions::setGroupRoles($group['id'], []));
+        Permissions::setGroupRoles($group['id'], [$viewer['id']]);
+
+        // A database error half-way leaves what was there
+        Db::statement("CREATE TRIGGER full BEFORE INSERT ON lyn_role_permissions WHEN NEW.permission_key = 'z.last' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+        Assert::throws(static fn () => Permissions::setRolePermissions($viewer['id'], ['a.first', 'z.last']), 'disk full');
+        Assert::same(['reports.view'], Permissions::getRole($viewer['id'])['permissions']);
+        Assert::throws(static fn () => Permissions::createRole('Late', permissions: ['a.first', 'z.last']), 'disk full');
+        Assert::same(1, count(Permissions::listRoles()), 'no role with half of its permissions');
+        Assert::throws(static fn () => Permissions::updateRole($viewer['id'], 'Renamed', permissions: ['z.last']), 'disk full');
+        Assert::same('Viewer', Permissions::getRole($viewer['id'])['name']);
+
+        // Rows an earlier version stored for ids that didn't exist yet don't give the role that gets the id
+        $next = $viewer['id'] + 1;
+        Db::table(Permissions::TABLE_GROUP_ROLES)->insert(['group_id' => $group['id'], 'role_id' => $next]);
+        Db::table(Permissions::TABLE_USER_ROLES)->insert(['user_id' => '8', 'role_id' => $next]);
+        Db::table(Permissions::TABLE_GROUP_MEMBERS)->insert(['group_id' => $group['id'] + 1, 'user_id' => '8']);
+        Db::table(Permissions::TABLE_GROUP_ROLES)->insert(['group_id' => $group['id'] + 1, 'role_id' => $viewer['id']]);
+        Assert::same([$viewer['id']], Permissions::getUserGroup($group['id'])['roleIds'], "a role that doesn't exist isn't listed");
+        $owner = Permissions::createRole('Owner', permissions: ['*']);
+        Assert::same($next, $owner['id']);
+        Assert::true(!Permissions::allowed('billing.refund', ['id' => 7]), 'a member of the group');
+        Assert::true(!Permissions::allowed('billing.refund', ['id' => 8]), 'a user');
+        Assert::same([[], [], 0], [($empty = Permissions::createUserGroup('Empty'))['roleIds'], $empty['memberIds'], $empty['memberCount']]);
+    }
+
+    /** Someone who may only hand out what they hold can't name a role before it exists. */
+    private function testDelegateNamesARoleTooEarly(): void
+    {
+        Db::reset();
+        Auth::reset();
+        Session::reset();
+        Permissions::reset();
+        Db::connect('sqlite::memory:');
+        Schema::create('users', static function (Table $t): void {
+            $t->id();
+            $t->string('name');
+        });
+        Db::table('users')->insert([['name' => 'Ann'], ['name' => 'Ben']]);
+        $staff = Permissions::createRole('Staff', permissions: ['admin.*']);
+        $group = Permissions::createUserGroup('Staff', roleIds: [$staff['id']], memberIds: ['2']);
+        Auth::configure(currentUserResolver: static fn (): array => ['id' => 2, 'name' => 'Ben']);
+        $panel = new AdminPanel($this->makeAdminProject(), prefix: '/_lyn/admin', guard: static fn (): bool => true);
+        $post = static function (string $what, array $body, string $method = 'POST') use ($panel): array {
+            $answer = $panel->handle(new Request($method, '/_lyn/admin/api/rbac/' . $what, [], ['host' => 'localhost', AdminPanel::HEADER => '1'], (string) json_encode($body), [], '127.0.0.1'), '127.0.0.1');
+            return [$answer->status, json_decode($answer->body, true)['error'] ?? null];
+        };
+        $next = $staff['id'] + 1;
+        Assert::same([422, "Role #{$next} not found."], $post('groups', ['id' => $group['id'], 'name' => 'Staff', 'roleIds' => [$staff['id'], $next], 'memberIds' => ['2']]));
+        Assert::same([422, "Role #{$next} not found."], $post('groups', ['name' => 'Mine', 'roleIds' => [$next], 'memberIds' => ['2']]));
+        Assert::same([422, "Role #{$next} not found."], $post('roles', ['id' => $next, 'name' => 'Mine', 'permissions' => ['admin.rbac']]));
+        Assert::same([422, 'User group #9 not found.'], $post('groups', ['id' => 9, 'name' => 'Mine', 'roleIds' => [], 'memberIds' => ['2']]));
+        Permissions::createRole('Owner', permissions: ['*']);
+        Assert::true(!Permissions::allowed('billing.refund', ['id' => 2]), 'nothing gained when the role is made');
+        Assert::same(403, $post('groups', ['id' => $group['id'], 'name' => 'Staff', 'roleIds' => [$next], 'memberIds' => ['2']])[0]);
+        Assert::same([200, null], $post('groups', ['id' => $group['id'], 'name' => 'Staff', 'roleIds' => [$staff['id']], 'memberIds' => ['2']]), 'what they hold they can hand out');
+        Assert::same([1, 0], [count(Permissions::listUserGroups()), Db::transactionLevel()]);
+        Assert::same([200, null], $post('roles', ['id' => 99], 'DELETE'), 'nothing to delete is no error');
     }
 
     private function testAdminPanelRbacHttpApi(): void

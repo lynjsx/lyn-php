@@ -279,7 +279,7 @@ final class DbAndOrmCoverageTest
         $my->nextRows = [['Tables_in_app' => 'orders']];
         Db::connect($my, name: 'sch_my');
         Assert::same(['orders'], Schema::tables('sch_my'));
-        $my->nextRows = [['Field' => 'id', 'Type' => 'bigint', 'Null' => 'NO', 'Default' => null, 'Key' => 'PRI']];
+        $my->nextRows = [['Field' => 'id', 'Type' => 'bigint', 'Null' => 'NO', 'Default' => null, 'Key' => 'PRI', 'Column_name' => 'id']];
         $myCols = Schema::columns('orders', 'sch_my');
         Assert::same(true, $myCols[0]['pk']);
 

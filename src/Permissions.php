@@ -554,10 +554,11 @@ final class Permissions
         if ($clean === '') {
             return false;
         }
-        $deleted = Db::table(self::TABLE_PERMISSIONS)->where('perm_key', $clean)->delete();
-        Db::table(self::TABLE_ROLE_PERMISSIONS)->where('permission_key', $clean)->delete();
-        self::clearCache();
-        return $deleted > 0;
+        return self::change(static function () use ($clean): bool {
+            $deleted = Db::table(self::TABLE_PERMISSIONS)->where('perm_key', $clean)->delete();
+            Db::table(self::TABLE_ROLE_PERMISSIONS)->where('permission_key', $clean)->delete();
+            return $deleted > 0;
+        });
     }
 
     /** @return list<array<string, mixed>> */
@@ -620,21 +621,23 @@ final class Permissions
             throw new InvalidArgumentException('Role name is required.');
         }
         $cleanSlug = self::slugify($slug !== null && trim($slug) !== '' ? $slug : $cleanName);
-        if (Db::table(self::TABLE_ROLES)->where('slug', $cleanSlug)->first() !== null) {
-            throw new InvalidArgumentException("Role slug '{$cleanSlug}' already exists.");
-        }
-
-        $id = (int) Db::table(self::TABLE_ROLES)->insertGetId([
-            'slug' => $cleanSlug,
-            'name' => $cleanName,
-            'description' => trim($description),
-            'is_system' => $isSystem ? 1 : 0,
-            'created_at' => date('Y-m-d H:i:s'),
-        ]);
-        if ($permissions !== []) {
+        $id = self::change(static function () use ($cleanSlug, $cleanName, $description, $isSystem, $permissions): int {
+            if (Db::table(self::TABLE_ROLES)->where('slug', $cleanSlug)->first() !== null) {
+                throw new InvalidArgumentException("Role slug '{$cleanSlug}' already exists.");
+            }
+            $id = (int) Db::table(self::TABLE_ROLES)->insertGetId([
+                'slug' => $cleanSlug,
+                'name' => $cleanName,
+                'description' => trim($description),
+                'is_system' => $isSystem ? 1 : 0,
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            // A row that names this id is older than the role: whoever it is for wasn't given this role
+            Db::table(self::TABLE_GROUP_ROLES)->where('role_id', $id)->delete();
+            Db::table(self::TABLE_USER_ROLES)->where('role_id', $id)->delete();
             self::setRolePermissions($id, $permissions);
-        }
-        self::clearCache();
+            return $id;
+        });
         return self::getRole($id) ?? ['id' => $id, 'slug' => $cleanSlug, 'name' => $cleanName, 'description' => trim($description), 'permissions' => self::normalizeList($permissions)];
     }
 
@@ -652,32 +655,30 @@ final class Permissions
         ?string $slug = null,
     ): array {
         self::ensureTables();
-        $existing = Db::table(self::TABLE_ROLES)->where('id', $id)->first();
-        if ($existing === null) {
-            throw new InvalidArgumentException("Role #{$id} not found.");
-        }
-        $cleanName = trim($name);
-        if ($cleanName === '') {
-            throw new InvalidArgumentException('Role name is required.');
-        }
-        $update = [
-            'name' => $cleanName,
-            'description' => trim($description),
-            'updated_at' => date('Y-m-d H:i:s'),
-        ];
-        if ($slug !== null && trim($slug) !== '') {
-            $cleanSlug = self::slugify($slug);
-            $clash = Db::table(self::TABLE_ROLES)->where('slug', $cleanSlug)->first();
-            if ($clash !== null && (int) $clash['id'] !== $id) {
-                throw new InvalidArgumentException("Role slug '{$cleanSlug}' is already in use.");
+        self::change(static function () use ($id, $name, $description, $permissions, $slug): void {
+            self::requireRoles([$id]);
+            $cleanName = trim($name);
+            if ($cleanName === '') {
+                throw new InvalidArgumentException('Role name is required.');
             }
-            $update['slug'] = $cleanSlug;
-        }
-        Db::table(self::TABLE_ROLES)->where('id', $id)->update($update);
-        if ($permissions !== null) {
-            self::setRolePermissions($id, $permissions);
-        }
-        self::clearCache();
+            $update = [
+                'name' => $cleanName,
+                'description' => trim($description),
+                'updated_at' => date('Y-m-d H:i:s'),
+            ];
+            if ($slug !== null && trim($slug) !== '') {
+                $cleanSlug = self::slugify($slug);
+                $clash = Db::table(self::TABLE_ROLES)->where('slug', $cleanSlug)->first();
+                if ($clash !== null && (int) $clash['id'] !== $id) {
+                    throw new InvalidArgumentException("Role slug '{$cleanSlug}' is already in use.");
+                }
+                $update['slug'] = $cleanSlug;
+            }
+            Db::table(self::TABLE_ROLES)->where('id', $id)->update($update);
+            if ($permissions !== null) {
+                self::setRolePermissions($id, $permissions);
+            }
+        });
         return self::getRole($id) ?? [];
     }
 
@@ -686,31 +687,36 @@ final class Permissions
      *
      * @param list<string> $permissionKeys
      * @return list<string>
+     * @throws InvalidArgumentException for a role that doesn't exist
      */
     public static function setRolePermissions(int $roleId, array $permissionKeys): array
     {
         self::ensureTables();
         $clean = self::normalizeList($permissionKeys);
-        Db::table(self::TABLE_ROLE_PERMISSIONS)->where('role_id', $roleId)->delete();
-        foreach ($clean as $k) {
-            Db::table(self::TABLE_ROLE_PERMISSIONS)->insert([
-                'role_id' => $roleId,
-                'permission_key' => $k,
-            ]);
-        }
-        self::clearCache();
+        self::change(static function () use ($roleId, $clean): void {
+            self::requireRoles([$roleId]);
+            Db::table(self::TABLE_ROLE_PERMISSIONS)->where('role_id', $roleId)->delete();
+            foreach ($clean as $k) {
+                Db::table(self::TABLE_ROLE_PERMISSIONS)->insert([
+                    'role_id' => $roleId,
+                    'permission_key' => $k,
+                ]);
+            }
+        });
         return $clean;
     }
 
     public static function deleteRole(int $id): bool
     {
         self::ensureTables();
-        Db::table(self::TABLE_ROLE_PERMISSIONS)->where('role_id', $id)->delete();
-        Db::table(self::TABLE_GROUP_ROLES)->where('role_id', $id)->delete();
-        Db::table(self::TABLE_USER_ROLES)->where('role_id', $id)->delete();
-        $deleted = Db::table(self::TABLE_ROLES)->where('id', $id)->delete();
-        self::clearCache();
-        return $deleted > 0;
+        return self::change(static function () use ($id): bool {
+            // The role first: whoever is giving it to a group right now has it locked, and is waited for
+            $deleted = Db::table(self::TABLE_ROLES)->where('id', $id)->delete();
+            Db::table(self::TABLE_ROLE_PERMISSIONS)->where('role_id', $id)->delete();
+            Db::table(self::TABLE_GROUP_ROLES)->where('role_id', $id)->delete();
+            Db::table(self::TABLE_USER_ROLES)->where('role_id', $id)->delete();
+            return $deleted > 0;
+        });
     }
 
     /** @return array<string, mixed>|null */
@@ -753,20 +759,18 @@ final class Permissions
         $out = [];
         foreach ($groups as $g) {
             $gid = (int) $g['id'];
-            $rids = array_values(array_unique($roleIdsByGroup[$gid] ?? []));
+            $rids = array_values(array_filter(array_unique($roleIdsByGroup[$gid] ?? []), static fn (int $rid): bool => isset($rolesById[$rid])));
             $mids = array_values(array_unique($membersByGroup[$gid] ?? []));
             $roleObjs = [];
             $effectivePerms = [];
             foreach ($rids as $rid) {
-                if (isset($rolesById[$rid])) {
-                    $roleObjs[] = [
-                        'id' => $rolesById[$rid]['id'],
-                        'slug' => $rolesById[$rid]['slug'],
-                        'name' => $rolesById[$rid]['name'],
-                        'permissionCount' => $rolesById[$rid]['permissionCount'],
-                    ];
-                    array_push($effectivePerms, ...$rolesById[$rid]['permissions']);
-                }
+                $roleObjs[] = [
+                    'id' => $rolesById[$rid]['id'],
+                    'slug' => $rolesById[$rid]['slug'],
+                    'name' => $rolesById[$rid]['name'],
+                    'permissionCount' => $rolesById[$rid]['permissionCount'],
+                ];
+                array_push($effectivePerms, ...$rolesById[$rid]['permissions']);
             }
             $out[] = [
                 'id' => $gid,
@@ -803,23 +807,21 @@ final class Permissions
             throw new InvalidArgumentException('User group name is required.');
         }
         $cleanSlug = self::slugify($slug !== null && trim($slug) !== '' ? $slug : $cleanName);
-        if (Db::table(self::TABLE_GROUPS)->where('slug', $cleanSlug)->first() !== null) {
-            throw new InvalidArgumentException("User group slug '{$cleanSlug}' already exists.");
-        }
-
-        $id = (int) Db::table(self::TABLE_GROUPS)->insertGetId([
-            'slug' => $cleanSlug,
-            'name' => $cleanName,
-            'description' => trim($description),
-            'created_at' => date('Y-m-d H:i:s'),
-        ]);
-        if ($roleIds !== []) {
+        $id = self::change(static function () use ($cleanSlug, $cleanName, $description, $roleIds, $memberIds): int {
+            if (Db::table(self::TABLE_GROUPS)->where('slug', $cleanSlug)->first() !== null) {
+                throw new InvalidArgumentException("User group slug '{$cleanSlug}' already exists.");
+            }
+            $id = (int) Db::table(self::TABLE_GROUPS)->insertGetId([
+                'slug' => $cleanSlug,
+                'name' => $cleanName,
+                'description' => trim($description),
+                'created_at' => date('Y-m-d H:i:s'),
+            ]);
+            // (also when there are none: rows that name this id are older than the group)
             self::setGroupRoles($id, $roleIds);
-        }
-        if ($memberIds !== []) {
             self::setGroupMembers($id, $memberIds);
-        }
-        self::clearCache();
+            return $id;
+        });
         return self::getUserGroup($id) ?? ['id' => $id, 'slug' => $cleanSlug, 'name' => $cleanName];
     }
 
@@ -839,35 +841,33 @@ final class Permissions
         ?string $slug = null,
     ): array {
         self::ensureTables();
-        $existing = Db::table(self::TABLE_GROUPS)->where('id', $id)->first();
-        if ($existing === null) {
-            throw new InvalidArgumentException("User group #{$id} not found.");
-        }
-        $cleanName = trim($name);
-        if ($cleanName === '') {
-            throw new InvalidArgumentException('User group name is required.');
-        }
-        $update = [
-            'name' => $cleanName,
-            'description' => trim($description),
-            'updated_at' => date('Y-m-d H:i:s'),
-        ];
-        if ($slug !== null && trim($slug) !== '') {
-            $cleanSlug = self::slugify($slug);
-            $clash = Db::table(self::TABLE_GROUPS)->where('slug', $cleanSlug)->first();
-            if ($clash !== null && (int) $clash['id'] !== $id) {
-                throw new InvalidArgumentException("User group slug '{$cleanSlug}' is already in use.");
+        self::change(static function () use ($id, $name, $description, $roleIds, $memberIds, $slug): void {
+            self::requireUserGroup($id);
+            $cleanName = trim($name);
+            if ($cleanName === '') {
+                throw new InvalidArgumentException('User group name is required.');
             }
-            $update['slug'] = $cleanSlug;
-        }
-        Db::table(self::TABLE_GROUPS)->where('id', $id)->update($update);
-        if ($roleIds !== null) {
-            self::setGroupRoles($id, $roleIds);
-        }
-        if ($memberIds !== null) {
-            self::setGroupMembers($id, $memberIds);
-        }
-        self::clearCache();
+            $update = [
+                'name' => $cleanName,
+                'description' => trim($description),
+                'updated_at' => date('Y-m-d H:i:s'),
+            ];
+            if ($slug !== null && trim($slug) !== '') {
+                $cleanSlug = self::slugify($slug);
+                $clash = Db::table(self::TABLE_GROUPS)->where('slug', $cleanSlug)->first();
+                if ($clash !== null && (int) $clash['id'] !== $id) {
+                    throw new InvalidArgumentException("User group slug '{$cleanSlug}' is already in use.");
+                }
+                $update['slug'] = $cleanSlug;
+            }
+            Db::table(self::TABLE_GROUPS)->where('id', $id)->update($update);
+            if ($roleIds !== null) {
+                self::setGroupRoles($id, $roleIds);
+            }
+            if ($memberIds !== null) {
+                self::setGroupMembers($id, $memberIds);
+            }
+        });
         return self::getUserGroup($id) ?? [];
     }
 
@@ -876,51 +876,60 @@ final class Permissions
      *
      * @param list<int|string> $roleIds
      * @return list<int>
+     * @throws InvalidArgumentException for a group or a role that doesn't exist; the group then keeps the roles it has
      */
     public static function setGroupRoles(int $groupId, array $roleIds): array
     {
         self::ensureTables();
-        $clean = array_values(array_unique(array_filter(array_map('intval', $roleIds), static fn (int $r): bool => $r > 0)));
-        Db::table(self::TABLE_GROUP_ROLES)->where('group_id', $groupId)->delete();
-        foreach ($clean as $rid) {
-            Db::table(self::TABLE_GROUP_ROLES)->insert([
-                'group_id' => $groupId,
-                'role_id' => $rid,
-            ]);
-        }
-        self::clearCache();
-        return $clean;
+        return self::change(static function () use ($groupId, $roleIds): array {
+            self::requireUserGroup($groupId);
+            $clean = self::requireRoles($roleIds);
+            Db::table(self::TABLE_GROUP_ROLES)->where('group_id', $groupId)->delete();
+            foreach ($clean as $rid) {
+                Db::table(self::TABLE_GROUP_ROLES)->insert([
+                    'group_id' => $groupId,
+                    'role_id' => $rid,
+                ]);
+            }
+            return $clean;
+        });
     }
 
     /**
      * Assigns users to a User Group (replaces existing memberships for that group).
      *
+     * The ids aren't looked up: the app's users needn't be in this database.
+     *
      * @param list<int|string> $memberIds
      * @return list<string>
+     * @throws InvalidArgumentException for a group that doesn't exist
      */
     public static function setGroupMembers(int $groupId, array $memberIds): array
     {
         self::ensureTables();
         $clean = array_values(array_unique(array_filter(array_map(static fn (mixed $v): string => trim((string) $v), $memberIds), static fn (string $v): bool => $v !== '')));
-        Db::table(self::TABLE_GROUP_MEMBERS)->where('group_id', $groupId)->delete();
-        foreach ($clean as $uid) {
-            Db::table(self::TABLE_GROUP_MEMBERS)->insert([
-                'group_id' => $groupId,
-                'user_id' => $uid,
-            ]);
-        }
-        self::clearCache();
+        self::change(static function () use ($groupId, $clean): void {
+            self::requireUserGroup($groupId);
+            Db::table(self::TABLE_GROUP_MEMBERS)->where('group_id', $groupId)->delete();
+            foreach ($clean as $uid) {
+                Db::table(self::TABLE_GROUP_MEMBERS)->insert([
+                    'group_id' => $groupId,
+                    'user_id' => $uid,
+                ]);
+            }
+        });
         return $clean;
     }
 
     public static function deleteUserGroup(int $id): bool
     {
         self::ensureTables();
-        Db::table(self::TABLE_GROUP_ROLES)->where('group_id', $id)->delete();
-        Db::table(self::TABLE_GROUP_MEMBERS)->where('group_id', $id)->delete();
-        $deleted = Db::table(self::TABLE_GROUPS)->where('id', $id)->delete();
-        self::clearCache();
-        return $deleted > 0;
+        return self::change(static function () use ($id): bool {
+            $deleted = Db::table(self::TABLE_GROUPS)->where('id', $id)->delete();
+            Db::table(self::TABLE_GROUP_ROLES)->where('group_id', $id)->delete();
+            Db::table(self::TABLE_GROUP_MEMBERS)->where('group_id', $id)->delete();
+            return $deleted > 0;
+        });
     }
 
     /** @return array<string, mixed>|null */
@@ -1008,8 +1017,58 @@ final class Permissions
         ];
     }
 
+    /**
+     * The ids of roles that exist, each once. In a transaction they stay as they are until it ends: a role can't go,
+     * nor be given other permissions, between this check and what is done after it.
+     *
+     * @internal
+     * @param list<int|string> $ids
+     * @return list<int>
+     * @throws InvalidArgumentException for the first that doesn't exist
+     */
+    public static function requireRoles(array $ids): array
+    {
+        $wanted = [];
+        foreach ($ids as $id) {
+            $wanted[] = is_int($id) ? $id : (filter_var($id, FILTER_VALIDATE_INT) ?: throw new InvalidArgumentException("Role #{$id} not found."));
+        }
+        $wanted = array_values(array_unique($wanted));
+        $found = $wanted === [] ? [] : array_map(intval(...), Db::table(self::TABLE_ROLES)->whereIn('id', $wanted)->orderBy('id')->lockForUpdate()->pluck('id'));
+        foreach ($wanted as $id) {
+            in_array($id, $found, true) || throw new InvalidArgumentException("Role #{$id} not found.");
+        }
+        return $wanted;
+    }
+
+    /**
+     * As requireRoles(), for a user group.
+     *
+     * @internal
+     * @throws InvalidArgumentException when there is no such group
+     */
+    public static function requireUserGroup(int $id): void
+    {
+        Db::table(self::TABLE_GROUPS)->where('id', $id)->lockForUpdate()->first() ?? throw new InvalidArgumentException("User group #{$id} not found.");
+    }
+
     // -------------------------------------------------------------------------
     // Internals
+
+    /**
+     * Runs a change to roles or groups: all of it happens, or nothing.
+     *
+     * @template T
+     * @param Closure(): T $change
+     * @return T
+     */
+    private static function change(Closure $change): mixed
+    {
+        try {
+            return Db::transaction($change);
+        } finally {
+            self::clearCache();
+        }
+    }
 
     /** @return list<int> */
     private static function userRoleIds(mixed $user): array

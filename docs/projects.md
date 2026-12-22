@@ -84,3 +84,13 @@ while no guard, ability, authenticator or `LYN_ADMIN_PASSWORD` is configured, on
 not to visitors of a proxy or tunnel (since 0.13.1). `LYN_ADMIN_PASSWORD` no longer switches the `Host` check off in
 development: with `lyn serve --host=my-mac.local` or a tunnel, add the name to `.env` (`LYN_ADMIN_HOSTS=my-mac.local`).
 See [Admin Console](admin.md).
+
+**Roles and groups that don't exist (lyn-php 0.14).** `Permissions::setGroupRoles()`, `setGroupMembers()` and
+`setRolePermissions()`, and the role ids of `createUserGroup()` and `updateUserGroup()`, now throw an
+`InvalidArgumentException` for a role or group that doesn't exist, where they used to store the id. A seeder must make
+the roles before the groups. Rows that an earlier version stored for such ids are ignored, and removed when a new role
+gets the id.
+
+**Primary keys (lyn-php 0.14).** `Schema::columns()` tells the primary key on PostgreSQL and SQL Server too (`pk` was
+always `false` there), and on MySQL no longer takes a unique column for it in a table without one. The CRUD generator
+asks for key columns that the database doesn't fill in, such as a `tenant_id`.

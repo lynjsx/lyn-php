@@ -794,9 +794,11 @@ final class AdminPanel
     /**
      * @param list<int> $roleIds
      * @return list<string>
+     * @throws InvalidArgumentException for a role that doesn't exist: nobody could say what it gives
      */
     private static function rolePermissions(array $roleIds): array
     {
+        Permissions::requireRoles($roleIds);
         $permissions = [];
         foreach (Permissions::listRoles() as $role) {
             if (in_array($role['id'], $roleIds, true)) {
@@ -804,6 +806,19 @@ final class AdminPanel
             }
         }
         return $permissions;
+    }
+
+    /**
+     * Runs the check of who may do it and the change itself in one transaction: what was checked is what is changed.
+     *
+     * @template T
+     * @param Closure(): T $change
+     * @return T
+     */
+    private static function checked(Closure $change): mixed
+    {
+        Permissions::ensureTables(); // (first: creating tables ends a transaction on MySQL)
+        return Db::transaction($change);
     }
 
     private function apiRbacPermissions(Request $request): Response
@@ -847,10 +862,12 @@ final class AdminPanel
             $slug = $body->has('slug') ? $body->text('slug') : null;
             $perms = $body->texts('permissions');
 
-            $this->requireGrantable([...$perms, ...($id !== null ? Permissions::getRole($id)['permissions'] ?? [] : [])]);
-            $role = $id !== null
-                ? Permissions::updateRole($id, $body->text('name'), $body->text('description'), $perms, $slug)
-                : Permissions::createRole($body->text('name'), $slug, $body->text('description'), $perms);
+            $role = self::checked(function () use ($body, $id, $slug, $perms): array {
+                $this->requireGrantable([...$perms, ...($id !== null ? self::rolePermissions([$id]) : [])]);
+                return $id !== null
+                    ? Permissions::updateRole($id, $body->text('name'), $body->text('description'), $perms, $slug)
+                    : Permissions::createRole($body->text('name'), $slug, $body->text('description'), $perms);
+            });
             return Response::json(['ok' => true, 'role' => $role]);
         }
         if ($request->method === 'DELETE') {
@@ -858,8 +875,10 @@ final class AdminPanel
             if ($id === null) {
                 return Response::json(['ok' => false, 'error' => 'Role id is required'], 400);
             }
-            $this->requireGrantable(Permissions::getRole($id)['permissions'] ?? []);
-            return Response::json(['ok' => true, 'deleted' => Permissions::deleteRole($id)]);
+            return Response::json(['ok' => true, 'deleted' => self::checked(function () use ($id): bool {
+                $this->requireGrantable(Permissions::getRole($id)['permissions'] ?? []);
+                return Permissions::deleteRole($id);
+            })]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
     }
@@ -874,13 +893,18 @@ final class AdminPanel
             $roleIds = $body->rowIds('roleIds');
             $memberIds = $body->texts('memberIds');
 
-            $this->requireGrantable([
-                ...self::rolePermissions($roleIds),
-                ...($id !== null ? Permissions::getUserGroup($id)['effectivePermissions'] ?? [] : []),
-            ]);
-            $group = $id !== null
-                ? Permissions::updateUserGroup($id, $body->text('name'), $body->text('description'), $roleIds, $memberIds, $slug)
-                : Permissions::createUserGroup($body->text('name'), $slug, $body->text('description'), $roleIds, $memberIds);
+            $group = self::checked(function () use ($body, $id, $slug, $roleIds, $memberIds): array {
+                if ($id !== null) {
+                    Permissions::requireUserGroup($id);
+                }
+                $this->requireGrantable([
+                    ...self::rolePermissions($roleIds),
+                    ...($id !== null ? Permissions::getUserGroup($id)['effectivePermissions'] ?? [] : []),
+                ]);
+                return $id !== null
+                    ? Permissions::updateUserGroup($id, $body->text('name'), $body->text('description'), $roleIds, $memberIds, $slug)
+                    : Permissions::createUserGroup($body->text('name'), $slug, $body->text('description'), $roleIds, $memberIds);
+            });
             return Response::json(['ok' => true, 'group' => $group]);
         }
         if ($request->method === 'DELETE') {
@@ -888,8 +912,10 @@ final class AdminPanel
             if ($id === null) {
                 return Response::json(['ok' => false, 'error' => 'User group id is required'], 400);
             }
-            $this->requireGrantable(Permissions::getUserGroup($id)['effectivePermissions'] ?? []);
-            return Response::json(['ok' => true, 'deleted' => Permissions::deleteUserGroup($id)]);
+            return Response::json(['ok' => true, 'deleted' => self::checked(function () use ($id): bool {
+                $this->requireGrantable(Permissions::getUserGroup($id)['effectivePermissions'] ?? []);
+                return Permissions::deleteUserGroup($id);
+            })]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
     }

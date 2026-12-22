@@ -412,7 +412,7 @@ Beyond coarse gates, Lyn provides full **Granular RBAC** backed by auto-discover
 - **JSX element & component gating**: `<div permission="tasks.create">...</div>` or `<DeleteButton permission="tasks.delete" />` — enforced in both SSR and reactive browser JS (`<meta name="lyn-permissions">`), never leaking `permission=` into DOM HTML.
 - **Component body & JSX flow checks**: call `isAllowed('tasks.create')` or `is_allowed('tasks.create')` in PHP or reactive JSX expressions (supports `*`, `prefix.*`, `prefix:*`, and OR `a|b`).
 - **Endpoint & component attribute**: `#[Permission('tasks.delete', label: 'Delete Tasks', group: 'Tasks')]` enforces HTTP `401`/`403` on JSON endpoints and server RPCs while auto-registering the permission key into the RBAC catalog.
-- **Programmatic API**: `Lyn\Permissions::define()`, `Permissions::createRole()`, `Permissions::setRolePermissions()`, `Permissions::createUserGroup()`, `Permissions::assignRoleToGroup()`, `Permissions::addUserToGroup()`, and `Permissions::check($key)`.
+- **Programmatic API**: `Lyn\Permissions::define()`, `Permissions::createRole()`, `Permissions::setRolePermissions()`, `Permissions::createUserGroup()`, `Permissions::setGroupRoles()`, `Permissions::setGroupMembers()`, and `Permissions::allowed($key)`. A role or group that doesn't exist is refused with an `InvalidArgumentException` ("Role #9 not found."), and a change that fails leaves everything as it was. Member ids aren't looked up, since your users needn't be in this database.
 
 See the complete guide in [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
 

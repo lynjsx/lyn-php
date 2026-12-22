@@ -158,12 +158,15 @@ final class Schema
         }
 
         $rows = Db::select("SHOW COLUMNS FROM {$q}", [], $connection);
+        // PRI isn't always the primary key: in a table without one, a unique column that can't be null is shown so
+        $key = in_array('PRI', array_column($rows, 'Key'), true)
+            ? array_column(Db::select("SHOW KEYS FROM {$q} WHERE Key_name = 'PRIMARY'", [], $connection), 'Column_name') : [];
         return array_map(static fn (array $r): array => [
             'name' => (string) $r['Field'],
             'type' => (string) $r['Type'],
             'nullable' => strtoupper((string) $r['Null']) === 'YES',
             'default' => $r['Default'],
-            'pk' => strtoupper((string) $r['Key']) === 'PRI',
+            'pk' => in_array($r['Field'], $key, true),
         ], $rows);
     }
 }

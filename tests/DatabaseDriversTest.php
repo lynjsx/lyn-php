@@ -72,6 +72,7 @@ final class DatabaseDriversTest
             $this->testLiveTransactions();
             $this->testLiveTablesCreatedInsideTransaction();
             $this->testSchedule();
+            $this->testRolesAndGroups();
             $this->testStudio();
             $this->testStudioActivity();
             $this->testStudioConnections();
@@ -1199,6 +1200,36 @@ PHP);
             $answer = $studio->handle(new \Lyn\Http\Request($body === null ? 'GET' : 'POST', '/_lyn/studio/api/' . $action, $query, ['host' => 'localhost', 'x-lyn-studio' => '1'], $body === null ? '' : (string) json_encode((object) $body), [], '127.0.0.1'));
             return ['status' => $answer->status] + json_decode($answer->body, true, 512, JSON_THROW_ON_ERROR);
         }];
+    }
+
+    /** Roles and groups change in one transaction, with the rows they rest on locked. */
+    private function testRolesAndGroups(): void
+    {
+        \Lyn\Permissions::reset();
+        try {
+            $role = \Lyn\Permissions::createRole('Viewer', permissions: ['a.view', 'b.view']);
+            $group = \Lyn\Permissions::createUserGroup('Ops', roleIds: [$role['id']], memberIds: ['7']);
+            Assert::throws(static fn () => \Lyn\Permissions::updateUserGroup($group['id'], 'Renamed', roleIds: [$role['id'], 999], memberIds: []), 'Role #999 not found.');
+            Assert::throws(static fn () => \Lyn\Permissions::createUserGroup('Half', roleIds: [999]), 'Role #999 not found.');
+            // PostgreSQL: the failed insert aborts the transaction, which must end
+            Assert::throws(static fn () => \Lyn\Permissions::setRolePermissions($role['id'], ['c.view', str_repeat('x', 400)]), '');
+            Assert::same(['a.view', 'b.view'], \Lyn\Permissions::getRole($role['id'])['permissions']);
+            $groups = \Lyn\Permissions::listUserGroups();
+            Assert::same([['Ops', [$role['id']], ['7']]], array_map(static fn (array $g): array => [$g['name'], $g['roleIds'], $g['memberIds']], $groups));
+
+            // While the group is being given the role, nobody else can delete the role
+            TestDb::connectAlso($this->dsn, 'other');
+            Db::statement($this->driver === 'pgsql' ? "SET lock_timeout = '300ms'" : 'SET innodb_lock_wait_timeout = 1', [], 'other');
+            Db::transaction(static function () use ($role): void {
+                \Lyn\Permissions::requireRoles([$role['id']]);
+                Assert::throws(static fn () => Db::table(\Lyn\Permissions::TABLE_ROLES, 'other')->where('id', $role['id'])->delete(), '');
+            });
+            Assert::true(\Lyn\Permissions::deleteRole($role['id']));
+            Assert::same([[]], array_column(\Lyn\Permissions::listUserGroups(), 'roleIds'));
+        } finally {
+            Db::disconnect('other');
+            \Lyn\Permissions::reset();
+        }
     }
 
     private function testStudio(): void
