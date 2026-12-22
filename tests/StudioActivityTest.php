@@ -26,6 +26,7 @@ use Lyn\Mail\Mailer;
 use Lyn\Mail\Message;
 use Lyn\Project;
 use Lyn\Queue\Queue;
+use Lyn\Runtime\PrivateDir;
 use Lyn\Schedule\Schedule;
 use RuntimeException;
 use Throwable;
@@ -533,7 +534,11 @@ final class StudioActivityTest
             Schedule::call(function () { Db::statement('CREATE TABLE left_open (id INTEGER)'); Db::pdo()->beginTransaction(); Db::statement('INSERT INTO left_open VALUES (1)'); }, 'transaction');
             Schedule::call(fn () => \$note('odd'), 'odd name: </script> \"é\" \$(id) `id`')->expression = 'not a cron';
         ");
+        $notes = static fn (): array => glob(PrivateDir::temp('task-runs') . '/*.json') ?: [];
+        $before = $notes();
         $answer = $this->ask('schedules/run', ['id' => '0:mails']);
+        $new = array_diff($notes(), $before); // (perhaps those of another test on this computer, which go too)
+        self::until(static fn (): bool => array_filter($new, is_file(...)) === [], 'the file with the result is gone');
         Assert::same([200, true, 'ran', null], [$answer['http'], $answer['ok'], $answer['status'], $answer['error']]);
         Assert::true(is_numeric($answer['durationMs']) && !str_contains((string) json_encode($answer), 'printed'), 'what it prints isn\'t in the answer');
         Assert::same('x', $this->noted('ran'), 'once');
@@ -681,6 +686,11 @@ final class StudioActivityTest
         Cache::fake();
         $this->ask('schedules/run', ['id' => '0:due']);
         Assert::same('ran', Schedule::runDue()[0]['status'], 'and the other way round: it is still due');
+        // The same with one cache for both, as servers that share a Redis have
+        Cache::fake();
+        $at = new \DateTimeImmutable();
+        $now = static fn (): string => Schedule::runNow(Schedule::all()[0])['status'];
+        Assert::same(['ran', 'ran', 'ran', 'skipped_server', 'ran'], [$now(), $now(), Schedule::runDue($at)[0]['status'], Schedule::runDue($at)[0]['status'], $now()]);
         // While the scheduler runs it
         unlink($this->dir . '/go');
         file_put_contents($this->dir . '/started', '');

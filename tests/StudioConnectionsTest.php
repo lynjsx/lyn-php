@@ -265,15 +265,16 @@ final class StudioConnectionsTest
         Assert::same($before[0], self::tables(), 'and a rollback of nothing makes no table');
     }
 
-    /** The queue remembers for which connection it made its tables: that must be the one that was really used. */
+    /** The queue and Live remember for which connection they made their tables: that must be the one that was really used. */
     private function theQueueInAMigration(): void
     {
         $this->open('default', 'reports', 'other');
-        $this->migration('001_queue.php', '<?php return ["up" => fn () => Lyn\\Queue\\Queue::ensureTables(), "down" => fn () => 1];');
-        $jobs = static fn (string $connection): bool => in_array('_lyn_jobs', self::tables($connection), true);
+        $this->migration('001_queue.php', '<?php return ["up" => function () { Lyn\\Queue\\Queue::ensureTables(); Lyn\\Live\\Live::ensureTable(); }, "down" => fn () => 1];');
+        $jobs = static fn (string $connection): bool => array_values(array_intersect(self::tables($connection), ['_lyn_jobs', '_lyn_live_events'])) === ['_lyn_jobs', '_lyn_live_events'];
         $this->ask('migrations/run', ['connection' => 'reports']);
         Assert::same([true, false], [$jobs('reports'), $jobs('default')]);
         Queue::dispatch('hello');
+        Live::publish('hello');
         Assert::true($jobs('default'), 'the default one isn\'t taken for ready');
         Assert::same(['001_queue.php'], $this->ask('migrations/run', ['connection' => 'other'])['applied']);
         Assert::true($jobs('other'), 'nor this one because the default is');
@@ -311,6 +312,7 @@ final class StudioConnectionsTest
         Assert::same(['001_orders.php'], $this->ask('migrations/run', ['connection' => 'reports'])['applied']);
         Live::flushDeferred();
         Assert::same($before, $sent());
+        Assert::same(['_lyn_migrations', 'orders'], self::tables('reports'), 'nor is there a table of events now');
         Db::table('orders')->insert(['id' => 5]);
         Live::flushDeferred();
         Assert::true($sent() > $before, 'and afterwards they are told again');

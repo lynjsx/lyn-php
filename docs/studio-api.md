@@ -1017,8 +1017,11 @@ the Access Control tab without `rbac` and the Docs tab, button and sidebar witho
      worker process, `id=../../.env`, file modes `0600`/`0700`, and **nothing kept**: in production; without `APP_ENV`
      and with a folder copied from another machine; when `until` is over (what was there is deleted); in a test run with
      the fake mailer; with a read-only folder (the mail still goes out);
+   - a mail of 12 MB of bytes that aren't UTF-8 in a process with little memory left: sent, kept in part, and the process
+     goes on;
    - a second connection: its rows and not the default's, no `COUNT` sent, `migrations` leaves it unchanged, a write
-     refused there too, and `migrations/run` and `rollback` leave the default's tables, rows and journal as they were.
+     refused there too, and `migrations/run` and `rollback` leave the default's tables, rows and journal as they were,
+     also a migration that makes the queue's tables on one connection after the other.
 
 What is `null`, or fixed, where. When a port can find out more than this says, it does.
 
