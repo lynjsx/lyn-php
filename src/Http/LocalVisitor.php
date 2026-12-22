@@ -19,8 +19,7 @@ namespace Lyn\Http;
 final class LocalVisitor
 {
     /** Headers in which proxies name the visitor's address. lyn-hmr (hmr/visitor.go) reads the same ones */
-    private const ADDRESS_HEADERS = ['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip',
-        'x-cluster-client-ip', 'fly-client-ip'];
+    private const ADDRESS_HEADERS = 'forwarded-for|real-ip|connecting-ip|client-ip';
 
     /**
      * @param string $peer the address that connected (REMOTE_ADDR), never one from a header
@@ -61,8 +60,7 @@ final class LocalVisitor
                     // No header has such a name: PHP's server makes one of a folded line and the header after it
                     preg_match('/\s/', (string) $name) === 1 => true,
                     // It also joins a line without a colon to the next header: X-A and X-Forwarded-For
-                    preg_match('/.(' . implode('|', self::ADDRESS_HEADERS) . ')$/D', $key, $m) === 1 => self::hasRemote(explode(',', $value)),
-                    in_array($key, self::ADDRESS_HEADERS, true) => self::hasRemote(explode(',', $value)),
+                    preg_match('/(?:' . self::ADDRESS_HEADERS . ')$/D', $key) === 1 => self::hasRemote(explode(',', $value)),
                     $key === 'forwarded' => self::isForwardedElsewhere($value, $host),
                     // A tunnel that asks for localhost here tells the name the visitor used
                     $key === 'x-forwarded-host' => self::hasOtherHost(explode(',', $value), $host),

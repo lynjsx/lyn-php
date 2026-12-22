@@ -71,8 +71,9 @@ from there for people anywhere. A visitor is local only when all of this holds:
 - the address that **connected** is loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`): never the client address a
   trusted-proxies setting works out;
 - every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
-  `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` (`for=`) is loopback too. Each part is one address with an
-  optional port; anything else (`unknown`, a quote left open) counts as remote;
+  `X-Cluster-Client-IP`, `Fly-Client-IP`, any other header whose name ends like one of these
+  (`X-Original-Forwarded-For`), and `Forwarded` (`for=`) is loopback too. Each part is one address with an optional
+  port; anything else (`unknown`, a quote left open) counts as remote;
 - `X-Forwarded-Host` and `Forwarded`'s `host=`, when sent, are a local name or the same as `Host`.
 - `Forwarded` reads from end to end as `name=value` pairs, separated by `;` or `,`, a value in quotes or without. A
   visitor sends the first part of it, the proxy adds the rest: text after a value (`for=127.0.0.1 x`), a quote that

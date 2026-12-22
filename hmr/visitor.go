@@ -5,17 +5,19 @@ import (
 	"net/http"
 	"net/netip"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 )
 
 // addressHeaders are where proxies name the visitor's address, the ones they are likeliest to write themselves first.
-// PHP's LocalVisitor reads the same ones.
+// After these comes any other whose name ends like one of them (X-Original-Forwarded-For), as in PHP's LocalVisitor.
 var addressHeaders = []string{"x-forwarded-for", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-client-ip",
 	"x-cluster-client-ip", "fly-client-ip"}
 
 // forwardedPair is one name=value of a Forwarded header (RFC 7239), with what separates it from the one before.
 var forwardedPair = regexp.MustCompile("^[ \\t;,]*(?:([\\w!#$%&'*+.^`|~-]+)[ \\t]*=[ \\t]*(\"(?:[^\"\\\\]|\\\\.)*\"|[^\\s;,\"\\\\]+)[ \\t]*([;,]|$)|$)")
+var addressName = regexp.MustCompile(`(?:forwarded-for|real-ip|connecting-ip|client-ip)$`)
 var escaped = regexp.MustCompile(`\\(.)`)
 
 // visitor is the address PHP should take the request to come from: the one that connected, or, when that is this
@@ -47,7 +49,7 @@ func visitor(r *http.Request) string {
 	for _, name := range names {
 		sent[phpName(name)] = append(sent[phpName(name)], r.Header[name]...)
 	}
-	for _, name := range addressHeaders {
+	for _, name := range append(append([]string{}, addressHeaders...), others(sent)...) {
 		for _, value := range sent[name] {
 			if v := elsewhere(strings.Split(value, ",")); v != "" {
 				return v
@@ -79,6 +81,17 @@ func visitor(r *http.Request) string {
 		}
 	}
 	return peer
+}
+
+// others are the headers of a request that name an address and aren't in addressHeaders, in a fixed order.
+func others(sent map[string][]string) (names []string) {
+	for name := range sent {
+		if addressName.MatchString(name) && !slices.Contains(addressHeaders, name) {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // elsewhere is the last of these addresses that isn't this computer's, "unknown" if that is no address, or "".
