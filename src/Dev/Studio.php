@@ -16,6 +16,7 @@ use Lyn\Db\Query;
 use Lyn\Db\Schema;
 use Lyn\Http\Attributes;
 use Lyn\Http\JsonBody;
+use Lyn\Http\LocalVisitor;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
@@ -81,8 +82,9 @@ final class Studio
             if (($this->guard)($request) !== true) {
                 return Response::json(['error' => 'Forbidden'], 403);
             }
-        } elseif (!self::isLoopbackIp($request->ip)) {
-            return Response::json(['error' => 'Lyn Studio is restricted to localhost unless an explicit guard is configured'], 403);
+        } elseif (!LocalVisitor::isLocal($request->ip, $request->headers)) {
+            return Response::json(['error' => 'Lyn Studio is restricted to localhost unless an explicit guard is configured'
+                . LocalVisitor::reason($request->headers)], 403);
         }
 
         $sub = substr($request->path, strlen(self::PREFIX));
@@ -232,7 +234,8 @@ final class Studio
         if ($refused !== null) {
             return $refused;
         }
-        if (strtolower(trim((string) $request->header('sec-fetch-site'))) === 'cross-site') {
+        // (what a browser says about its own pages; "cross-site", or anything no browser sends, is refused)
+        if (!in_array(strtolower(trim((string) $request->header('sec-fetch-site'), " \t")), ['', 'same-origin', 'same-site', 'none'], true)) {
             return Response::json(['error' => 'Lyn dev tools do not answer requests from other sites. Open the URL directly.'], 403);
         }
         return self::crossOriginError($request);
@@ -245,7 +248,7 @@ final class Studio
             return null;
         }
         $raw = $request->header('host');
-        if ($raw === null || trim($raw) === '') {
+        if ($raw === null || trim($raw, " \t") === '') {
             // Every browser sends Host, so a request without one isn't a rebinding page
             return null;
         }
@@ -278,7 +281,7 @@ final class Studio
         }
         $names = [];
         foreach ($all as $host) {
-            $name = is_string($host) && trim($host) !== '' ? self::hostName($host) : null;
+            $name = is_string($host) && trim($host) !== '' ? self::hostName(trim($host)) : null;
             if ($name !== null) {
                 $names[] = $name;
             }
@@ -289,7 +292,7 @@ final class Studio
     /** The name in a Host header, lowercased, without its port or IPv6 brackets: "[::1]:8080" is "::1" */
     private static function hostName(string $host): ?string
     {
-        $host = strtolower(trim($host));
+        $host = strtolower(trim($host, " \t")); // (not a NUL, which trim() alone drops)
         if (str_starts_with($host, '[')) {
             $end = strpos($host, ']');
             return $end === false || $end === 1 ? null : substr($host, 1, $end - 1);
@@ -302,11 +305,6 @@ final class Studio
             $host = substr($host, 0, $colon);
         }
         return $host === '' ? null : $host;
-    }
-
-    private static function isLoopbackIp(string $ip): bool
-    {
-        return in_array(strtolower(trim($ip)), ['127.0.0.1', '::1', 'localhost'], true);
     }
 
     private static function hostOf(string $origin): ?string

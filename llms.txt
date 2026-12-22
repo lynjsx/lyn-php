@@ -1,6 +1,6 @@
-# Lyn PHP (.lyn · v0.13.0)
+# Lyn PHP (.lyn · v0.13.1)
 
-> Version: v0.13.0 · Canonical: https://lynjsx.com/php/llms.txt · Pinned: https://lynjsx.com/php/v0.13.0/llms.txt · Umbrella: https://lynjsx.com/llms.txt
+> Version: v0.13.1 · Canonical: https://lynjsx.com/php/llms.txt · Pinned: https://lynjsx.com/php/v0.13.1/llms.txt · Umbrella: https://lynjsx.com/llms.txt
 > Reclaiming Old Glory of PHP. Lyn is a PHP framework for interactive web apps: components are PHP functions that return JSX, in `.lyn` files. The server renders the HTML; the parts that change with state are compiled to small JavaScript; a PHP function called from an event handler runs on the server, with no API or routes to write. It works standalone or inside Laravel. Requires PHP 8.2+; Node.js is not needed to build or run apps.
 
 Install from Packagist:

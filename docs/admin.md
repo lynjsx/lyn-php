@@ -321,12 +321,30 @@ While you develop on your own machine, the login screen shows a **Localhost Dev 
 
 - `APP_ENV` isn't `production`;
 - nothing says who may come in: no `guard`, `ability` or `authenticate`, and no `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH`;
-- the connection comes from this machine (`127.0.0.1` / `::1`), and the `Host` is `localhost`, `*.localhost` or a loopback address (a name in `LYN_ADMIN_HOSTS` or `allowedHosts` isn't enough);
-- the request carries no header of a proxy or tunnel (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Real-IP`, `CF-Connecting-IP`, ...).
+- the address in the browser is `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`; a name in `LYN_ADMIN_HOSTS` or `allowedHosts` doesn't count, since it may be a tunnel's (the login page then says to open it at `localhost`);
+- the request comes from this computer. A tunnel or proxy that says who it connects for (ngrok and cloudflared do) connects from `127.0.0.1` too, but the address it passes on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) isn't this computer's, or `X-Forwarded-Host` names another host than the one asked for.
+
+The session it makes works only at this computer, and ends when the account changes or a password is configured. In an app without a users table, `LYN_ADMIN_PASSWORD` or another access rule, the whole console is only for you in the same way.
 
 ### Which names the console answers to
 
 In development the console answers only to `localhost`, `*.localhost`, IP addresses and the names in `LYN_ADMIN_HOSTS` (comma-separated) or `allowedHosts`, so another website can't reach it through a name that points at your machine. A configured password doesn't change that: with `lyn serve --host=my-mac.local`, put `LYN_ADMIN_HOSTS=my-mac.local` in `.env`. On a server (`APP_ENV=production`), or with a `guard`, `ability` or `authenticate`, any name works unless you list some; then only those do.
+
+To show the console to someone through a tunnel, set `LYN_ADMIN_PASSWORD`, and the tunnel's name in `LYN_ADMIN_HOSTS`.
+
+**What passes on no address opens the console to everyone it lets in**, because nothing tells its visitors from you. Never put these in front of a development server that others can reach:
+
+- Raw TCP forwards: `ssh -R`, `ngrok tcp`, a port forwarded in a router.
+- A proxy that isn't set to pass the address on. nginx's plain `proxy_pass` is one.
+
+A proxy on your own computer needs these lines, with the name you browse to in `LYN_ADMIN_HOSTS`:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Apache passes the address on by itself; add `ProxyPreserveHost On`.
 
 ### Production Configuration (Fail-Closed)
 

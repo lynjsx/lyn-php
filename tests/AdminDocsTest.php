@@ -83,6 +83,7 @@ final class AdminDocsTest
         $plain = trim((string) preg_replace('/^\s*(\/\/|#(?!\[)).*$/m', '', $code));
         return match (true) {
             str_starts_with($plain, 'vendor/bin/lyn ') => 'shell',
+            str_starts_with($plain, 'proxy_set_header ') => 'nginx',
             str_contains($plain, '$app->') => 'front',
             preg_match('/^function \w+\(/m', $plain) === 1 => 'lyn',
             preg_match('/^Admin::(group|register)\(/m', $plain) === 1 => 'boot',
@@ -91,6 +92,22 @@ final class AdminDocsTest
             preg_match('/^\$\w+ = is_?allowed\(/i', $plain) === 1 => 'body',
             default => 'unknown',
         };
+    }
+
+    /** nginx's lines for a local proxy: the developer stays local behind it, and its other visitors don't become it */
+    private static function nginx(string $where, string $code): void
+    {
+        foreach (['127.0.0.1' => true, '203.0.113.9' => false] as $visitor => $local) {
+            preg_match_all('/^proxy_set_header (\S+) (.+);$/m', $code, $lines, PREG_SET_ORDER);
+            $headers = [];
+            foreach ($lines as [, $name, $value]) {
+                $headers[strtolower($name)] = strtr($value, ['$host' => 'myapp.test', '$proxy_add_x_forwarded_for' => $visitor]);
+                Assert::notContains('$', $headers[strtolower($name)], $where);
+            }
+            Assert::same($local, \Lyn\Http\LocalVisitor::isLocal('127.0.0.1', $headers), "{$where}, visited from {$visitor}");
+            Assert::same('myapp.test', $headers['host'], $where);
+        }
+        Assert::contains($code, (string) preg_replace('/^  /m', '', (string) file_get_contents(dirname(__DIR__) . '/docs/studio.md')), 'docs/studio.md has the same lines');
     }
 
     private function everySampleWorks(): void
@@ -102,6 +119,7 @@ final class AdminDocsTest
             $kinds[$kind] = ($kinds[$kind] ?? 0) + 1;
             match ($kind) {
                 'shell' => $this->shell($where, $code),
+                'nginx' => self::nginx($where, $code),
                 'front' => $this->front($where, $code),
                 'lyn' => $this->compiles($where, $code),
                 'boot' => $this->boots($where, $code),

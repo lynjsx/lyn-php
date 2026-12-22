@@ -33,7 +33,7 @@ it), so a value that happens to contain another placeholder's name is left alone
 | `__BASE_JSON__` | the Admin prefix (default `/_lyn/admin`) as a JSON string, script-safe: `<`, `>`, `&`, `'`, `"` escaped as `\u003C`, `\u003E`, `\u0026`, `\u0027`, `\u0022`; `/` not escaped. Example: `"/_lyn/admin"` |
 | `__ADMIN_TITLE__` | the console's title, HTML-escaped (`& < > " '`). Default `"<name> Admin"` with lyn.json's `name`, `Lyn Admin` without one |
 | `__ADMIN_PREFIX__` | the Admin prefix, HTML-escaped |
-| `__LOGIN_JSON__` | `{"studioUrl": string\|null, "devAccounts": [{"id": string, "name": string\|null, "email": string\|null, "role": string\|null}]}`, script-safe JSON as for `__BASE_JSON__`, also when a value holds bytes that aren't valid UTF-8 (replace them: an empty placeholder is a syntax error and the page dies). An `id` may be a number too: `dev-login` gets it back as it was sent. `studioUrl` shows a Studio link; `devAccounts` shows the quick sign-in list; send `[]` unless every condition of `dev-login` holds |
+| `__LOGIN_JSON__` | `{"studioUrl": string\|null, "devAccounts": [{"id": string, "name": string\|null, "email": string\|null, "role": string\|null}], "openAtLocalhost"?: true}`, script-safe JSON as for `__BASE_JSON__`, also when a value holds bytes that aren't valid UTF-8 (replace them: an empty placeholder is a syntax error and the page dies). An `id` may be a number too: `dev-login` gets it back as it was sent. `studioUrl` shows a Studio link; `devAccounts` shows the quick sign-in list; send `[]` unless every condition of `dev-login` holds; `openAtLocalhost` is there when all of them hold except the Host, and shows where the quick sign-in works |
 | `__REASON__` | why access was denied, HTML-escaped |
 
 Studio's own paths are fixed: the page calls `/_lyn/studio/api/<action>`, runs server functions through
@@ -56,12 +56,29 @@ Every request to `/_lyn/studio` and below goes through, in order:
 1. **Host** (DNS rebinding): with no guard, the `Host` name (lowercased, without port or IPv6 brackets) must be
    `localhost`, `*.localhost`, an IP address, or a name the developer allowed (`LYN_STUDIO_HOSTS`, comma-separated,
    from `.env` or the process environment, plus the `allowedHosts` option). With a guard and no allowed names, Host
-   isn't checked; with a guard and allowed names, only those. No `Host` header: allowed. Refused: `403 {"error"}`.
-2. **Cross-site**: `Sec-Fetch-Site: cross-site` → `403`. An `Origin` (other than `null`) whose host:port differs
+   isn't checked; with a guard and allowed names, only those. No `Host` header: allowed. Refused: `403 {"error"}`, also
+   when the value isn't UTF-8 or has a NUL in it (never a `500`; the same goes for `Origin` and `Sec-Fetch-Site`).
+2. **Cross-site**: `Sec-Fetch-Site: cross-site`, or a value browsers don't have → `403`. An `Origin` (other than `null`) whose host:port differs
    from `Host` (default ports 80/443 by scheme) → `403`.
 3. **Who**: with a guard, only a guard that returns exactly `true` lets the request in (`403 {"error":"Forbidden"}`).
-   Without one, only a loopback peer (`127.0.0.1`, `::1`): `403` otherwise.
+   Without one, only a **local visitor**: `403` otherwise.
 4. `GET /_lyn/studio` (or `/_lyn/studio/`) is the page; `/_lyn/studio/api/<action>` the API; anything else `404`.
+
+**Local visitor** (lyn-php: `Lyn\Http\LocalVisitor`, one function for Studio, the Admin Console and its quick sign-in).
+A loopback connection doesn't show that the visitor is the developer: a tunnel or proxy on the same computer connects
+from there for people anywhere. A visitor is local only when all of this holds:
+
+- the address that **connected** is loopback (`127.0.0.0/8`, `::1`, `::ffff:127.0.0.1`): never the client address a
+  trusted-proxies setting works out;
+- every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
+  `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` (`for=`) is loopback too. Each part is one address with an
+  optional port; anything else (`unknown`, a quote left open) counts as remote;
+- `X-Forwarded-Host`, when sent, is a local name or the same as `Host`.
+
+Compare header names with every character other than letters and digits read as `-`: CGI-style servers give
+`X_Forwarded_For` and `X.Forwarded.For` the name of the real header, so look at the names as they were sent. Headers
+only ever make a visitor less local. A port's own dev proxy must pass the visitor on (lyn-hmr: `hmr/visitor.go`). Raw TCP
+forwards and proxies that send none of these headers can't be told from the developer: the docs have to say so.
 
 Per action, one of:
 
@@ -398,8 +415,8 @@ All paths are under the prefix (default `/_lyn/admin`, configurable). In order:
    site's page from reaching this machine under a name of its own. With a guard, ability or authenticator, or a password
    on a server (production), Host is checked only against allowed names, if there are any. No `Host` header: allowed.
    `403 {"ok":false, "error":"Lyn Admin does not answer to Host '...'. ..."}`.
-2. **Loopback dev mode** (development with no guard, ability, authenticator or `LYN_ADMIN_PASSWORD(_HASH)`): the peer
-   must be loopback, `403` otherwise.
+2. **Loopback dev mode** (development with no guard, ability, authenticator or `LYN_ADMIN_PASSWORD(_HASH)`): the
+   visitor must be local (see Studio's guards), `403` otherwise.
 3. `GET|HEAD <prefix>/login`: the sign-in page (`405`, `Allow: GET, HEAD` for other methods).
 4. `<prefix>/api/login`, `/api/logout`, `/api/dev-login`: the **admin call** check, then the action (no session
    needed).
@@ -408,7 +425,7 @@ All paths are under the prefix (default `/_lyn/admin`, configurable). In order:
    session or the app's own) and `can(ability)`, else the login page (or `302` to the app's login when the built-in
    login is off) / `401 {"ok":false,"error":"Unauthenticated"}`, and `403` without the ability. With login required
    (authenticator, env password, `requireLogin`, or a users table): an admin session, else as above. Loopback dev
-   mode: loopback peer. Otherwise `403`.
+   mode: a local visitor. Otherwise `403`.
 6. `GET|HEAD <prefix>`: `admin.html`. `<prefix>/api/<action>`: admin call check, then the action. Else `404`.
 
 **Admin call**: header `X-Lyn-Admin: 1` (`403`), `Sec-Fetch-Site` when sent `same-origin` or `none` (`403`), and an
@@ -433,14 +450,13 @@ that isn't allowed, `422`; an RPC error its own status; anything else `500` with
   page lists accounts, only while **all** of these hold; `403` and an empty list otherwise:
   1. development: the app runs in dev mode and `APP_ENV` isn't `production`;
   2. nothing says who may come in: no guard, ability or authenticator, and no `LYN_ADMIN_PASSWORD(_HASH)`;
-  3. the peer is a loopback address, and the `Host` is `localhost`, `*.localhost` or a loopback address (an allowed
-     name isn't enough: it may be a tunnel's);
-  4. no header says that a proxy or tunnel passed the request on: `Forwarded`, `Via`, `X-Forwarded-*`, `X-Original-*`,
-     `X-Real-IP`, `CF-*`, `True-Client-IP` and the like (lyn-php: `Request::forwardingHeader()`). A port's own dev
-     proxy must keep those headers, and add one when its own peer isn't loopback;
+  3. the visitor is local (see Studio's guards);
+  4. the `Host` is `localhost`, `*.localhost` or a loopback address (an allowed name isn't enough: it may be a
+     tunnel's), or there is none;
   5. the account's role is an administrator's.
 
-  `422` without id. The session is a quick one: it ends as soon as one of 1, 2 no longer holds.
+  `422` without id. The session is a quick one: it carries a mark, and is over as soon as a request comes in for which
+  one of 1 to 4 doesn't hold, or the account changed. A session without a mark, made before there were marks, is over too.
 
 ### `GET api/schema`
 

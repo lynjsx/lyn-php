@@ -696,6 +696,12 @@ const cases = {
     await page.click('#login-submit');
     assert.equal(page.window.location.href, '/_lyn/admin');
 
+    // At a name of the developer's own, the page says where the sign-in without a password works
+    for (const [data, shown] of [[{ openAtLocalhost: true }, true], [{}, false], [{ openAtLocalhost: false }, false], [{ openAtLocalhost: 'yes' }, false]]) {
+      const page = await start(LOGIN({ studioUrl: null, devAccounts: [], ...data }), '', {});
+      assert.equal(page.text('body').includes('Open this page at localhost to sign in without a password.'), shown, JSON.stringify(data));
+    }
+
     const refused = await start(FORBIDDEN, '/_lyn/admin/api/', {}, () => answer);
     answer = { status: 500, body: '' };
     await refused.click('#switch-account');

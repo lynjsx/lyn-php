@@ -65,11 +65,6 @@ final class Request
         return str_starts_with($path, '/') ? $path : '/' . $path;
     }
 
-    /** What proxies, CDNs and tunnels add to the requests they pass on (hmr/main.go has the same list) */
-    private const FORWARDING_HEADERS = '/^(forwarded.*|via|x-forwarded.*|x-original-.+|cf-.+|cdn-loop|client-ip|true-client-ip'
-        . '|(fly|fastly)-client-ip|do-connecting-ip|x-(real|client|cluster-client|remote|azure-client|envoy-external)-(ip|addr|address)'
-        . '|x-(azure|appengine|vercel|envoy)-.+)$/D';
-
     /**
      * @param array<string, mixed> $query
      * @param array<string, string> $headers
@@ -340,22 +335,6 @@ final class Request
     public function header(string $name, ?string $default = null): ?string
     {
         return $this->headers[strtolower($name)] ?? $default;
-    }
-
-    /**
-     * The first header that shows a proxy or tunnel passed this request on (Forwarded, X-Forwarded-*, X-Real-IP,
-     * CF-Connecting-IP, ...), or null. For checks that ask whether the visitor sits at this machine: a tunnel running
-     * here connects from 127.0.0.1 for visitors from anywhere. Absence proves nothing; combine it with other checks.
-     */
-    public function forwardingHeader(): ?string
-    {
-        foreach (array_keys($this->headers) as $name) {
-            $name = strtolower(strtr((string) $name, '_', '-'));
-            if (preg_match(self::FORWARDING_HEADERS, $name) === 1) {
-                return $name;
-            }
-        }
-        return null;
     }
 
     /**

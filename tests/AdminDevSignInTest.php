@@ -26,7 +26,7 @@ final class AdminDevSignInTest
 {
     /** @var list<string> a test each */
     public const CASES = [
-        'theDeveloperMaySignInWithoutAPassword', 'aTunnelsVisitorMayNot', 'anyForwardingHeaderTurnsItOff', 'theHostMustBeThisMachine',
+        'theDeveloperMaySignInWithoutAPassword', 'aTunnelsVisitorMayNot', 'anAddressFromElsewhereTurnsItOff', 'theHostMustBeThisMachine',
         'thePeerMustBeThisMachine', 'aConfiguredLoginTurnsItOff', 'aPasswordKeepsTheHostCheckInDevelopment',
         'aPasswordOnAServerLeavesTheHostAlone', 'accessRulesAndHosts', 'changedAccountsAreSignedOut', 'wrongTypedIds',
         'behindTheHmrBinary',
@@ -146,19 +146,21 @@ final class AdminDevSignInTest
         }
     }
 
-    private function anyForwardingHeaderTurnsItOff(): void
+    /** (LocalVisitorTest has every way to write one) */
+    private function anAddressFromElsewhereTurnsItOff(): void
     {
         $app = (new App($this->project))->hot();
-        foreach (['Forwarded', 'X-Forwarded-For', 'X-Forwarded-Host', 'X-Forwarded-Proto', 'X-Forwarded-Server', 'X_Forwarded_For', 'X-Real-IP', 'CF-Connecting-IP',
-            'CF-Ray', 'True-Client-IP', 'X-Client-IP', 'X-Cluster-Client-IP', 'Via', 'Fly-Client-IP', 'Fastly-Client-IP', 'X-Original-Host', 'X-Azure-ClientIP'] as $header) {
-            // (an empty value too: the header is there)
-            foreach (['127.0.0.1', ''] as $value) {
-                $this->refused($app, self::LOCAL + [$header => $value], "{$header}: {$value}");
+        foreach (['X-Forwarded-For', 'X-Real-IP', 'CF-Connecting-IP', 'True-Client-IP', 'X-Client-IP', 'X-Cluster-Client-IP', 'Fly-Client-IP'] as $header) {
+            foreach ([$header, strtr($header, '-', '_'), strtr($header, '-', '.')] as $name) {
+                foreach (['203.0.113.9', 'unknown', '127.0.0.1, 203.0.113.9'] as $value) {
+                    $this->refused($app, self::LOCAL + [$name => $value], "{$name}: {$value}");
+                }
             }
-            Assert::same(strtolower(strtr($header, '_', '-')), (new Request('GET', '/', [], [$header => 'x']))->forwardingHeader());
+            Assert::same(200, $this->devLogin($app, self::LOCAL + [$header => '127.0.0.1'])->status, "{$header} of a local proxy");
+            Session::reset();
         }
-        foreach (['Accept', 'Origin', 'Referer', 'X-Requested-With', 'Cookie', 'X-Viable', 'Sec-Fetch-Site'] as $header) {
-            Assert::same(null, (new Request('GET', '/', [], [$header => 'x']))->forwardingHeader(), $header);
+        foreach (['Forwarded' => 'for=203.0.113.9', 'X-Forwarded-Host' => 'evil.ngrok.app'] as $header => $value) {
+            $this->refused($app, self::LOCAL + [$header => $value], $header);
         }
         Assert::same(200, $this->devLogin($app, self::LOCAL)->status, 'none of them: the developer');
     }
@@ -167,10 +169,9 @@ final class AdminDevSignInTest
     {
         Env::set(AdminPanel::HOSTS_ENV, 'myapp.test,box.example.com');
         $app = (new App($this->project))->hot();
-        foreach (['myapp.test', 'myapp.test:8080', 'box.example.com', 'localhost.evil.com', 'notlocalhost', '127.0.0.1.nip.io', '192.168.1.20:8080', '10.0.0.1', '0.0.0.0', '[fe80::1]', '[::]', '', ' '] as $host) {
+        foreach (['myapp.test', 'myapp.test:8080', 'box.example.com', 'localhost.evil.com', 'notlocalhost', '127.0.0.1.nip.io', '192.168.1.20:8080', '10.0.0.1', '0.0.0.0', '[fe80::1]', '[::]', "local\xffhost", "localhost\0.evil.com"] as $host) {
             $this->refused($app, ['host' => $host], "Host '{$host}'");
         }
-        $this->refused($app, [], 'no Host at all');
         Assert::same(200, $app->handle('GET', self::PREFIX . '/login', ['host' => 'myapp.test'])->status, 'an allowed name still gets the login page, with its form');
         $login = $app->handle('POST', self::PREFIX . '/api/login', self::CALL + ['host' => 'myapp.test'], '{"email":"maya@example.com","password":"s3cret-pass"}');
         Assert::same(200, $login->status, 'and signs in with the password: ' . $login->body);
@@ -297,37 +298,29 @@ final class AdminDevSignInTest
         Assert::same(200, $this->devLogin($app, self::LOCAL, (string) $this->adminId)->status, 'an id as text is the same account');
     }
 
-    /** lyn-hmr passes every request on, so it says itself whether the one it got was passed on before */
+    /** lyn-hmr passes every request on, and says for whom: X-Forwarded-For has one address, a tunnel's visitor's too */
     private function behindTheHmrBinary(): void
     {
-        $saved = [getenv(HmrBinary::PROXY_ENV), getenv('LYN_HMR_FORWARDED')];
-        $ask = function (?string $marks, ?string $marker): ?string {
-            putenv($marks === null ? 'LYN_HMR_FORWARDED' : "LYN_HMR_FORWARDED={$marks}");
-            foreach (array_keys($_SERVER) as $key) {
-                if (str_starts_with((string) $key, 'HTTP_')) {
-                    unset($_SERVER[$key]);
-                }
-            }
-            $_SERVER = ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_HOST' => 'localhost:8080', 'HTTP_X_FORWARDED_FOR' => '127.0.0.1', 'HTTP_X_FORWARDED_HOST' => 'localhost:8080',
-                'HTTP_X_FORWARDED_PROTO' => 'http'] + ($marker !== null ? ['HTTP_X_LYN_FORWARDED' => $marker] : []) + $_SERVER;
+        $saved = getenv(HmrBinary::PROXY_ENV);
+        $ask = function (string $visitor): string {
+            $_SERVER = ['REMOTE_ADDR' => '127.0.0.1', 'HTTP_HOST' => 'localhost:8080', 'HTTP_X_FORWARDED_FOR' => $visitor, 'HTTP_X_FORWARDED_HOST' => 'localhost:8080',
+                'HTTP_X_FORWARDED_PROTO' => 'http'] + array_filter($_SERVER, static fn (int|string $key): bool => !str_starts_with((string) $key, 'HTTP_'), ARRAY_FILTER_USE_KEY);
             HmrBinary::trustProxiedClient();
             $request = \Lyn\Runtime\RpcRequest::fromGlobals(100);
-            $app = (new App($this->project))->hot();
-            $status = $this->devLogin($app, $request->headers)->status;
+            $status = $this->devLogin((new App($this->project))->hot(), $request->headers)->status;
             Session::reset();
             return $status . ' ' . $_SERVER['REMOTE_ADDR'];
         };
         try {
             putenv(HmrBinary::PROXY_ENV . '=1');
-            Assert::same('200 127.0.0.1', $ask('1', '0'), "the developer's browser, through the binary");
-            Assert::same('403 127.0.0.1', $ask('1', '1'), 'a tunnel, through the binary');
-            Assert::same('403 127.0.0.1', $ask('1', null), 'the binary always says');
-            Assert::same('403 127.0.0.1', $ask(null, '0'), "an older binary passes the visitor's own word on: not believed");
+            Assert::same('200 127.0.0.1', $ask('127.0.0.1'), "the developer's browser");
+            Assert::same('200 ::1', $ask('::1'));
+            Assert::same('403 203.0.113.9', $ask('203.0.113.9'), "a tunnel's visitor, or somebody on the network");
+            Assert::same('403 ', $ask('unknown'), 'one who hides the address');
             putenv(HmrBinary::PROXY_ENV);
-            Assert::same('403 127.0.0.1', $ask('1', '0'), 'nor without the binary');
+            Assert::same('403 127.0.0.1', $ask('203.0.113.9'), 'without the binary the header still counts against the visitor');
         } finally {
-            putenv($saved[0] === false ? HmrBinary::PROXY_ENV : HmrBinary::PROXY_ENV . '=' . $saved[0]);
-            putenv($saved[1] === false ? 'LYN_HMR_FORWARDED' : 'LYN_HMR_FORWARDED=' . $saved[1]);
+            putenv($saved === false ? HmrBinary::PROXY_ENV : HmrBinary::PROXY_ENV . '=' . $saved);
         }
     }
 }

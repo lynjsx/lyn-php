@@ -160,8 +160,8 @@ final class HmrPushTest
             require %s;
             \Lyn\Autoloader::register();
             \Lyn\Dev\HmrBinary::trustProxiedClient();
-            if ($_SERVER['REQUEST_URI'] === '/passed-on') {
-                echo $_SERVER['REMOTE_ADDR'], ' ', (new \Lyn\Http\Request('GET', '/', [], \Lyn\Runtime\RpcRequest::fromGlobals(1)->headers))->forwardingHeader() ?? 'none';
+            if ($_SERVER['REQUEST_URI'] === '/who') {
+                echo $_SERVER['REMOTE_ADDR'], ' ', \Lyn\Http\LocalVisitor::isLocal($_SERVER['REMOTE_ADDR'], \Lyn\Runtime\RpcRequest::fromGlobals(1)->headers) ? 'local' : 'remote';
                 return true;
             }
             $file = $_SERVER['DOCUMENT_ROOT'] . parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
@@ -191,11 +191,12 @@ final class HmrPushTest
             Assert::contains('<h1>First</h1>', $page);
             Assert::contains('<meta name="lyn-hmr" content="/_lyn/hmr">', $page);
             Assert::same([200, 'h1 { color: black; }'], self::get($front, '/site.css'), 'so do static files');
-            if ($binary === $this->dir . '/' . basename($binary)) { // (built from hmr/ here; an installed one may be older)
-                Assert::same('127.0.0.1 none', self::get($front, '/passed-on')[1], "the developer's browser: nothing passed the request on");
-                foreach (['X-Forwarded-For: 203.0.113.9', 'Forwarded: for=203.0.113.9', 'CF-Connecting-IP: 203.0.113.9'] as $header) {
-                    Assert::matches('/^127\.0\.0\.1 (x-forwarded-for|cf-connecting-ip)$/', self::get($front, '/passed-on', [$header, 'X-Lyn-Forwarded: 0'])[1], "a tunnel on this machine: {$header}");
+            if (HmrBinary::namesVisitors($binary)) { // (an older one, installed here, isn't used by lyn serve)
+                Assert::same('127.0.0.1 local', self::get($front, '/who')[1], "the developer's browser");
+                foreach (['X-Forwarded-For: 203.0.113.9', 'Forwarded: for=203.0.113.9', 'CF-Connecting-IP: 203.0.113.9', "X_Forwarded_For: 127.0.0.1\r\nX-Real-IP: 203.0.113.9"] as $header) {
+                    Assert::same('203.0.113.9 remote', self::get($front, '/who', explode("\r\n", $header))[1], "a visitor of a tunnel on this machine: {$header}");
                 }
+                Assert::same(' remote', self::get($front, '/who', ['X-Forwarded-Host: evil.ngrok.app'])[1], 'one whose address is hidden');
             }
 
             [, $json] = self::get($front, '/_lyn/hmr');

@@ -25,7 +25,6 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
-	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -33,7 +32,9 @@ import (
 
 var version = "dev"
 
-const protocol = 1
+// protocol 2: X-Forwarded-For names a tunnel's visitor (visitor.go). `lyn serve` doesn't run an older binary, behind
+// which it couldn't tell them from the developer.
+const protocol = 2
 
 type list []string
 
@@ -100,7 +101,6 @@ func run(args []string) int {
 	if len(command) > 0 {
 		child = exec.Command(command[0], command[1:]...)
 		child.Stdout, child.Stderr = os.Stdout, os.Stderr
-		child.Env = append(os.Environ(), "LYN_HMR_FORWARDED=1") // it can rely on X-Lyn-Forwarded: see proxy()
 		if err := child.Start(); err != nil {
 			return fail("can't start " + command[0] + ": " + err.Error())
 		}
@@ -193,44 +193,24 @@ func watchLoop(ctx context.Context, w *Watch, prev Snapshot, every time.Duration
 	}
 }
 
-// What proxies, CDNs and tunnels add to the requests they pass on (Lyn\Http\Request has the same list).
-var forwardingHeader = regexp.MustCompile(`^(forwarded.*|via|x-forwarded.*|x-original-.+|cf-.+|cdn-loop|client-ip|true-client-ip` +
-	`|(fly|fastly)-client-ip|do-connecting-ip|x-(real|client|cluster-client|remote|azure-client|envoy-external)-(ip|addr|address)` +
-	`|x-(azure|appengine|vercel|envoy)-.+)$`)
-
-// forwarded tells whether a request was passed on by a proxy or a tunnel before it got here.
-func forwarded(h http.Header) bool {
-	for name := range h {
-		if forwardingHeader.MatchString(strings.ToLower(strings.ReplaceAll(name, "_", "-"))) {
-			return true
-		}
-	}
-	return false
-}
-
 func proxy(target *url.URL) http.Handler {
 	return &httputil.ReverseProxy{
 		Rewrite: func(r *httputil.ProxyRequest) {
-			// A tunnel on this machine connects from 127.0.0.1 for visitors from anywhere, and the headers that
-			// tell are replaced below: say so, for what only the developer may do (Lyn Admin's quick sign-in)
-			passedOn := "0"
-			if forwarded(r.In.Header) {
-				passedOn = "1"
-			}
 			r.SetURL(target)
 			r.Out.Host = r.In.Host // the app builds its URLs from the host the browser used
 			// X-Forwarded-For is exactly the client's address: Rewrite drops any the client sent. Lyn's dev
 			// router trusts it (HmrBinary::trustProxiedClient), so Lyn Studio's localhost-only check sees the
-			// real client rather than this proxy's 127.0.0.1. Keep it that way.
+			// real client rather than this proxy's 127.0.0.1. Keep it that way. visitor() also sees through a
+			// tunnel that connects from this computer.
 			r.SetXForwarded()
-			// PHP reads X_Forwarded_For as the same header, and the client's would win over the one set here
+			r.Out.Header.Set("X-Forwarded-For", visitor(r.In))
+			// PHP reads X_Forwarded_For and X.Forwarded.For as the same header, and the client's would win over the
+			// one set here
 			for name := range r.Out.Header {
-				plain := strings.ToLower(strings.ReplaceAll(name, "_", "-"))
-				if strings.Contains(name, "_") && (strings.HasPrefix(plain, "x-forwarded-") || plain == "x-lyn-forwarded") {
+				if !isPlain(name) && strings.HasPrefix(phpName(name), "x-forwarded-") {
 					delete(r.Out.Header, name)
 				}
 			}
-			r.Out.Header.Set("X-Lyn-Forwarded", passedOn)
 		},
 		FlushInterval: -1, // streamed responses reach the browser as PHP writes them
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {

@@ -545,6 +545,9 @@ final class StudioActionsTest
         foreach ([[], ['sec-fetch-site' => 'none'], ['sec-fetch-site' => 'same-site'], ['sec-fetch-site' => 'cross-site'], ['sec-fetch-site' => 'same-origin', 'origin' => 'https://evil.example']] as $headers) {
             Assert::same(403, $ask('GET', 'ui/remote/demo', $headers), 'a demo runs only inside Studio: ' . json_encode($headers));
         }
+        foreach (['cross-site' => 403, 'nonsense' => 403, 'same-site' => 200, 'same-origin' => 200, 'none' => 200, 'NONE' => 200] as $site => $status) {
+            Assert::same($status, $this->studio->handle(new Request('GET', '/_lyn/studio', [], ['host' => 'localhost', 'sec-fetch-site' => $site], '', [], '127.0.0.1'))->status, "the page, {$site}");
+        }
         Assert::same(200, $ask('POST', 'cache/flush', $call + ['sec-fetch-site' => 'same-origin', 'origin' => 'http://localhost:8080']));
     }
 }
