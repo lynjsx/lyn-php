@@ -76,17 +76,24 @@ final class Migrator
         if (isset($mine[$key])) {
             return $work(); // a migration that migrates: this process has the lock
         }
-        $lock = fopen(PrivateDir::temp('migrations') . '/' . $key . '.lock', 'c');
-        if ($lock === false || !flock($lock, LOCK_EX)) {
-            throw new RuntimeException('Cannot lock the migrations in ' . $this->directory);
+        try {
+            $lock = @fopen(PrivateDir::temp('migrations') . '/' . $key . '.lock', 'c');
+        } catch (RuntimeException) {
+            $lock = false;
         }
+        // Where nothing can be written (a container with a read-only disk) it migrates without the lock
+        $locked = $lock !== false && flock($lock, LOCK_EX);
         $mine[$key] = true;
         try {
             return $work();
         } finally {
             unset($mine[$key]);
-            flock($lock, LOCK_UN);
-            fclose($lock);
+            if ($locked) {
+                flock($lock, LOCK_UN);
+            }
+            if ($lock !== false) {
+                fclose($lock);
+            }
         }
     }
 

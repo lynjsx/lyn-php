@@ -31,7 +31,7 @@ final class StudioActionsTest
     public const CASES = [
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'queriesKeepTheirCount',
         'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore',
-        'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents',
+        'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents', 'exportByAnotherCase',
         'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites', 'refusalsAreMasked',
     ];
 
@@ -513,6 +513,17 @@ final class StudioActionsTest
     // ---------------------------------------------------------------------------------------- migrations
 
     /** Two "Run migrations" at once: each migration runs once, and both answer without an error */
+    /** As it is typed on a disk where the case doesn't count (macOS, Windows): that is the same file, not a second one */
+    private function exportByAnotherCase(): void
+    {
+        $typed = $this->dir . '/ui/Components/counter.lyn';
+        if (!is_file($typed)) {
+            return; // the case counts here
+        }
+        $this->ask('overview');
+        Assert::same([$this->ns . '\\Ui\\Components\\Counter'], UiKit::export($typed, null, [], $this->project)['components']);
+    }
+
     private function migratingTwiceAtOnce(): void
     {
         $this->file('app.sqlite', '');
@@ -536,6 +547,9 @@ final class StudioActionsTest
             Assert::same(['["2026_01_01_000001_notes.php"]', '[]'], $said, $direction);
         }
         Assert::same('x', file_get_contents($this->dir . '/ran'), 'it ran once');
+        // A container whose disk can't be written, with its database elsewhere: no lock, and it migrates all the same
+        exec('TMPDIR=' . escapeshellarg($this->dir . '/not there') . ' ' . escapeshellarg(Assert::php()) . ' ' . escapeshellarg($this->dir . '/migrate.php') . ' up 2>&1', $lines);
+        Assert::same(['["2026_01_01_000001_notes.php"]'], $lines);
     }
 
     private function readOnlyProject(): void

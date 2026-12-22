@@ -105,6 +105,12 @@ final class UiKit
         $inProject = $project !== null && $project->contains($lynFile);
         if ($inProject) {
             $project->refresh();
+            // As the disk has it: ui/Components/Card.lyn also opens ui/components/Card.lyn where the case doesn't count
+            foreach ($project->files() as $file) {
+                if (strcasecmp($file, realpath($lynFile) ?: $lynFile) === 0 && fileinode($file) === fileinode($lynFile)) {
+                    $lynFile = $file;
+                }
+            }
         }
         $compiled = $inProject ? $project->compileFile($lynFile, $source) : Lyn::compileSource($source, $lynFile);
         $uses = $inProject ? $project->dependenciesOf($compiled, $lynFile) : [];

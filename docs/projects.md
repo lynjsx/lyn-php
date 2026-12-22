@@ -92,6 +92,11 @@ the roles before the groups. Rows that an earlier version stored for such ids no
 removed when a new role gets the id. The Admin Console's Access Control no longer makes its tables when it is opened,
 only with the first change; `Permissions::ensureTables()` in a migration or `app/boot.php` makes them earlier.
 
+**While you develop (lyn-php 0.14).** Studio's new **Activity** tab shows sent mail and scheduled tasks, so in
+development the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio`; in production nothing is
+([what is kept](studio.md#what-is-kept-for-these-pages)). `lyn serve` ends with a message when its port is taken. Two processes that migrate the same folder on one machine no longer run a migration
+twice: the second waits. A component's folder is found whatever the case of its name, and new ones are lowercase.
+
 **Primary keys (lyn-php 0.14).** `Schema::columns()` tells the primary key on PostgreSQL and SQL Server too (`pk` was
 always `false` there), and on MySQL no longer takes a unique column for it in a table without one. The CRUD generator
 asks for key columns that the database doesn't fill in, such as a `tenant_id`.

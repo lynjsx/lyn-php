@@ -57,7 +57,7 @@ final class Mask
         }
         $before = substr($word, 0, $at);
         $scheme = strpos($before, '://');
-        if ($scheme !== false && $scheme > 0 && ctype_alnum($before[$scheme - 1])) {
+        if ($scheme !== false) {
             return substr($before, 0, $scheme + 3) . self::TEXT . substr($word, $at);
         }
         // The first colon with something behind it; not the one of {"to":"ann@x.example"}
