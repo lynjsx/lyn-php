@@ -1023,7 +1023,7 @@ final class Studio
         try {
             $out['entries'] = $store instanceof Listing ? $store->entries(200) : [];
         } catch (Throwable $e) {
-            $out['error'] = $e->getMessage();
+            $out['error'] = Mask::message($e->getMessage());
         }
         return Response::json($out);
     }

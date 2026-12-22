@@ -99,7 +99,10 @@ final class TaskRuns
         }
         $alone = PHP_SAPI === 'cli-server' && (int) getenv('PHP_CLI_SERVER_WORKERS') < 2;
         $until = microtime(true) + ($this->wait ?? ($alone ? self::WAIT_ALONE : self::WAIT));
-        @set_time_limit((int) self::WAIT + 30);
+        $limit = (int) ini_get('max_execution_time');
+        if ($limit > 0 && $limit < self::WAIT + 30) { // (0 is no limit: a process that has none must not get one)
+            @set_time_limit((int) self::WAIT + 30);
+        }
 
         // The id goes in a file and the result comes back in it: a name can have characters that a command line can't
         $file = PrivateDir::temp('task-runs') . DIRECTORY_SEPARATOR . bin2hex(random_bytes(12)) . '.json';
@@ -171,14 +174,17 @@ final class TaskRuns
     /**
      * What to put before a command so that it doesn't get the web server's open sockets. `php -S` hands on the one it
      * listens on: while a long task ran, a restarted `lyn serve` would find its port taken. PHP can't close them, a
-     * shell can, up to 9 (the server opens that one first).
+     * shell can: bash all of them, some others (dash) only those up to 9. That is where the server's socket is, unless
+     * the program that started `lyn serve` left it files of its own.
      *
      * @return list<string>
      */
     private static function withoutSockets(): array
     {
-        return PHP_OS_FAMILY !== 'Windows' && is_executable('/bin/sh')
-            ? ['/bin/sh', '-c', 'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$@"', 'sh'] : [];
+        $shells = PHP_OS_FAMILY === 'Windows' ? [] : array_filter(['/bin/bash', '/usr/bin/bash', '/usr/local/bin/bash', '/bin/sh'], is_executable(...));
+        // (a shell that can't close number 10 takes it for a command's name and ends, so that is tried in a ( ) first)
+        return $shells === [] ? [] : [reset($shells), '-c', 'for f in 3 4 5 6 7 8 9 /dev/fd/*; do f=${f##*/}; case $f in [3-9]) eval "exec $f>&-";; '
+            . '[1-9][0-9]*) (eval "exec $f>&-") 2>/dev/null && eval "exec $f>&-";; esac; done; exec "$@"', 'sh'];
     }
 
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */

@@ -28,6 +28,7 @@ use Lyn\Project;
 use Lyn\Queue\Queue;
 use Lyn\Schedule\Schedule;
 use RuntimeException;
+use Throwable;
 
 /**
  * Studio's Activity: the Live Hub, the scheduled tasks with Run now, and the mail that was sent. What each action answers,
@@ -448,6 +449,36 @@ final class StudioActivityTest
                 Assert::notContains($part, $live->body . $sent->body);
             }
         }
+        // The cache's page says it in the same way
+        Cache::useStore(new class implements \Lyn\Cache\Store, \Lyn\Cache\Listing {
+            public function get(string $key): ?string
+            {
+                return null;
+            }
+
+            public function put(string $key, string $value, ?int $seconds): void
+            {
+            }
+
+            public function forget(string $key): void
+            {
+            }
+
+            public function flush(): void
+            {
+            }
+
+            public function increment(string $key, int $by, ?int $seconds): int
+            {
+                return $by;
+            }
+
+            public function entries(int $limit): array
+            {
+                throw new RuntimeException('redis://app:S3cr/et@1@cache.internal is down');
+            }
+        });
+        Assert::same('redis://••••••••@cache.internal is down', $this->ask('cache')['error']);
     }
 
     // ------------------------------------------------------------------------------------------ schedules
@@ -496,6 +527,11 @@ final class StudioActivityTest
         Assert::same([200, true, 'ran', null], [$answer['http'], $answer['ok'], $answer['status'], $answer['error']]);
         Assert::true(is_numeric($answer['durationMs']) && !str_contains((string) json_encode($answer), 'printed'), 'what it prints isn\'t in the answer');
         Assert::same('x', $this->noted('ran'), 'once');
+        Assert::same('0', ini_get('max_execution_time'), 'a process without a time limit doesn\'t get one');
+        ini_set('max_execution_time', '20');
+        $this->ask('schedules/run', ['id' => '2:silent']);
+        Assert::same('60', ini_get('max_execution_time'), 'one that would end while Studio waits gets a longer one');
+        ini_set('max_execution_time', '0');
         $last = $this->ask('schedules')['tasks'][0]['lastRun'];
         Assert::same(['ran', null, $answer['durationMs']], [$last['status'], $last['error'], $last['durationMs']]);
         Assert::true(abs(time() - $last['startedAt']) < 60);
@@ -597,11 +633,18 @@ final class StudioActivityTest
         $wait = "while (!is_file(" . var_export($this->dir . '/go', true) . ")) { usleep(5000); }";
         $this->boot("Schedule::call(function () { {$wait} throw new RuntimeException('at last'); }, 'slow')->withoutOverlapping();");
         $this->wait = 0.4;
+        $sockets = array_map(static fn () => stream_socket_server('tcp://127.0.0.1:0'), range(1, 12)); // (more than up to number 9)
         $start = microtime(true);
         $answer = $this->ask('schedules/run', ['id' => '0:slow']);
         Assert::same(['http' => 200, 'ok' => true, 'status' => 'running', 'durationMs' => null, 'error' => null], $answer);
         Assert::true(microtime(true) - $start < 3, 'Studio doesn\'t wait for it');
         self::until(fn (): bool => $this->ask('schedules')['tasks'][0]['running'] === true, 'the list says that it runs');
+        // It has none of the sockets that were open here: one that this process stops listening on is free
+        foreach ($sockets as $socket) {
+            $address = stream_socket_get_name($socket, false);
+            fclose($socket);
+            Assert::true(@stream_socket_client("tcp://{$address}", $code, $message, 1) === false, "nobody listens on {$address} any more");
+        }
         touch($this->dir . '/go');
         self::until(fn (): bool => $this->ask('schedules')['tasks'][0]['running'] === false, 'it ends by itself');
         Assert::same(['failed', 'at last'], array_values(array_intersect_key($this->ask('schedules')['tasks'][0]['lastRun'], ['status' => 1, 'error' => 1])), 'and its result is in the list');
@@ -784,6 +827,16 @@ final class StudioActivityTest
         $id = array_column($logged['headers'], 'value', 'name')['Message-ID'];
         Assert::contains($id, (string) file_get_contents($this->dir . '/mail.log'), 'of this very message, not one made for the list');
         Assert::same([], array_intersect(['From', 'To', 'Subject', 'Cc', 'Bcc', 'Reply-To'], array_column($logged['headers'], 'name')), 'the others are fields of their own');
+        // A service with an API writes the headers itself: those of the app are listed, and no key of it is
+        foreach (['resend', 'postmark', 'mailgun'] as $provider) {
+            Mailer::configure(new \Lyn\Mail\HttpApiTransport($provider, 'key-' . self::SECRET, 'mg.x.example', httpSender: static fn (): array => ['status' => 200, 'body' => '{"id":"1","MessageID":"1"}']));
+            Mailer::send(self::message()->header('X-Order', '8'));
+            $sent = $this->ask('mail')['messages'][0];
+            Assert::same([$provider, 'sent'], [$sent['transport'], $sent['status']]);
+            $answer = $this->send('mail/message', null, ['id' => $sent['id']])->body;
+            Assert::same([['name' => 'X-Order', 'value' => '8']], json_decode($answer, true)['headers']);
+            Assert::notContains('S3cr', $answer);
+        }
         // A cache folder that can't be written: the mail goes out all the same
         ActivityStore::keepIn($this->file('a file', '') . '/cache');
         Assert::true(Mailer::send(self::message('Unkept')) !== '');
@@ -1027,8 +1080,13 @@ final class StudioActivityTest
         $serve = function () use ($port) {
             // (without the lyn-hmr binary: php -S itself, which answers one request at a time)
             $server = proc_open([Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $this->dir . '/lyn.json', "--port={$port}"], [1 => ['file', $this->dir . '/serve.log', 'a'], 2 => ['file', $this->dir . '/serve.log', 'a']],
-                $pipes, null, ['LYN_HMR_BIN' => '/nowhere', 'PHP_CLI_SERVER_WORKERS' => '1'] + getenv());
-            self::until(static fn (): bool => ($up = @fsockopen('127.0.0.1', $port)) !== false && fclose($up), 'lyn serve starts: ' . file_get_contents($this->dir . '/serve.log'), 20);
+                $pipes, null, ['LYN_HMR_BIN' => '/nowhere'] + array_diff_key(getenv(), ['PHP_CLI_SERVER_WORKERS' => 1]));
+            try {
+                self::until(static fn (): bool => ($up = @fsockopen('127.0.0.1', $port)) !== false && fclose($up), 'lyn serve starts', 30);
+            } catch (Throwable $e) {
+                self::stop($server);
+                throw new RuntimeException($e->getMessage() . ': ' . file_get_contents($this->dir . '/serve.log'));
+            }
             return $server;
         };
         $ask = static function (string $path, ?array $body = null) use ($port): array {
@@ -1048,7 +1106,7 @@ final class StudioActivityTest
             Assert::true($took > 2.5 && $took < 8, "php -S answers nobody else meanwhile, so it isn't kept waiting for long: {$took} s");
             // The dev server is restarted while the task runs: its port is free, and nothing is lost
             self::stop($server);
-            Assert::true(@fsockopen('127.0.0.1', $port) === false, 'the task doesn\'t hold the server\'s port');
+            self::until(static fn (): bool => ($up = @fsockopen('127.0.0.1', $port)) === false || !fclose($up), 'the port is free: the task doesn\'t hold it');
             $server = $serve();
             Assert::same(true, $ask('/_lyn/studio/api/schedules')['tasks'][0]['running'], 'the task goes on');
             touch($this->dir . '/go');
@@ -1066,6 +1124,9 @@ final class StudioActivityTest
     /** Ends `lyn serve` and the php -S it started, and only those. @param resource $server */
     private static function stop($server): void
     {
+        if (!is_resource($server)) {
+            return; // stopped already
+        }
         $status = proc_get_status($server);
         $children = $status['running'] ? array_filter(explode("\n", trim((string) shell_exec('pgrep -P ' . $status['pid'])))) : [];
         foreach ($children as $pid) {
@@ -1073,7 +1134,6 @@ final class StudioActivityTest
         }
         proc_terminate($server);
         proc_close($server);
-        usleep(100_000);
     }
 }
 

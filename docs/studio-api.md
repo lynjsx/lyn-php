@@ -542,8 +542,8 @@ the same way, uncut, at most 64 KiB; missing or empty is `null`.
   transaction it left open is rolled back.
 - A server that handles one request at a time, or whose task could end it (`exit`), runs it in **a process of its own**,
   the scheduler's own command with the task's id: same program, environment and folder. A process that ends without a
-  result is `failed`, `The task ended its process (exit code 1)`. It must not inherit the server's listening socket: a
-  restarted dev server would find its port taken while the task runs.
+  result is `failed`, `The task ended its process (exit code 1)`. It must not inherit the server's listening socket,
+  whatever its number is: a restarted dev server would find its port taken while the task runs.
 - The answer is `200` in all of these:
   - `ran`: `ok: true`;
   - `failed`: `ok: false`, `error` is its message (`The task failed` where the port has none), never a `500`;
