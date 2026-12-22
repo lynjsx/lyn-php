@@ -19,7 +19,7 @@ final class ProfilerTest
     /** @var list<string> a test each */
     public const CASES = [
         'argumentsByPosition', 'bodiesThatDontParse', 'formsAndPages', 'secretsInUrlsHeadersAndErrors', 'answersThatAreNotJson',
-        'whatIsNotSecretStays', 'entriesAndTheFile',
+        'whatIsNotSecretStays', 'entriesAndTheFile', 'columnsOfPlaceholders', 'valuesOfQueries',
     ];
 
     private const SECRET = 'hunter2-Zoë "x"';
@@ -207,5 +207,100 @@ final class ProfilerTest
         $nowhere->recordRequest(new Request('GET', '/lost', [], [], '', [], '127.0.0.1'), null, 1.0);
         $nowhere->recordCompile(1.0, 1, 1);
         Assert::same([[], null, 'x'], [$nowhere->entries(), $nowhere->lastCompile(), file_get_contents($file)]);
+    }
+
+    /** Which column each placeholder belongs to ('?' where the statement doesn't tell). */
+    private function columnsOfPlaceholders(): void
+    {
+        $cases = [
+            // A row's values are counted, not its placeholders
+            ['INSERT INTO t (a, secret, b) VALUES (1, ?, ?)', 'secret b'],
+            ["INSERT INTO t (a, secret, b) VALUES ('x, (?', ?, NULL), (?, 'it''s', ?)", 'secret a b'],
+            ['INSERT INTO t (a, secret, b) VALUES (COALESCE(?, 1, 2), LOWER(?), ?)', 'a secret b'],
+            ['INSERT INTO t (a, b, secret) VALUES (?, -1.5e3, ?),(?,?,?)', 'a secret a b secret'],
+            ['INSERT INTO t (a, secret) VALUES (/* , ? */ 1, -- , ?' . "\n" . ' ?)', 'secret'],
+            ['INSERT INTO t (a, tags, secret) VALUES (1, ARRAY[?, ?], ?)', 'tags tags secret'],
+            ['INSERT INTO t (a, secret) VALUES (CASE WHEN ? THEN 1 ELSE 2 END, ?)', 'a secret'],
+            ['INSERT INTO t (a, owner) VALUES (?, (SELECT id FROM u WHERE token = ?))', 'a owner+token'],
+            // Names in quotes, with a schema, with signs in them
+            ['INSERT INTO "my db"."my (t)" ("a, b", "secret"" (x)") VALUES (1, ?)', 'secret" (x)'],
+            ['INSERT INTO `s`.`t` (`a`, `VALUES`, `secret`) VALUES (1, 2, ?)', 'secret'],
+            ['INSERT INTO [dbo].[my t] ([a], [secret (x)]) OUTPUT inserted.id VALUES (1, ?)', 'secret (x)'],
+            ["insert\n into\tt(a,secret)values(1,?)", 'secret'],
+            ['INSERT INTO t ("ключ", пароль) VALUES (1, ?)', 'пароль'],
+            // Every way to begin and to go on
+            ['INSERT OR REPLACE INTO t (a, secret) VALUES (1, ?)', 'secret'],
+            ['INSERT IGNORE INTO t (a, secret) VALUE (1, ?)', 'secret'],
+            ['REPLACE INTO t (a, secret) VALUES (1, ?)', 'secret'],
+            ['INSERT INTO t AS x (a, secret) OVERRIDING SYSTEM VALUE VALUES (1, ?)', 'secret'],
+            ['INSERT INTO t (a, secret) VALUES (1, ?) ON CONFLICT (a) DO UPDATE SET b = ?, secret = excluded.secret, c = ? RETURNING id', 'secret b c'],
+            ['INSERT INTO t (a, secret) VALUES (1, ?) ON DUPLICATE KEY UPDATE a = VALUES(a), secret = ?, b = ?', 'secret secret b'],
+            ['INSERT INTO t SET a = ?, secret = ?', 'a secret'],
+            ['INSERT INTO t (a, secret, b) SELECT 1, ?, ? FROM u WHERE id = ? UNION ALL SELECT ?, ?, 3', 'secret b id a secret'],
+            ['INSERT INTO t (a, secret) (SELECT 1, ? FROM u WHERE id = ?)', 'secret id'],
+            ['WITH u AS (SELECT id FROM v WHERE n = ?) INSERT INTO t (a, secret) SELECT id, ? FROM u', 'n secret'],
+            ['INSERT INTO t (a, secret) WITH u AS (SELECT 1 WHERE n = ?) SELECT 1, ? FROM u', 'n secret'],
+            ['INSERT INTO a (x, y) VALUES (?, ?); UPDATE b SET z = ?', 'x y z'],
+            ['INSERT INTO t DEFAULT VALUES', ''],
+            // The columns aren't told
+            ['INSERT INTO t VALUES (1, ?, ?)', '? ?'],
+            ['INSERT INTO t SELECT ?, ? FROM u WHERE id = ?', '? ? id'],
+            ['INSERT INTO t (a) VALUES (?, ?)', 'a ?'],
+            ['INSERT INTO t', ''],
+            ['INSERT', ''],
+            // Values that aren't an INSERT's
+            ['MERGE INTO t USING (SELECT ? AS [a], ? AS [secret]) AS [s] ON (t.a = s.a) WHEN NOT MATCHED THEN INSERT ([a], [secret]) VALUES ([s].[a], ?);', 'a secret secret'],
+            ['MERGE INTO t USING (VALUES (1, ?, ?), (?, ?, ?)) AS s (a, secret, b) ON t.a = s.a', 'secret b a secret b'],
+            ['SELECT * FROM (VALUES (?, ?)) v', '? ?'],
+            ['SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)', 'a secret'],
+            // Comparisons
+            ['SELECT * FROM t WHERE a = 1 AND "t"."secret" = ? OR b <> ? LIMIT ? OFFSET ?', 'secret b  '],
+            ['SELECT * FROM t WHERE secret IN (?, ?) AND b NOT IN (?) AND c NOT LIKE ? AND ? < d', 'secret secret b c d'],
+            ['SELECT * FROM t WHERE secret BETWEEN ? AND ? AND ? = b', 'secret secret b'],
+            ['UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?', 'a secret b+c b d'],
+            ['UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?', 'a a b secret'],
+            ['SELECT * FROM t WHERE LOWER(?) = secret', 'secret'],
+            ['SELECT * FROM t WHERE CAST(? AS TEXT) = secret', 'TEXT+secret'],
+            ['SELECT ?, secret FROM t WHERE x->>\'a\' = ? AND data ?? \'k\' AND e = ?', ' x e'],
+            // Texts and comments with question marks in them
+            ["SELECT '?', \"a?\", `b?` FROM t WHERE a = \$\$ ? \$\$ AND b = \$x\$ ? \$\$ \$x\$ AND c = ? /* ? */ -- ?", 'c'],
+            // Named ones
+            ['INSERT INTO t (a, secret) VALUES (1, :v) ON CONFLICT DO UPDATE SET n = :n::int', ':v=secret :n=n'],
+            [')) ] END , ? (', ''],
+        ];
+        foreach ($cases as [$sql, $expected]) {
+            $got = array_map(static fn (array $p): string => ($p['name'] !== null ? ":{$p['name']}=" : '') . implode('+', $p['columns']), \Lyn\Dev\SqlPlaceholders::columns($sql));
+            Assert::same($expected, implode(' ', $got), $sql);
+        }
+
+        // In MySQL \' doesn't end a text, elsewhere it does: the number of values tells which it is
+        Assert::same([['b']], array_column(\Lyn\Dev\SqlPlaceholders::columns("INSERT INTO t (a, b) VALUES ('x\\', ?)", 1), 'columns'));
+        Assert::same([['secret']], array_column(\Lyn\Dev\SqlPlaceholders::columns("INSERT INTO t (a, b, secret) VALUES ('x\\'?', 2, ?)", 1), 'columns'));
+        // Another number of values than placeholders: nothing is said
+        Assert::same([['?'], ['?'], ['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns('SELECT 1 WHERE a = ?', 3), 'columns'));
+        // Many values; and a statement that is too long to be read
+        $many = \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . implode(', ', array_fill(0, 5_000, '(?, ?)')) . " -- '" . str_repeat('x', 50_000), 10_000);
+        Assert::same([10_000, ['a'], ['secret']], [count($many), $many[9_998]['columns'], $many[9_999]['columns']]);
+        foreach (["it''s ", "\\'"] as $part) {
+            Assert::same([['secret']], array_column(\Lyn\Dev\SqlPlaceholders::columns("UPDATE t SET a = '" . str_repeat($part, 30_000) . "', secret = ?", 1), 'columns'));
+        }
+        Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns("UPDATE t SET a = '" . str_repeat('x', 200_000) . "', secret = ?", 1), 'columns'));
+    }
+
+    /** The values that Studio gets to see. */
+    private function valuesOfQueries(): void
+    {
+        $values = function (string $sql, array $bindings): array {
+            $entry = $this->record(queries: [['connection' => 'default', 'sql' => $sql, 'bindings' => $bindings, 'durationMs' => 0.1, 'rows' => 0, 'time' => 0.0]]);
+            return $entry['queries'][0]['bindings'];
+        };
+        $mask = '••••••••';
+        Assert::same([$mask, 'shown'], $values('INSERT INTO t (a, secret, b) VALUES (1, ?, ?)', [self::SECRET, 'shown']));
+        Assert::same(['a', $mask, 'b', 'c', $mask], $values("INSERT INTO `t` (`a`, `password`, `b`) VALUES (?, ?, ?), (?, ?, 'x')", ['a', self::SECRET, 'b', 'c', self::SECRET]));
+        // Without a list of columns nothing tells which is the password: no text stays
+        Assert::same([7, $mask, $mask], $values('INSERT INTO users VALUES (?, ?, ?)', [7, 'Ann', self::SECRET]));
+        Assert::same([':v' => $mask, ':n' => 'shown'], $values('INSERT INTO t (secret, n) VALUES (:v, :n)', [':v' => self::SECRET, ':n' => 'shown']));
+        Assert::same(['v' => $mask, 'n' => 'shown'], $values('UPDATE t SET secret = :v WHERE n = :n', ['v' => self::SECRET, 'n' => 'shown']));
+        Assert::same([$mask, 3], $values('SELECT 1', [self::SECRET, 3]), 'values without a placeholder');
     }
 }
