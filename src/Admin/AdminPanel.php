@@ -13,6 +13,7 @@ use Lyn\Auth\Session;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Db\Schema;
+use Lyn\Dev\Mask;
 use Lyn\Dev\PortInfo;
 use Lyn\Http\Attributes;
 use Lyn\Http\JsonBody;
@@ -701,11 +702,11 @@ final class AdminPanel
         try {
             return $action();
         } catch (InvalidArgumentException $e) {
-            return Response::json(['ok' => false, 'error' => $e->getMessage()], 422);
+            return Response::json(['ok' => false, 'error' => Mask::message($e->getMessage())], 422);
         } catch (RpcError $e) {
-            return Response::json(['ok' => false, 'error' => $e->getMessage()], $e->status);
+            return Response::json(['ok' => false, 'error' => Mask::message($e->getMessage())], $e->status);
         } catch (Throwable $e) {
-            $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug()) ? $e->getMessage() : 'Internal Server Error';
+            $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug()) ? Mask::message($e->getMessage()) : 'Internal Server Error';
             return Response::json(['ok' => false, 'error' => $msg], 500);
         }
     }
@@ -717,14 +718,7 @@ final class AdminPanel
         }
         $this->project->refresh();
         $this->project->boot();
-        $dbAvailable = Db::hasConnection();
-        if ($dbAvailable && !Permissions::hasTables()) {
-            try {
-                Permissions::ensureTables();
-            } catch (Throwable) {
-                // Read-only DB or unavailable schema
-            }
-        }
+        $dbAvailable = Db::hasConnection(); // (the tables may be missing: the first change makes them, reading doesn't)
         $permissions = Permissions::discoverInProject($this->project);
         $roles = $dbAvailable ? Permissions::listRoles() : [];
         $groups = $dbAvailable ? Permissions::listUserGroups() : [];
@@ -1116,13 +1110,13 @@ final class AdminPanel
             return Response::json([
                 'ok' => false,
                 'status' => 422,
-                'error' => $e->getMessage(),
+                'error' => Mask::message($e->getMessage()),
                 'errors' => $e->errors,
                 'durationMs' => $ms,
             ], 422);
         } catch (RpcError $e) {
             $ms = round((hrtime(true) - $t0) / 1e6, 2);
-            $body = ['ok' => false, 'status' => $e->status, 'error' => $e->getMessage(), 'durationMs' => $ms];
+            $body = ['ok' => false, 'status' => $e->status, 'error' => Mask::message($e->getMessage()), 'durationMs' => $ms];
             if ($e->data !== null) {
                 $body['data'] = $e->data;
             }
@@ -1134,14 +1128,14 @@ final class AdminPanel
                 return Response::json([
                     'ok' => false,
                     'status' => $mapped->status,
-                    'error' => $mapped->getMessage(),
+                    'error' => Mask::message($mapped->getMessage()),
                     'data' => $mapped->data,
                     'durationMs' => $ms,
                 ], $mapped->status);
             }
             ServerRegistry::report($e, $meta['fn']);
             $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug())
-                ? $e->getMessage()
+                ? Mask::message($e->getMessage())
                 : 'Internal Server Error';
             return Response::json([
                 'ok' => false,

@@ -1209,6 +1209,21 @@ PHP);
         try {
             $role = \Lyn\Permissions::createRole('Viewer', permissions: ['a.view', 'b.view']);
             $group = \Lyn\Permissions::createUserGroup('Ops', roleIds: [$role['id']], memberIds: ['7']);
+            // Yes and no, given and by default: PostgreSQL has no number for them
+            $system = \Lyn\Permissions::createRole('System', isSystem: true);
+            Assert::same(['System' => true, 'Viewer' => false], array_intersect_key(array_column(\Lyn\Permissions::listRoles(), 'isSystem', 'name'), ['Viewer' => 1, 'System' => 1]));
+            Assert::same(['a.print', 'Print', true], [($made = \Lyn\Permissions::saveCustomPermission('a.print', 'Print', 'Cards', 'On paper'))['key'], $made['label'], $made['isCustom']]);
+            Assert::same('Print it', \Lyn\Permissions::saveCustomPermission('a.print', 'Print it')['label'], 'and once more');
+            Db::table(\Lyn\Permissions::TABLE_PERMISSIONS)->insert(['perm_key' => 'b.print']);
+            Db::table(\Lyn\Permissions::TABLE_ROLES)->insert(['slug' => 'plain', 'name' => 'Plain']);
+            Assert::same([1, 1], array_map(static fn (array $r): int => (int) $r['is_custom'], Db::table(\Lyn\Permissions::TABLE_PERMISSIONS)->get()));
+            Assert::same([0], array_map(static fn (array $r): int => (int) $r['is_system'], Db::table(\Lyn\Permissions::TABLE_ROLES)->where('slug', 'plain')->get()));
+            Assert::true(\Lyn\Permissions::deleteCustomPermission('a.print') && \Lyn\Permissions::deleteRole($system['id']));
+            // What a user may do, also with rows for a group and a role that don't exist
+            Db::table(\Lyn\Permissions::TABLE_GROUP_MEMBERS)->insert(['group_id' => 999, 'user_id' => '8']);
+            Db::table(\Lyn\Permissions::TABLE_GROUP_ROLES)->insert(['group_id' => 999, 'role_id' => $role['id']]);
+            Assert::same([['a.view', 'b.view'], []], [\Lyn\Permissions::effectivePermissions(['id' => 7]), \Lyn\Permissions::effectivePermissions(['id' => 8])]);
+            Db::table(\Lyn\Permissions::TABLE_GROUP_ROLES)->where('group_id', 999)->delete();
             Assert::throws(static fn () => \Lyn\Permissions::updateUserGroup($group['id'], 'Renamed', roleIds: [$role['id'], 999], memberIds: []), 'Role #999 not found.');
             Assert::throws(static fn () => \Lyn\Permissions::createUserGroup('Half', roleIds: [999]), 'Role #999 not found.');
             // PostgreSQL: the failed insert aborts the transaction, which must end

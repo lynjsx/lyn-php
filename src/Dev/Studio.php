@@ -186,7 +186,7 @@ final class Studio
                 default => Response::json(['error' => 'Unknown studio endpoint'], 404),
             };
         } catch (RpcError $e) {
-            return Response::json(['error' => $e->getMessage()], $e->status); // what is wrong with the request
+            return Response::json(['error' => Mask::message($e->getMessage())], $e->status); // what is wrong with the request
         } catch (Throwable $e) {
             return Response::json(['error' => Mask::message($e->getMessage())], 500);
         } finally {
@@ -254,14 +254,6 @@ final class Studio
     }
 
     /**
-     * DNS rebinding: a page on attacker.example re-points its own name at 127.0.0.1, so its requests reach
-     * Studio from a loopback address and count as same-origin (Origin and Host are both attacker.example).
-     * Only the Host header gives it away, so Studio answers only to names that can't be re-pointed: localhost,
-     * *.localhost (browsers resolve those to loopback themselves), IP addresses (no DNS at all), and names the
-     * developer allowed. Behind a guard (Studio opened to a real domain), Host is checked only when allowed
-     * hosts are configured.
-     */
-    /**
      * Why a request to Studio or another dev endpoint (the hot reloader's /_lyn/hmr) is refused, or null: a Host
      * that DNS rebinding could use (see hostError()), or a request the browser says another site sent
      * (Sec-Fetch-Site: cross-site, or an Origin that isn't this host). Studio's mutations check more.
@@ -279,6 +271,14 @@ final class Studio
         return self::crossOriginError($request);
     }
 
+    /**
+     * DNS rebinding: a page on attacker.example re-points its own name at 127.0.0.1, so its requests reach
+     * Studio from a loopback address and count as same-origin (Origin and Host are both attacker.example).
+     * Only the Host header gives it away, so Studio answers only to names that can't be re-pointed: localhost,
+     * *.localhost (browsers resolve those to loopback themselves), IP addresses (no DNS at all), and names the
+     * developer allowed. Behind a guard (Studio opened to a real domain), Host is checked only when allowed
+     * hosts are configured.
+     */
     private function hostError(Request $request): ?Response
     {
         $allowed = $this->allowedHostNames();
@@ -549,9 +549,8 @@ final class Studio
     {
         $this->project->boot();
         Auth::clearCache();
-        $user = Auth::user();
         return Response::json([
-            'currentUser' => $user,
+            'currentUser' => Auth::userWithId(),
             'isImpersonating' => Auth::isImpersonating(),
             'impersonatorId' => Auth::impersonatorId(),
             'accounts' => Auth::impersonatableAccounts(50),
@@ -581,7 +580,7 @@ final class Studio
 
         return Response::json([
             'ok' => true,
-            'currentUser' => Auth::user(),
+            'currentUser' => Auth::userWithId(),
             'isImpersonating' => Auth::isImpersonating(),
             'impersonatorId' => Auth::impersonatorId(),
         ]);
@@ -594,7 +593,7 @@ final class Studio
         Auth::clearCache();
         return Response::json([
             'ok' => true,
-            'currentUser' => Auth::user(),
+            'currentUser' => Auth::userWithId(),
             'isImpersonating' => Auth::isImpersonating(),
             'impersonatorId' => Auth::impersonatorId(),
         ]);
@@ -1134,7 +1133,7 @@ final class Studio
             $component = RemoteRegistry::preview($file, $repo, $branch);
             $html = $this->remoteDemo->render($component['source'], RemoteRegistry::preview($demo, $repo, $component['commit'])['source'], basename($file, '.lyn') . ' Demo');
         } catch (Throwable $e) {
-            return Response::text($e->getMessage(), 500, RemoteDemo::HEADERS);
+            return Response::text(Mask::message($e->getMessage()), 500, RemoteDemo::HEADERS);
         }
         return new Response(200, ['Content-Type' => 'text/html; charset=utf-8'] + RemoteDemo::HEADERS, $html);
     }

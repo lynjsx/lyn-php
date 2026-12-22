@@ -867,6 +867,17 @@ final class Auth
     }
 
     /**
+     * user() for Studio, which names someone without a name or email by the "id".
+     *
+     * @internal
+     */
+    public static function userWithId(): mixed
+    {
+        $user = self::user();
+        return is_array($user) && $user !== [] ? $user + ['id' => $user[self::$idColumn] ?? '?'] : $user;
+    }
+
+    /**
      * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped).
      *
      * @return list<array<string, mixed>>

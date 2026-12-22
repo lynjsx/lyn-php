@@ -21,6 +21,7 @@ use Lyn\Project;
 use Lyn\Runtime\Loader;
 use Lyn\Runtime\RpcError;
 use Lyn\Runtime\ServerRegistry;
+use Lyn\Validation\ValidationError;
 
 /**
  * Comprehensive coverage for AdminPanel, Admin, Permissions, and Permission edge cases:
@@ -48,6 +49,7 @@ final class AdminAndPermissionsCoverageTest
             $this->testAdminAndPermissionAttributes();
             $this->testPermissionsUnitAndDbEdgeCases();
             $this->testAdminPanelDiscoveryAndInvoke();
+            $this->testAdminErrorsAreMasked();
             $this->testUnknownRolesAndGroups();
             $this->testDelegateNamesARoleTooEarly();
             $this->testAdminPanelRbacHttpApi();
@@ -309,6 +311,48 @@ final class AdminAndPermissionsCoverageTest
         Assert::contains('Crash boom', $rCrash->body);
     }
 
+    /** What a driver says about its server is masked, whichever kind of error it comes in. */
+    private function testAdminErrorsAreMasked(): void
+    {
+        Db::reset();
+        Auth::reset();
+        Session::reset();
+        Permissions::reset();
+        ServerRegistry::reset();
+        Admin::reset();
+        $says = 'app:S3cr/et@1@cache.internal is down';
+        $masked = '••••••••@cache.internal is down';
+        $errors = [
+            'invalid' => [static fn (): \Throwable => new ValidationError(['x' => ['Wrong']], $says), 422],
+            'refused' => [static fn (): \Throwable => new RpcError($says, 409), 409],
+            'mapped' => [static fn (): \Throwable => new \DomainException($says), 410],
+            'crash' => [static fn (): \Throwable => new \RuntimeException($says), 500],
+        ];
+        foreach ($errors as $id => [$make]) {
+            Admin::register($id, static fn () => throw $make(), group: 'Operations');
+        }
+        ServerRegistry::configure(debug: false, logger: static function (\Throwable $e): void {
+        }, exceptionMapper: static fn (\Throwable $e): ?RpcError => $e instanceof \DomainException ? new RpcError($e->getMessage(), 410) : null);
+        $panel = new AdminPanel($this->makeAdminProject(), prefix: '/_lyn/admin', allowLoopbackDev: true);
+        $post = static function (string $what, array $body) use ($panel): array {
+            $answer = $panel->handle(new Request('POST', '/_lyn/admin/api/' . $what, [], ['host' => 'localhost', AdminPanel::HEADER => '1'], (string) json_encode($body), [], '127.0.0.1'), '127.0.0.1');
+            return [$answer->status, json_decode($answer->body, true)['error'] ?? null];
+        };
+        foreach ($errors as $id => [, $status]) {
+            Assert::same([$status, $masked], $post('invoke', ['id' => 'registered:' . $id, 'args' => []]), $id);
+        }
+        // The same for what isn't a panel: a database's own words, and those of a refusal
+        Db::connect('sqlite::memory:');
+        Permissions::ensureTables();
+        Db::statement("CREATE TRIGGER full BEFORE INSERT ON lyn_roles BEGIN SELECT RAISE(ABORT, '{$says}'); END");
+        [$status, $error] = $post('rbac/roles', ['name' => 'Staff']);
+        Assert::same(500, $status);
+        Assert::contains($masked, $error);
+        [$status, $error] = $post('rbac/permissions', ['key' => 'a b:S3cr@host!']);
+        Assert::same(422, $status);
+        Assert::notContains('S3cr@', $error);
+    }
+
     /** Roles and groups that don't exist are refused, and a change that is refused or fails changes nothing. */
     private function testUnknownRolesAndGroups(): void
     {
@@ -366,6 +410,12 @@ final class AdminAndPermissionsCoverageTest
         Assert::same($next, $owner['id']);
         Assert::true(!Permissions::allowed('billing.refund', ['id' => 7]), 'a member of the group');
         Assert::true(!Permissions::allowed('billing.refund', ['id' => 8]), 'a user');
+        // Nor what they have themselves: not shown, so not given either
+        Permissions::clearCache();
+        Db::table(Permissions::TABLE_ROLE_PERMISSIONS)->insert(['role_id' => 77, 'permission_key' => '*']);
+        Db::table(Permissions::TABLE_USER_ROLES)->insert(['user_id' => '9', 'role_id' => 77]);
+        Assert::same([[], [], []], [Permissions::effectivePermissions(['id' => 8]), Permissions::effectivePermissions(['id' => 9]), Permissions::inspectUser(8)['roles']], 'through a group that is not there, and a role that is not');
+        Assert::same(['reports.view'], Permissions::effectivePermissions(['id' => 7]), 'a group and a role that are');
         Assert::same([[], [], 0], [($empty = Permissions::createUserGroup('Empty'))['roleIds'], $empty['memberIds'], $empty['memberCount']]);
     }
 
@@ -423,11 +473,12 @@ final class AdminAndPermissionsCoverageTest
         $rErr500 = $panel->handle(new Request('POST', '/_lyn/admin/api/rbac/roles', [], $hdr, json_encode(['name' => 'R']) ?: '', [], '127.0.0.1'), '127.0.0.1');
         Assert::same(500, $rErr500->status);
 
-        // Connect SQLite DB without RBAC tables yet so GET /api/rbac auto-calls Permissions::ensureTables()
+        // A database without the tables: they are made by the first change, not by looking
         Db::connect('sqlite::memory:');
         $rState = $panel->handle(new Request('GET', '/_lyn/admin/api/rbac', [], $hdr, '', [], '127.0.0.1'), '127.0.0.1');
         Assert::same(200, $rState->status);
         Assert::contains('"dbAvailable":true', $rState->body);
+        Assert::same([], Schema::tables());
 
         // Method Not Allowed & bad payload checks across all RBAC endpoints
         Assert::same(405, $panel->handle(new Request('POST', '/_lyn/admin/api/rbac', [], $hdr, '', [], '127.0.0.1'), '127.0.0.1')->status);

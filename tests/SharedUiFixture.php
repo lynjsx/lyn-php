@@ -306,6 +306,44 @@ final class SharedUiFixture
         return ['studio' => $studio, 'admin' => $admin];
     }
 
+    /**
+     * What an app with nothing in it answers: no pages, .env, jobs, mail or panels, and no database, or an empty one ($dsn).
+     *
+     * @return array{studio: array<string, mixed>, admin: array<string, mixed>}
+     */
+    public static function answersOfNothing(?string $dsn = null): array
+    {
+        self::clear();
+        $dir = (string) realpath(sys_get_temp_dir()) . '/lyn_sharedui_' . bin2hex(random_bytes(5));
+        mkdir($dir . '/ui', 0777, true);
+        file_put_contents($dir . '/lyn.json', (string) json_encode(['name' => 'Empty', 'sources' => ['ui' => 'Sn' . bin2hex(random_bytes(4))]]));
+        if ($dsn !== null) {
+            Db::connect($dsn);
+        }
+        RemoteRegistry::setFetcher(static fn (string $url): array => str_ends_with($url, '/registry.json') ? ['status' => 200, 'body' => '{"components":[]}'] : self::gitHub($url));
+        try {
+            $app = (new App(Project::fromConfigFile($dir . '/lyn.json')))->hot();
+            $answers = ['studio' => [], 'admin' => []];
+            foreach ([
+                'studio' => ['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/connections', 'db/tables', 'migrations', 'queue', 'live', 'schedules', 'mail', 'cache', 'profiler', 'ui/catalog',
+                    'ui/remote?repo=lynjsx/php-components&branch=main', 'diagnostics'],
+                'admin' => ['schema', 'docs', 'rbac'],
+            ] as $side => $actions) {
+                foreach ($actions as $action) {
+                    $answers[$side][$action] = self::data($app->handle('GET', "/_lyn/{$side}/api/{$action}", ['Host' => 'localhost', 'X-Lyn-' . $side => '1', 'Sec-Fetch-Site' => 'same-origin']), $action);
+                }
+            }
+            foreach (['studio/api/db/rows?table=users' => $dsn === null ? 400 : 404, 'studio/api/mail/message?id=1' => 404, 'admin/api/rbac/inspect?userId=1&check=a.b' => 404, 'admin/login' => 200, 'admin' => 200, 'studio' => 200] as $path => $status) {
+                $answer = $app->handle('GET', '/_lyn/' . $path, ['Host' => 'localhost', 'X-Lyn-Admin' => '1', 'X-Lyn-Studio' => '1']);
+                Assert::same($status, $answer->status, "{$path}: " . substr($answer->body, 0, 300));
+            }
+            return $answers;
+        } finally {
+            self::clear();
+            exec('rm -rf ' . escapeshellarg($dir));
+        }
+    }
+
     /** The answer's data. Objects stay objects: {} and [] are different answers */
     public static function data(Response $answer, string $what): mixed
     {

@@ -28,8 +28,8 @@ final class Mask
     }
 
     /**
-     * $message without the user and password of an address (also one that can't be parsed), the values of `password=` and
-     * the like, and the values of secret settings.
+     * $message without the user and password of an address (also one that can't be parsed, or without a scheme), the
+     * values of `password=` and the like, and the values of secret settings.
      */
     public static function secrets(string $message): string
     {
@@ -41,8 +41,33 @@ final class Mask
             }
         }
         $message = strtr($message, $secrets);
-        // Up to the last @ of the word: S3cr/et@1 is a password somebody has
-        $message = (string) preg_replace('#\b([a-z][a-z0-9+.-]*://)\S*@#i', '$1' . self::TEXT . '@', $message);
+        $message = implode('', array_map(self::address(...), preg_split('/(\s+)/', $message, flags: PREG_SPLIT_DELIM_CAPTURE) ?: []));
         return (string) preg_replace('/\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|\'[^\']*\'?|[^\s;,&)]+)/i', '$1$2' . self::TEXT, $message);
+    }
+
+    /**
+     * A word without what an address in it has before its last @ (S3cr/et@1 is a password somebody has):
+     * redis://app:secret@host, and app:secret@host as many clients are given it. ann@x.example has no password and stays.
+     */
+    private static function address(string $word): string
+    {
+        $at = strrpos($word, '@');
+        if ($at === false) {
+            return $word;
+        }
+        $before = substr($word, 0, $at);
+        $scheme = strpos($before, '://');
+        if ($scheme !== false && $scheme > 0 && ctype_alnum($before[$scheme - 1])) {
+            return substr($before, 0, $scheme + 3) . self::TEXT . substr($word, $at);
+        }
+        // The first colon with something behind it; not the one of {"to":"ann@x.example"}
+        for ($colon = strpos($before, ':'); $colon !== false; $colon = strpos($before, ':', $colon + 1)) {
+            if ($colon === $at - 1 || (substr($before, max(0, $colon - 1), 1) === '"' && $before[$colon + 1] === '"')) {
+                continue;
+            }
+            $user = strcspn(strrev(substr($before, 0, $colon)), '"\'`(<[{=,;');
+            return substr($before, 0, $colon - $user) . self::TEXT . substr($word, $at);
+        }
+        return $word;
     }
 }

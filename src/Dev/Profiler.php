@@ -204,7 +204,7 @@ final class Profiler
     private function captureUser(): ?array
     {
         try {
-            $u = Auth::user();
+            $u = Auth::userWithId();
             if (!is_array($u)) {
                 return null;
             }

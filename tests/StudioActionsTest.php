@@ -18,6 +18,7 @@ use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
 use Lyn\Queue\Queue;
+use Lyn\Ui\RemoteRegistry;
 use Lyn\Ui\UiKit;
 
 /**
@@ -31,7 +32,7 @@ final class StudioActionsTest
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'queriesKeepTheirCount',
         'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore',
         'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents',
-        'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites',
+        'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites', 'refusalsAreMasked',
     ];
 
     private string $dir = '';
@@ -322,7 +323,10 @@ final class StudioActionsTest
         Assert::notContains('password', (string) json_encode($list));
         $answer = $this->ask('impersonation/start', ['id' => '007']);
         Assert::same([200, 'James', true, null], [$answer['status'], $answer['currentUser']['name'] ?? null, $answer['isImpersonating'], $answer['impersonatorId']], 'nobody was signed in before');
+        Assert::same('007', $answer['currentUser']['id'] ?? null, 'the page finds the account in its list by it');
         Assert::same(404, $this->ask('impersonation/start', ['id' => 7])['status'], '7 is not 007');
+        (new Profiler($this->dir . '/profiler'))->recordRequest(new Request('GET', '/', [], [], '', [], '127.0.0.1'), null, 1.0);
+        Assert::same(['id' => '007', 'name' => 'James'], $this->ask('profiler')['entries'][0]['context']['user']);
 
         // The app decides who is signed in (a token): the answer says that Studio can't, not that it did
         Auth::reset();
@@ -373,6 +377,28 @@ final class StudioActionsTest
         Assert::same([$masked, $masked, $masked], [$answer['failed'][0]['error_message'], $answer['jobs'][0]['lastError'], $answer['progress'][0]['error']]);
         Assert::contains('@cache.internal', $answer['failed'][0]['trace']);
         Assert::same('{"to":"a"}', $answer['failed'][0]['payload'], 'the rest is as it is');
+    }
+
+    /** A refusal can repeat what a driver said, as a failure does */
+    private function refusalsAreMasked(): void
+    {
+        $says = 'app:S3cr/et@1@cache.internal is down, and redis://app:S3cr/et@1@cache.internal too';
+        $masked = '••••••••@cache.internal is down, and redis://••••••••@cache.internal too';
+        foreach (['new \\Lyn\\Runtime\\RpcError(%s, 409)' => 409, 'new \\RuntimeException(%s)' => 500] as $throws => $status) {
+            $this->file('database/migrations/001_fails.php', "<?php\nreturn ['up' => static fn () => throw " . sprintf($throws, var_export($says, true)) . ", 'down' => static fn () => null];\n");
+            Assert::same(['status' => $status, 'error' => $masked], $this->ask('migrations/run', []));
+        }
+        RemoteRegistry::reset();
+        RemoteRegistry::setFetcher(static fn (): array => throw new \RuntimeException($says));
+        try {
+            $answer = $this->studio->handle(new Request('GET', '/_lyn/studio/api/ui/remote/demo', ['file' => 'components/A.lyn', 'demo' => 'components/B.lyn'],
+                ['host' => '127.0.0.1:8080', 'sec-fetch-site' => 'same-origin'], '', [], '127.0.0.1'));
+            Assert::same(500, $answer->status);
+            Assert::notContains('S3cr', $answer->body);
+            Assert::contains('••••••••@cache.internal', $answer->body);
+        } finally {
+            RemoteRegistry::reset();
+        }
     }
 
     private function jobIdsComeBackAsTheyWere(): void

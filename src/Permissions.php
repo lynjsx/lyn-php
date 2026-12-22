@@ -1080,11 +1080,15 @@ final class Permissions
 
         if ($uid !== null && (is_int($uid) || is_string($uid)) && (string) $uid !== '') {
             $uidStr = (string) $uid;
-            if (Schema::hasTable(self::TABLE_GROUP_MEMBERS) && Schema::hasTable(self::TABLE_GROUP_ROLES)) {
+            if (Schema::hasTable(self::TABLE_GROUPS) && Schema::hasTable(self::TABLE_GROUP_MEMBERS) && Schema::hasTable(self::TABLE_GROUP_ROLES)) {
                 $groupIds = array_map(
                     static fn (array $r): int => (int) $r['group_id'],
                     Db::table(self::TABLE_GROUP_MEMBERS)->where('user_id', $uidStr)->get(),
                 );
+                // (only of groups that exist, as the lists show them; the same for the roles below)
+                if ($groupIds !== []) {
+                    $groupIds = Db::table(self::TABLE_GROUPS)->whereIn('id', $groupIds)->pluck('id');
+                }
                 if ($groupIds !== []) {
                     foreach (Db::table(self::TABLE_GROUP_ROLES)->whereIn('group_id', $groupIds)->get() as $gr) {
                         $roleIds[] = (int) $gr['role_id'];
@@ -1096,6 +1100,10 @@ final class Permissions
                     $roleIds[] = (int) $ur['role_id'];
                 }
             }
+        }
+
+        if ($roleIds !== []) {
+            $roleIds = array_map(intval(...), Db::table(self::TABLE_ROLES)->whereIn('id', array_values(array_unique($roleIds)))->pluck('id'));
         }
 
         if (is_string($roleSlug) && trim($roleSlug) !== '') {

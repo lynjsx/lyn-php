@@ -88,8 +88,9 @@ See [Admin Console](admin.md).
 **Roles and groups that don't exist (lyn-php 0.14).** `Permissions::setGroupRoles()`, `setGroupMembers()` and
 `setRolePermissions()`, and the role ids of `createUserGroup()` and `updateUserGroup()`, now throw an
 `InvalidArgumentException` for a role or group that doesn't exist, where they used to store the id. A seeder must make
-the roles before the groups. Rows that an earlier version stored for such ids are ignored, and removed when a new role
-gets the id.
+the roles before the groups. Rows that an earlier version stored for such ids no longer give anyone a permission, and are
+removed when a new role gets the id. The Admin Console's Access Control no longer makes its tables when it is opened,
+only with the first change; `Permissions::ensureTables()` in a migration or `app/boot.php` makes them earlier.
 
 **Primary keys (lyn-php 0.14).** `Schema::columns()` tells the primary key on PostgreSQL and SQL Server too (`pk` was
 always `false` there), and on MySQL no longer takes a unique column for it in a table without one. The CRUD generator

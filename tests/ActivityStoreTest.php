@@ -406,9 +406,24 @@ final class ActivityStoreTest
             'passwd="never closed' => "passwd={$m}",
             '(using password: YES)' => '(using password: YES)',
             "caf\xe9 redis://a:b@c" => "caf� redis://{$m}@c",
+            // Without a scheme, as many clients are given it
+            'dial app:S3cr/et@1@cache.internal: refused' => "dial {$m}@cache.internal: refused",
+            '(app:S3cr/et@1@cache.internal:6379/0)' => "({$m}@cache.internal:6379/0)",
+            'dsn=app:S3cr@db/shop,next' => "dsn={$m}@db/shop,next",
+            "for ':S3cr@cache'\tand `u:p@h`" => "for '{$m}@cache'\tand `{$m}@h`",
+            'jdbc:mysql://u:p@h' => "jdbc:mysql://{$m}@h",
+            '{"dsn":"app:S3cr@db","to":"x"}' => "{\"dsn\":\"{$m}@db\",\"to\":\"x\"}",
+            '{"to":"ann@x.example"}' => '{"to":"ann@x.example"}',
+            'to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b' => 'to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b',
         ] as $message => $expected) {
             Assert::same($expected, Mask::message((string) $message), (string) $message);
         }
+        // Long words take no time
+        $start = hrtime(true);
+        foreach ([str_repeat('a:', 32000), str_repeat('a-', 32000) . '@', str_repeat('":"', 21000) . '@', str_repeat('@', 64000), str_repeat('://', 21000) . '@'] as $odd) {
+            Mask::message($odd);
+        }
+        Assert::true(hrtime(true) - $start < 1e9);
         // Cut after it is masked: half a secret would be one too
         $long = Mask::message(str_repeat('x', 985) . ' redis://app:' . str_repeat('s', 50) . '@h');
         Assert::notContains('ss', $long);

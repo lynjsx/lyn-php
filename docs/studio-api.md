@@ -171,9 +171,11 @@ missing, `null` or an empty text; the number `0` is an id.
   `200` with `error` where the shape has one, else `500`. That also holds where the port's public publish hides failures
   from the app: Studio calls the inner one that returns them, or answers `500` with `The event wasn't published: the
   server's log says why`. (A push to a hub in the background isn't waited for.)
-- **One masking function for every message Studio shows or keeps** (lyn-php: `Lyn\Dev\Mask`), before the message is cut
-  at 1,000 characters: what is between `scheme://` and the last `@` of an address, also of one that can't be parsed
-  (`redis://app:S3cr/et@1@host`); the values of `password=`, `passwd=` and `pwd=`; the values of the settings the port
+- **One masking function for every message Studio shows or keeps**, and for the errors of the Admin Console (lyn-php:
+  `Lyn\Dev\Mask`), of refusals (`4xx`) as well as failures, before the message is cut at 1,000 characters: what is
+  between `scheme://` and the last `@` of an address, also of one that can't be parsed (`redis://app:S3cr/et@1@host`);
+  the same without a scheme, user and password together (`app:S3cr/et@1@host` → `••••••••@host`; `ann@x.example` has no
+  colon before its `@`, and stays); the values of `password=`, `passwd=` and `pwd=`; the values of the settings the port
   knows to be secret (`.env`), when they have 4 characters or more. Each becomes `••••••••` (eight U+2022). An address
   ends at the first white space. The errors of jobs in `queue` are masked too, but not cut.
 
@@ -370,7 +372,9 @@ diagnostics = {
 - `routes`: `signature` is how the port writes the call, e.g. `App\Ui\save(string $title)`; `attributes` are display
   strings such as `#[Auth('admin')]`. `middlewares.builtin` is in the port's syntax.
 - `graph` is what `studio-graph.js` draws (`LynGraph.mount(el, data)`).
-- `impersonation.accounts`: up to 50, each the account without its password.
+- `impersonation.accounts`: up to 50, each the account without its password. It and `currentUser` (the `user` of a
+  profiler entry too) carry `id`, also where the app calls that column something else: the page finds the signed-in account
+  in the list by it, and names someone without a name or email `#7`.
 - `db/tables`: a table that can't be read has `rows: null`, no columns and `error`; the others are still listed. Every
   name works: `order-items`, `select`, one with a quote or an emoji.
 - `db/rows`, `db/query`: a binary value is a text that says so; a whole number past 2^53 is a text (JavaScript would
@@ -770,8 +774,9 @@ wrote it, inside JSON, and **has no address that serves it as a page**.
   and `activity.traces` (nobody builds one for this). `activity.mail` isn't listed in production, where no mail is kept.
   The list also lets a port in the middle of catching up hide what it lacks instead of showing a broken section. A
   hidden section can't be opened either: not by its tab, the sidebar, the menu or a button in another section; the page
-  goes to the first section there is, and asks nothing about the hidden ones. Without `features` the page shows
-  everything.
+  goes to the first section there is. A section may still ask for an answer it shares with a hidden one (`services`,
+  `impersonation`, `middlewares`, `ui/catalog`): the `404` of an unknown action is fine then. Without `features` the page
+  shows everything.
   Names (tab.section):
   `overview.summary overview.env overview.cache routes.pages routes.endpoints routes.rpc routes.services
   routes.playground graph auth.impersonation auth.matrix auth.global auth.builtin db.tables db.sql db.migrations
@@ -889,7 +894,7 @@ schema = {
     title: string, description: string, icon: string, order: number, ability: string|null,
     method: string, path: string|null, fn: string, placeholders: [string], hasUpload: bool, columns: [string],
     attributes: [string], source: string, confirm: string|null, danger: bool, autoLoad: bool, submitLabel: string,
-    discovery: "attribute"|"registered"|"convention",
+    discovery: "attribute"|"registered"|"convention"|"all",
     params: [{
       name: string, label: string, phpType?: string, valueType: string, input: string,
       source: "query"|"path"|"body"|"file"|"arg", required: bool, nullable: bool, default: any,
@@ -907,6 +912,7 @@ schema = {
   repeats a `form`, `action`, `import` or `custom` item that was run by hand, so don't give one `autoLoad`.
 - An item's `id` is `endpoint:GET:/api/admin/users`, `rpc:Ns\fn`, `admin_rpc:Ns\fn` or `registered:<id>`. **What was
   registered in code has the kind `admin_rpc`** (it is called the same way) with `discovery: "registered"`.
+- `discovery` is `all` for what is only there because the app asked for every endpoint and RPC (lyn-php: `includeAll`).
 - `icon`, `description`, `placeholder` and `help` are `""` when they aren't set, not `null`.
 - A parameter's `source` says where an endpoint takes it from; for `rpc` and `admin_rpc` it is `arg`.
 - `types` and `byType` are maps from a panel type to how many items have it (`{"table": 2, "form": 1}`), not lists.
@@ -933,6 +939,11 @@ A role or group id that doesn't exist is refused with `422` and "Role #9 not fou
 nothing is changed then: not the name in the same request, and no group is left without its roles. It must not be
 stored either: the role that gets the id later would go to that group unchecked. Check and change belong in one
 transaction. Member ids aren't looked up, since the app's users needn't be in this database.
+
+**Reading creates nothing here either**: `rbac`, `rbac/inspect`, `schema` and the pages leave a database without the
+tables of Access Control as it is, and answer with empty lists (`dbAvailable: true`). The first change makes the tables.
+Rows for a role or a group that doesn't exist (of an earlier version, or written by hand) aren't listed and give nobody a
+permission.
 
 | Action | Method | Request | Refused with |
 |--------|--------|---------|--------------|
@@ -1041,9 +1052,28 @@ the Access Control tab without `rbac` and the Docs tab, button and sidebar witho
 4. `overview` and `schema` carry `framework`, `features` and `text` in the port's syntax; `api/docs` the
    nine sections.
 5. The rules in [Values](#values) and [Remote demos](#remote-demos), each with a test.
-6. Test: served page equals the file apart from its placeholders; the files' hashes equal lyn-php's; the answers have
+6. Open every view with the port's own answers: copy `tests/js/smoke.js` and `tests/js/dom.js` of lyn-php (they need
+   Node 20 or later and no package), collect the answers in a file, and run `node smoke.js answers.json <folder of the five
+   files>` in the port's tests. It opens each view that `features` allows, writes a line for each problem and ends with
+   exit code 1 when there is one: a script error, an action that isn't in this document or wasn't answered, a missing
+   `text`, an error instead of a view, and `undefined`, `null`, `NaN` or `[object Object]` where a person reads.
+
+   ```json
+   {
+     "studio": {"overview": {}, "db/tables": {}, "db/rows?table=users&page=1": {}, "mail/message?id=7": {}},
+     "admin": {"schema": {}, "docs": {}, "rbac": {}, "rbac/inspect?userId=2": {}}
+   }
+   ```
+
+   An action is written as the page asks for it (`{}` stands for the whole answer). Give every read action the port has;
+   of `db/rows`, `mail/message`, `workflows/run`, `traces/trace` and `ui/remote/preview` one answer for each thing to
+   open, at least one when the list has any. Actions of features that aren't listed are left out. Do it twice: for an app
+   with something everywhere, and for one with nothing (an empty database, no jobs, no mail). A name that is missing in an
+   answer is mostly shown as nothing, so this doesn't replace the test of the shapes. lyn-php runs it in
+   `tests/SharedSmokeTest.php`.
+7. Test: served page equals the file apart from its placeholders; the files' hashes equal lyn-php's; the answers have
    the names and types of the `shapes` blocks; every code sample in `text` and `api/docs` compiles.
-7. Activity and connections, on top of the shapes:
+8. Activity and connections, on top of the shapes:
 
    - each new action with each guard, unknown and wrong-typed ids, an unknown and a wrong-typed `connection` on all six;
    - `live/send`: not JSON, `{"n": 9007199254740993}` comes back exact, `</script>`, NUL, 9 KiB cut, a pattern, 60
