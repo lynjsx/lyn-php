@@ -40,7 +40,7 @@ final class StudioActivityTest
     public const CASES = [
         'whoMayAsk', 'fieldsOfTheWrongType', 'channelsAndEvents', 'payloadsAsText', 'sendingAnEvent', 'liveWithoutAnything', 'otherTransports', 'liveOnRedis', 'redisThatIsDown',
         'tasksAreListed', 'runNow', 'tasksThatEndTheProcess', 'tasksOfTheSameName', 'twiceAtOnce', 'tasksThatTakeLong', 'runNowAndTheScheduler', 'nobodyIsSignedInInATask',
-        'tasksThatCannotRun', 'aDeadRun', 'mailsAreListed', 'mailsThatFail', 'mailFromAWorker', 'whatIsKeptOfAMail', 'limitsOfTheList', 'mailIdsAreNoPaths', 'inProduction', 'readsChangeNothing',
+        'tasksThatCannotRun', 'aDeadRun', 'mailsAreListed', 'mailsThatFail', 'mailFromAWorker', 'mailFromAPage', 'whatIsKeptOfAMail', 'limitsOfTheList', 'mailIdsAreNoPaths', 'inProduction', 'readsChangeNothing',
         'samples', 'aRealServer',
     ];
 
@@ -66,6 +66,7 @@ final class StudioActivityTest
         $this->dir = (string) realpath(sys_get_temp_dir()) . "/lyn activity's " . bin2hex(random_bytes(5));
         mkdir($this->dir . '/ui/pages', 0777, true);
         mkdir($this->dir . '/app', 0777, true);
+        mkdir($this->dir . '/locks');
         $this->ns = 'At' . bin2hex(random_bytes(4));
         file_put_contents($this->dir . '/lyn.json', (string) json_encode(['name' => 'Shop', 'sources' => ['ui' => $this->ns . '\Ui'], 'bootstrap' => 'app/boot.php']));
         file_put_contents($this->dir . '/ui/pages/Index.lyn', "<?php\nnamespace {$this->ns}\\Ui\\Pages;\nfunction Index(): mixed\n{\n    return <main>Hello</main>;\n}\n");
@@ -107,7 +108,9 @@ final class StudioActivityTest
         $number++; // a file is only required once
         $dir = var_export($this->dir, true);
         file_put_contents($this->dir . "/app/boot{$number}.php", "<?php\nuse Lyn\\Auth;\nuse Lyn\\Db\\Db;\nuse Lyn\\Live\\Live;\nuse Lyn\\Mail\\Mailer;\nuse Lyn\\Mail\\Message;\nuse Lyn\\Schedule\\Schedule;\n"
-            . "Db::connect('sqlite:' . {$dir} . '/app.sqlite');\n\$note = static fn (string \$file, string \$text = 'x') => file_put_contents({$dir} . '/' . \$file, \$text . \"\\n\", FILE_APPEND);\n" . $code . "\n");
+            . "Db::connect('sqlite:' . {$dir} . '/app.sqlite');\n\$note = static fn (string \$file, string \$text = 'x') => file_put_contents({$dir} . '/' . \$file, \$text . \"\\n\", FILE_APPEND);\n"
+            // For tasks that take as long as the test wants, and not longer than its folder is there
+            . "\$waits = static function (): bool { clearstatcache(); return is_dir({$dir}) && !is_file({$dir} . '/go'); };\nSchedule::setLockDir({$dir} . '/locks');\n" . $code . "\n");
         file_put_contents($this->dir . '/lyn.json', (string) json_encode(['name' => 'Shop', 'sources' => ['ui' => $this->ns . '\Ui'], 'bootstrap' => "app/boot{$number}.php"]));
         Schedule::reset();
         Live::reset();
@@ -604,9 +607,9 @@ final class StudioActivityTest
 
     private function twiceAtOnce(): void
     {
-        $wait = "\$note('started'); while (!is_file(" . var_export($this->dir . '/go', true) . ")) { usleep(5000); } \$note('effect');";
+        $wait = "\$note('started'); while (\$waits()) { usleep(5000); } \$note('effect');";
         $this->boot("
-            Schedule::call(function () use (\$note) { {$wait} }, 'slow');
+            Schedule::call(function () use (\$note, \$waits) { {$wait} }, 'slow');
             Schedule::call(function () use (\$note) { \$note('other'); }, 'other');
         ");
         $this->ask('schedules'); // Studio is in use
@@ -630,8 +633,8 @@ final class StudioActivityTest
 
     private function tasksThatTakeLong(): void
     {
-        $wait = "while (!is_file(" . var_export($this->dir . '/go', true) . ")) { usleep(5000); }";
-        $this->boot("Schedule::call(function () { {$wait} throw new RuntimeException('at last'); }, 'slow')->withoutOverlapping();");
+        $wait = "while (\$waits()) { usleep(5000); }";
+        $this->boot("Schedule::call(function () use (\$waits) { {$wait} throw new RuntimeException('at last'); }, 'slow')->withoutOverlapping();");
         $this->wait = 0.4;
         $sockets = array_map(static fn () => stream_socket_server('tcp://127.0.0.1:0'), range(1, 12)); // (more than up to number 9)
         $start = microtime(true);
@@ -653,10 +656,10 @@ final class StudioActivityTest
     /** The scheduler and Run now don't take each other's minute, and do keep each other's lock. */
     private function runNowAndTheScheduler(): void
     {
-        $wait = "\$note('started'); while (!is_file(" . var_export($this->dir . '/go', true) . ")) { usleep(5000); }";
+        $wait = "\$note('started'); while (\$waits()) { usleep(5000); }";
         $this->boot("
             Schedule::call(fn () => \$note('due'), 'due')->everyMinute()->onOneServer();
-            Schedule::call(function () use (\$note) { {$wait} }, 'alone')->withoutOverlapping();
+            Schedule::call(function () use (\$note, \$waits) { {$wait} }, 'alone')->withoutOverlapping();
         ");
         touch($this->dir . '/go');
         ActivityStore::keepIn($this->project->cacheDir());
@@ -728,15 +731,32 @@ final class StudioActivityTest
             $result = json_decode((string) file_get_contents($file), true);
             Assert::same($expected, [$result['status'], $result['error']], $id);
         }
-        $locks = $this->dir . '/locks';
-        mkdir($locks);
-        Schedule::setLockDir($locks);
-        $held = fopen($locks . '/' . sha1('fine') . '.lock', 'c');
+        $held = fopen($this->dir . '/locks/' . sha1('fine') . '.lock', 'c');
         flock($held, LOCK_EX);
         file_put_contents($file, '{"id":"2:fine"}');
         TaskRuns::child($this->project, $file);
         Assert::same(['skipped', 'Not run: it is still running'], array_values(array_diff_key(json_decode((string) file_get_contents($file), true), ['durationMs' => 1])));
         fclose($held);
+        // Another Run now of it has not ended (its lock is of the project's and the task's name)
+        $held = fopen(\Lyn\Runtime\PrivateDir::temp('task-runs') . '/' . sha1($this->project->basePath() . "\n2:fine") . '.lock', 'c');
+        flock($held, LOCK_EX);
+        file_put_contents($file, '{"id":"2:fine"}');
+        TaskRuns::child($this->project, $file);
+        Assert::same(['status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running'], json_decode((string) file_get_contents($file), true));
+        fclose($held);
+        // As the command it is
+        $this->boot("Schedule::call(fn () => \$note('run'), 'fine');");
+        file_put_contents($file, '{"id":"0:fine"}');
+        ob_start();
+        $code = (new \Lyn\Cli\Application())->run(['lyn', 'schedule:run', $this->dir . '/lyn.json', '--studio=' . $file]);
+        Assert::same([0, '', 'ran', 'x'], [$code, ob_get_clean(), json_decode((string) file_get_contents($file))->status, $this->noted('run')]);
+        // A php that may not start programs
+        $said = shell_exec(escapeshellarg(Assert::php()) . ' -d disable_functions=proc_open -r ' . escapeshellarg('
+            require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; Lyn\Autoloader::register();
+            $p = Lyn\Project::fromConfigFile(' . var_export($this->dir . '/lyn.json', true) . '); $p->runBootstrap();
+            echo json_encode((new Lyn\Dev\TaskRuns())->run($p, "0:fine"));'));
+        Assert::same([false, 'failed', null, "php can't be started, so the task didn't run (is proc_open in disable_functions?)"], array_values((array) json_decode((string) $said, true)));
+        Assert::same('x', $this->noted('run'), 'and it wasn\'t run');
     }
 
     /** A run whose process is gone isn't going on for ever. */
@@ -894,6 +914,22 @@ final class StudioActivityTest
         Assert::same([], $this->ask('mail')['messages'], 'not sent yet');
         $said = $this->lyn('queue:work --queue=mail --once');
         Assert::same(['Queued'], array_column($this->ask('mail')['messages'], 'subject'), $said);
+    }
+
+    /** A page's mail is kept where Studio is (the dev server), not in an app that has none. */
+    private function mailFromAPage(): void
+    {
+        file_put_contents($this->dir . '/ui/pages/Send.lyn', "<?php\nnamespace {$this->ns}\\Ui\\Pages;\nuse Lyn\\Mail\\Mailer;\nuse Lyn\\Mail\\Message;\nfunction Send(): mixed\n{\n    Mailer::send(Message::make()->to('ann@x.example')->subject('From a page')->text('Hi'));\n    return <p>Sent</p>;\n}\n");
+        $this->boot('Mailer::useLog(' . var_export($this->dir . '/mail.log', true) . ", 'shop@x.example');");
+        $this->ask('mail'); // somebody looks at it
+        foreach (['' => [], '->studio()' => ['From a page']] as $studio => $kept) {
+            $script = $this->file('front.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; Lyn\Autoloader::register();
+                $_SERVER = ["REQUEST_METHOD" => "GET", "REQUEST_URI" => "/send", "HTTP_HOST" => "localhost", "REMOTE_ADDR" => "127.0.0.1"] + $_SERVER;
+                Lyn\Http\App::fromConfig(' . var_export($this->dir . '/lyn.json', true) . "){$studio}->run();");
+            Assert::contains('Sent', (string) shell_exec(Assert::phpCommand() . ' ' . escapeshellarg($script) . ' 2>&1'), "app{$studio}");
+            Assert::same($kept, array_column($this->ask('mail')['messages'], 'subject'), "app{$studio}");
+        }
+        Assert::same(2, substr_count((string) file_get_contents($this->dir . '/mail.log'), 'SUBJECT='), 'both were sent');
     }
 
     private function whatIsKeptOfAMail(): void
@@ -1069,10 +1105,9 @@ final class StudioActivityTest
     /** `lyn serve` with everything: what is kept survives a restart, and a long task doesn't hold the port. */
     private function aRealServer(): void
     {
-        $go = var_export($this->dir . '/go', true);
         $this->boot("
             Mailer::useLog(" . var_export($this->dir . '/mail.log', true) . ", 'shop@x.example');
-            Schedule::call(function () use (\$note) { while (!is_file({$go})) { usleep(5000); } \$note('long'); }, 'long');
+            Schedule::call(function () use (\$note, \$waits) { while (\$waits()) { usleep(5000); } \$note('long'); }, 'long');
             Live::channel('orders', fn () => true);
         ");
         file_put_contents($this->dir . '/ui/pages/Send.lyn', "<?php\nnamespace {$this->ns}\\Ui\\Pages;\nuse Lyn\\Mail\\Mailer;\nuse Lyn\\Mail\\Message;\nfunction Send(): mixed\n{\n    Mailer::send(Message::make()->to('ann@x.example')->subject('From a page')->text('Hi'));\n    return <p>Sent</p>;\n}\n");

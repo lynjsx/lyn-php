@@ -265,6 +265,12 @@ final class ActivityStoreTest
             $write([$task => array_diff_key($good, [$key => 1])]);
             Assert::same([], $store->runs(), "without {$key}");
         }
+        // Something that can't be replaced is in its place: what was to be written doesn't stay beside it
+        unlink($this->dir . '/studio/schedule.json');
+        mkdir($this->dir . '/studio/schedule.json');
+        $store->runEnded($store->runStarted($task), 'ran', 1, null, [$task]);
+        Assert::same([[], []], [$store->runs(), glob($this->dir . '/studio/*.tmp')]);
+        rmdir($this->dir . '/studio/schedule.json');
         // The next run writes a whole file again
         $store->runEnded($store->runStarted($task), 'failed', 1, 'why', [$task]);
         Assert::same('why', $store->runs()[$task]['last']['error']);

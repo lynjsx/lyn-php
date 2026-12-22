@@ -181,6 +181,7 @@ final class StudioConnectionsTest
         Assert::same([200, 1], [($write = $query('INSERT INTO t VALUES (1)', ['allowWrite' => true]))['http'], $write['affected']]);
         Assert::same([['id' => 1]], $query('SELECT * FROM t')['rows']);
         Assert::same(500, $query('SELECT * FROM nowhere')['http']);
+        Assert::same([403, 'Not run, because it contains a NUL byte. To run it anyway, enable "Allow write queries"'], array_values($query("SELECT 1 \0 AS a")));
         Assert::same(500, $this->ask('db/query', ['sql' => 'SELECT * FROM t'])['http'], 'the default one has no such table');
         Assert::same(['0', '0'], array_map(static fn (string $c): string => (string) Db::pdo($c)->query('PRAGMA query_only')->fetchColumn(), ['default', 'reports']), 'neither is left read-only');
         // Checked with the rules of its own driver: a \ in a text is just that for SQLite, not for MySQL
