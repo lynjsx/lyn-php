@@ -182,6 +182,9 @@ final class RedisTransport implements TransportInterface, Listing
             foreach (is_array($rows) ? $rows : [] as $raw) {
                 // (as objects: {} stays {})
                 $record = is_string($raw) ? json_decode($raw) : null;
+                if ($record === null && json_last_error() === JSON_ERROR_INVALID_PROPERTY_NAME) {
+                    $record = (object) json_decode((string) $raw, true); // a key that starts with a NUL
+                }
                 if ($record instanceof \stdClass && isset($record->id, $record->channel, $record->event)) {
                     $events[] = [
                         'id' => (int) $record->id,

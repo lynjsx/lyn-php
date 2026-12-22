@@ -22,7 +22,7 @@ final class JsonBody
     /** The request's body; an empty one has no fields. Invalid JSON, a list or a plain value: 400. */
     public static function of(Request $request, bool $required = false): self
     {
-        $empty = trim($request->body) === '';
+        $empty = trim($request->body, " \t\r\n") === '';
         $decoded = $empty ? [] : Request::decodeJson($request->body);
         if (!is_array($decoded) || ($decoded !== [] && array_is_list($decoded)) || ($empty && $required)) {
             throw new RpcError('Send a JSON object', 400);

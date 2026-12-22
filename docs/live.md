@@ -270,7 +270,7 @@ final class MyTransport implements TransportInterface, Listing
         ];
     }
 
-    // ... publish(), since() and latestCursor()
+    // ... and the methods of TransportInterface: publish(), latestCursor(), since(), hubConnectionFor() and prune()
 }
 ```
 

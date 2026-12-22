@@ -42,6 +42,9 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: hmr/go.mod
+      # jsdom, for the tests of Studio's page (tests/SharedPagesTest.php); without it only the small DOM is used
+      - name: Node packages
+        run: npm ci --ignore-scripts
       - name: Tests
         run: php tests/run.php
 
@@ -50,7 +53,7 @@ jobs:
   apcu:
     name: PHP 8.4 + APCu
     runs-on: ubuntu-latest
-    # A real Redis for CacheTest; the other jobs use tests/redis-server.php
+    # A real Redis for CacheTest and StudioActivityTest; the other jobs use tests/redis-server.php
     services:
       redis:
         image: redis:7
@@ -78,6 +81,8 @@ jobs:
       - name: APCu is on
         run: |
           php -r 'exit(function_exists("apcu_enabled") && apcu_enabled() ? 0 : 1);'
+      - name: Node packages
+        run: npm ci --ignore-scripts
       - name: Tests
         run: php tests/run.php
 
@@ -111,7 +116,7 @@ jobs:
             sudo ln -sf "$bindir/phpdbg$ver" "$bindir/phpdbg"
           fi
           "$bindir/phpdbg" -V
-      # The report measures a plain (not minified) build of the runtime, made with runtime/build.mjs
+      # The report measures a plain (not minified) build of the runtime, made with runtime/build.mjs; and jsdom
       - name: Node packages
         run: npm ci --ignore-scripts
       - name: Coverage, with a floor

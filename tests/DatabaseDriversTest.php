@@ -72,6 +72,8 @@ final class DatabaseDriversTest
             $this->testLiveTablesCreatedInsideTransaction();
             $this->testSchedule();
             $this->testStudio();
+            $this->testStudioActivity();
+            $this->testStudioConnections();
         } catch (Throwable $e) {
             // Say where: CI on a server is the only place some of these fail
             $line = $e->getFile() === __FILE__ ? $e->getLine() : null;
@@ -1130,6 +1132,19 @@ PHP);
     // ---- Studio ----
 
     /** Studio's database pages: tables with names that need quotes, without a key, with NULL and binary values. */
+    /** @return array{0: string, 1: Closure(string, array<string, mixed>=, array<string, mixed>|null=): array<string, mixed>} a project's folder, and a way to ask its Studio */
+    private static function studio(): array
+    {
+        $dir = sys_get_temp_dir() . '/lyn_drivers_' . bin2hex(random_bytes(5));
+        mkdir($dir . '/ui', 0777, true);
+        file_put_contents($dir . '/lyn.json', '{"sources": {"ui": "Dd' . bin2hex(random_bytes(4)) . '"}}');
+        $studio = new \Lyn\Dev\Studio(\Lyn\Project::fromConfigFile($dir . '/lyn.json'), new \Lyn\Dev\Profiler($dir . '/profiler'));
+        return [$dir, static function (string $action, array $query = [], ?array $body = null) use ($studio): array {
+            $answer = $studio->handle(new \Lyn\Http\Request($body === null ? 'GET' : 'POST', '/_lyn/studio/api/' . $action, $query, ['host' => 'localhost', 'x-lyn-studio' => '1'], $body === null ? '' : (string) json_encode((object) $body), [], '127.0.0.1'));
+            return ['status' => $answer->status] + json_decode($answer->body, true, 512, JSON_THROW_ON_ERROR);
+        }];
+    }
+
     private function testStudio(): void
     {
         $quoted = fn (string $name): string => $this->driver === 'mysql' ? '`' . str_replace('`', '``', $name) . '`' : '"' . str_replace('"', '""', $name) . '"';
@@ -1145,15 +1160,8 @@ PHP);
                 $insert->execute();
             }
         }
-        $dir = sys_get_temp_dir() . '/lyn_drivers_' . bin2hex(random_bytes(5));
-        mkdir($dir . '/ui', 0777, true);
-        file_put_contents($dir . '/lyn.json', '{"sources": {"ui": "Dd' . bin2hex(random_bytes(4)) . '"}}');
+        [$dir, $ask] = self::studio();
         try {
-            $studio = new \Lyn\Dev\Studio(\Lyn\Project::fromConfigFile($dir . '/lyn.json'), new \Lyn\Dev\Profiler($dir . '/profiler'));
-            $ask = static function (string $action, array $query = [], ?array $body = null) use ($studio): array {
-                $answer = $studio->handle(new \Lyn\Http\Request($body === null ? 'GET' : 'POST', '/_lyn/studio/api/' . $action, $query, ['host' => 'localhost', 'x-lyn-studio' => '1'], $body === null ? '' : (string) json_encode($body), [], '127.0.0.1'));
-                return ['status' => $answer->status] + json_decode($answer->body, true, 512, JSON_THROW_ON_ERROR);
-            };
             $tables = array_column($ask('db/tables')['tables'], null, 'name');
             foreach ($names as $name) {
                 Assert::same([2, null], [$tables[$name]['rows'] ?? 'not listed', $tables[$name]['error'] ?? null], $name);
@@ -1181,6 +1189,65 @@ PHP);
             foreach ($names as $name) {
                 Db::pdo()->exec('DROP TABLE ' . $quoted($name));
             }
+        }
+    }
+
+    private function testStudioActivity(): void
+    {
+        [$dir, $ask] = self::studio();
+        Live::reset();
+        try {
+            Live::channel('dd_studio', static fn (): bool => true);
+            foreach (['{"n":9007199254740993}', '"</script> 😀"', '{"b":1,"a":{}}', null] as $payload) {
+                Assert::same([200, true], [($sent = $ask('live/send', [], ['channel' => 'dd_studio', 'payload' => $payload]))['status'], $sent['registered'] ?? null], $sent['error'] ?? '');
+            }
+            $live = $ask('live');
+            Assert::same([200, 'database', null], [$live['status'], $live['transport'], $live['error']]);
+            Assert::same(['null', '{"b":1,"a":{}}', '"</script> 😀"', '{"n":9007199254740993}'], array_slice(array_column($live['events'], 'payload'), 0, 4), 'as they were sent');
+            Assert::true(is_int($live['events'][0]['id']) && abs(time() - $live['events'][0]['createdAt']) < 60);
+            Assert::same('dd_studio', $live['channels'][0]['name']);
+        } finally {
+            Live::reset();
+            exec('rm -rf ' . escapeshellarg($dir));
+        }
+    }
+
+    /** Another database of the app's: read-only reads there too, and migrations that leave the default one alone. */
+    private function testStudioConnections(): void
+    {
+        [$dir, $ask] = self::studio();
+        TestDb::open('reports');
+        mkdir($dir . '/database/migrations', 0777, true);
+        file_put_contents($dir . '/database/migrations/001_dd_made.php', '<?php
+            use Lyn\Db\Db; use Lyn\Db\Schema;
+            return ["up" => function () {
+                Schema::create("dd_made", function ($t) { $t->id(); $t->string("note"); });
+                Db::transaction(fn () => Db::table("dd_made")->insert(["note" => "there"]));
+            }, "down" => fn () => Schema::dropIfExists("dd_made")];');
+        file_put_contents($dir . '/database/migrations/002_dd_plain.sql', "CREATE TABLE dd_plain (id INTEGER);\n-- down\nDROP TABLE dd_plain;");
+        try {
+            $tables = Schema::tables();
+            Assert::same(['default', 'reports'], array_column($ask('db/connections')['connections'], 'name'));
+            Assert::same(['pending', 'pending'], array_column($ask('migrations', ['connection' => 'reports'])['migrations'], 'status'));
+            Assert::same([], Schema::tables('reports'), 'reading makes no table');
+            $run = $ask('migrations/run', [], ['connection' => 'reports']);
+            Assert::same([200, ['001_dd_made.php', '002_dd_plain.sql']], [$run['status'], $run['applied'] ?? null], $run['error'] ?? '');
+            Assert::same(['_lyn_migrations', 'dd_made', 'dd_plain'], Schema::tables('reports'));
+            Assert::same($tables, Schema::tables(), 'the default database is as it was');
+            $list = $ask('db/tables', ['connection' => 'reports']);
+            Assert::same([$this->driver, [null, null, null]], [$list['driver'], array_column($list['tables'], 'rows')]);
+            Assert::same(['there'], array_column($ask('db/rows', ['connection' => 'reports', 'table' => 'dd_made'])['items'], 'note'));
+            Assert::same(404, $ask('db/rows', ['table' => 'dd_made'])['status']);
+            Assert::same(403, $ask('db/query', [], ['connection' => 'reports', 'sql' => 'DELETE FROM dd_made'])['status']);
+            Assert::same(1, $ask('db/query', [], ['connection' => 'reports', 'sql' => 'SELECT * FROM dd_made'])['count'] ?? null);
+            $write = $ask('db/query', [], ['connection' => 'reports', 'sql' => "UPDATE dd_made SET note = 'changed'", 'allowWrite' => true]);
+            Assert::same([200, 1], [$write['status'], $write['affected'] ?? null], $write['error'] ?? 'not left read-only');
+            $back = $ask('migrations/rollback', [], ['connection' => 'reports']);
+            Assert::same(['002_dd_plain.sql', '001_dd_made.php'], $back['rolledBack'] ?? $back);
+            Assert::same([['_lyn_migrations'], $tables], [Schema::tables('reports'), Schema::tables()]);
+        } finally {
+            TestDb::close('reports');
+            exec('rm -rf ' . escapeshellarg($dir));
         }
     }
 

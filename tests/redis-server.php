@@ -3,7 +3,8 @@
 declare(strict_types=1);
 
 /*
- * The part of Redis the cache uses, for CacheTest on a machine without Redis: php tests/redis-server.php <port>.
+ * The part of Redis that the cache and Live use, for the tests on a machine without Redis: php tests/redis-server.php
+ * <port>.
  * LYN_TEST_REDIS_DSN names a real server instead (the workflow's APCu job has one).
  */
 
@@ -72,12 +73,45 @@ while (true) {
             // Two steps, so that a caller that forgets the cursor is caught. The second gives every name: Redis may
             // repeat some, and never misses one that was there all the time, also when others are deleted meanwhile
             'SCAN' => (static function () use ($data, $args, $bulk): string {
-                $like = '/^' . str_replace('\\*', '.*', preg_quote(stripslashes(substr($args[3], 0, -1)), '/')) . '/s';
+                // Redis's patterns: * and ? stand for others, and a \ before one means the character itself
+                $like = '/^' . preg_replace_callback('/\\\\(.)|[*?]|[^\\\\*?]+/s', static fn (array $m): string => match (true) {
+                    isset($m[1]) => preg_quote($m[1], '/'),
+                    $m[0] === '*' => '.*',
+                    $m[0] === '?' => '.',
+                    default => preg_quote($m[0], '/'),
+                }, $args[3]) . '$/Ds';
                 $names = array_values(array_filter(array_map('strval', array_keys($data)), static fn (string $k): bool => preg_match($like, $k) === 1));
                 $half = intdiv(count($names), 2);
                 $part = $args[1] === '0' ? array_slice($names, 0, $half) : $names;
                 return "*2\r\n" . $bulk($args[1] === '0' ? '7' : '0') . '*' . count($part) . "\r\n" . implode('', array_map($bulk, $part));
             })(),
+            // Sorted sets, as ['value' => score] in the order of the scores
+            'ZADD' => (static function () use (&$data, $key, $args): string {
+                $set = $data[$key][0] ?? [];
+                $set[$args[3]] = (int) $args[2];
+                asort($set);
+                $data[$key] = [$set, $data[$key][1] ?? null];
+                return ":1\r\n";
+            })(),
+            'ZREMRANGEBYRANK' => (static function () use (&$data, $key, $args): string {
+                $set = $data[$key][0] ?? [];
+                $gone = max(0, count($set) + (int) $args[3] + 1); // (from 0 to -n, the only way Live asks)
+                $data[$key][0] = array_slice($set, $gone, null, true);
+                return ":{$gone}\r\n";
+            })(),
+            'ZREVRANGE' => (static function () use ($data, $key, $args, $options, $bulk): string {
+                $set = array_slice(array_reverse($data[$key][0] ?? [], true), (int) $args[2], (int) $args[3] - (int) $args[2] + 1, true);
+                $out = [];
+                foreach ($set as $value => $score) {
+                    array_push($out, (string) $value, ...(in_array('WITHSCORES', $options, true) ? [(string) $score] : []));
+                }
+                return '*' . count($out) . "\r\n" . implode('', array_map($bulk, $out));
+            })(),
+            'INCR' => (static function () use (&$data, $key): string {
+                $data[$key] = [(string) ((int) ($data[$key][0] ?? 0) + 1), $data[$key][1] ?? null];
+                return ":{$data[$key][0]}\r\n";
+            })(),
+            'PUBLISH' => ":0\r\n",
             default => "-ERR unknown command '{$args[0]}'\r\n",
         });
     }
