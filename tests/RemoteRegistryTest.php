@@ -148,11 +148,14 @@ PHP;
                 ], '', [], '127.0.0.1'),
                 'listing without the header' => new Request('GET', Studio::PREFIX . '/api/ui/remote', ['repo' => 'attacker/evil'], [], '', [], '127.0.0.1'),
             ];
+            // (one of another project, or of a run that was killed, may be there already)
+            $demos = static fn (): array => glob(\Lyn\Runtime\PrivateDir::temp('demos') . '/*-*') ?: [];
+            $before = $demos();
             foreach ($refused as $what => $req) {
                 Assert::same(403, $studio->handle($req)->status, "Studio refuses the remote {$what}");
             }
             Assert::same([], $fetched, 'refused remote requests fetch nothing');
-            Assert::same([], glob(\Lyn\Runtime\PrivateDir::temp('demos') . '/*-*') ?: [], 'refused demo requests write and run nothing');
+            Assert::same([], array_diff($demos(), $before), 'refused demo requests write and run nothing');
             RemoteRegistry::setFetcher($fetcher);
 
             $remResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote', ['repo' => 'lynjsx/php-components'], $studioCall, '', [], '127.0.0.1'));
