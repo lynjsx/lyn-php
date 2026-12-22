@@ -402,9 +402,50 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       const links = cardOf(page, 'Links in the HTML');
       assert.ok(links.textContent.includes('20 of 57 shown') && links.textContent.includes('(no text)') && links.textContent.includes('https://l.example/19') && !links.textContent.includes('https://l.example/20'));
       assert.ok(!links.textContent.includes('x'.repeat(81)));
-      assert.equal(main(page).split('Cut at 256 KiB.').length, 3, 'said at the HTML and at the text');
+      assert.ok(!main(page).includes('Cut at'), 'neither ends with …');
       assert.deepEqual([...cardOf(page, 'Headers').querySelectorAll('tr')].map(tr => tr.textContent), ['Receivedone', 'Receivedtwo'], 'a header can be there twice');
       assert.ok(cardOf(page, 'Attachments').textContent.endsWith('a——'));
+    },
+
+    // One `cut` for the text and the HTML: it is said at the one that was cut
+    async mailsThatWereCut() {
+      for (const [text, html, said] of [['T…', '<p>H', ['Text']], ['T', '<p>H…', ['HTML']], ['T…', '<p>H…', ['HTML', 'Text']]]) {
+        for (const cut of [true, false]) {
+          const data = one();
+          data.studio[opened('m1')] = { id: 'm1', sentAt: NOW, transport: 'smtp', status: 'sent', error: null, subject: 'S', to: [], recipients: 0, from: 'x', replyTo: null, cc: [], bcc: [], headers: [], attachments: [], text, html, cut };
+          const page = await studio(data);
+          await go(page, 'activity', 'mail:m1');
+          assert.deepEqual(['HTML', 'Text'].filter(name => cardOf(page, name).textContent.includes('Cut at 256 KiB.')), cut ? said : []);
+        }
+      }
+    },
+
+    // What was used has the keyboard's focus again after everything is drawn anew
+    async theFocusStays() {
+      const page = await studio(one(), a => a === 'live/send' ? { body: { ok: true, registered: true } } : (a === 'mail/clear' ? { body: { ok: true } } : null));
+      const same = async (label, within = '#studio-main') => {
+        const button = page.button(label, within);
+        await page.click(button);
+        assert.ok(!button.isConnected, label + ' was drawn anew');
+        assert.ok(page.focus === page.button(label, within), label + ' has the focus: ' + page.focus.outerHTML.slice(0, 200));
+      };
+      await go(page, 'activity', 'live');
+      await same('Send');
+      await same('Refresh');
+      await same('Schedules', '#sidebar');
+      await same('Sent Mail', '#sidebar');
+      await same('Clear');
+      await go(page, 'db', 'queue');
+      await same('Refresh');
+      // A field too, and not another one when it is gone
+      await go(page, 'activity', 'live');
+      page.find('#live-payload').focus();
+      page.run("renderActivity('live')");
+      await page.idle();
+      assert.equal(page.focus.id, 'live-payload');
+      page.run("renderActivity('mail')");
+      await page.idle();
+      assert.ok(page.focus === page.document.body, 'nothing takes the place of what is gone');
     },
 
     async clearingLists() {

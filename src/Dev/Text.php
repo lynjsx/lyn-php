@@ -24,6 +24,18 @@ final class Text
         return preg_match('//u', $text) === 1 ? $text : (string) json_decode((string) json_encode($text, JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
+    /**
+     * The start of a text of any origin and size: valid UTF-8, at most $bytes of it, then … when there was more. The rest
+     * is never looked at, so a mail of many megabytes costs no more memory than what is kept of it.
+     *
+     * @return array{0: string, 1: bool} the text, and whether something of it is missing
+     */
+    public static function start(string $text, int $bytes): array
+    {
+        $start = self::utf8(substr($text, 0, $bytes + 4)); // (4: a character that is cut there is behind the limit)
+        return [self::cutBytes($start, $bytes), strlen($text) > $bytes || strlen($start) > $bytes];
+    }
+
     /** At most $characters of a UTF-8 text, then … when there was more */
     public static function cut(string $text, int $characters): string
     {

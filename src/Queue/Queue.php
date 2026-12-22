@@ -92,7 +92,7 @@ final class Queue
     /** Ensures `_lyn_jobs` and `_lyn_failed_jobs` tables exist on $connection (idempotent). */
     public static function ensureTables(?string $connection = null): void
     {
-        $conn = $connection ?? self::$connection;
+        $conn = Db::real($connection ?? self::$connection); // (in a migration that runs on another connection: that one)
         if (isset(self::$ensured[$conn])) {
             return;
         }

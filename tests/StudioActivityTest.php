@@ -40,7 +40,7 @@ final class StudioActivityTest
     public const CASES = [
         'whoMayAsk', 'fieldsOfTheWrongType', 'channelsAndEvents', 'payloadsAsText', 'sendingAnEvent', 'liveWithoutAnything', 'otherTransports', 'liveOnRedis', 'redisThatIsDown',
         'tasksAreListed', 'runNow', 'tasksThatEndTheProcess', 'tasksOfTheSameName', 'twiceAtOnce', 'tasksThatTakeLong', 'runNowAndTheScheduler', 'nobodyIsSignedInInATask',
-        'tasksThatCannotRun', 'aDeadRun', 'mailsAreListed', 'mailsThatFail', 'mailFromAWorker', 'mailFromAPage', 'whatIsKeptOfAMail', 'limitsOfTheList', 'mailIdsAreNoPaths', 'inProduction', 'readsChangeNothing',
+        'tasksThatCannotRun', 'aDeadRun', 'mailsAreListed', 'mailsThatFail', 'mailFromAWorker', 'mailFromAPage', 'whatIsKeptOfAMail', 'mailsOfManyMegabytes', 'limitsOfTheList', 'mailIdsAreNoPaths', 'inProduction', 'readsChangeNothing',
         'samples', 'aRealServer',
     ];
 
@@ -306,6 +306,10 @@ final class StudioActivityTest
                 Assert::same([422, '"payload" isn\'t valid JSON'], [$answer->status, json_decode($answer->body)->error], $bad);
             }
         }
+        // A NUL isn't nothing; 1e400 can be read but not written again, and what is nested deeper no transport can wrap
+        foreach (["\0", " \0 ", '1e400', '{"a":[-1e999]}', str_repeat('[', 511) . str_repeat(']', 511)] as $bad) {
+            Assert::same([422, '"payload" isn\'t valid JSON'], $send('orders', $bad), substr($bad, 0, 20));
+        }
         foreach ([str_repeat('c', 5000), "a\0b", "a b\n", 'a,b'] as $name) {
             $problem = Live::channelProblem(trim($name));
             Assert::same($problem === null ? 200 : 422, $send($name)[0], 'what publish() refuses: ' . substr((string) json_encode($name), 0, 40));
@@ -545,6 +549,7 @@ final class StudioActivityTest
         Assert::same(['failed', 'redis://••••••••@cache.internal is down'], array_values(array_intersect_key($this->ask('schedules')['tasks'][1]['lastRun'], ['status' => 1, 'error' => 1])));
         Assert::notContains('S3cr', (string) shell_exec('cat ' . escapeshellarg($this->dir) . '/.lyn-cache/studio/*.json'), 'nor is it kept');
         Assert::same('The task failed', $this->ask('schedules/run', ['id' => '2:silent'])['error']);
+        Assert::same('The task failed', $this->ask('schedules')['tasks'][2]['lastRun']['error'], 'the list says the same');
 
         Assert::same('ran', $this->ask('schedules/run', ['id' => '3:transaction'])['status']);
         Assert::same(0, (int) Db::table('left_open')->count(), 'a transaction it left open is rolled back');
@@ -962,6 +967,10 @@ final class StudioActivityTest
         Mailer::send(self::message()->text("caf\xe9 \0")->html("<p>\xff</p>"));
         $mail = $this->ask('mail/message', null, ['id' => $this->ask('mail')['messages'][0]['id']]);
         Assert::same(["caf� \0", '<p>�</p>'], [$mail['text'], $mail['html']]);
+        // Every byte becomes three: cut again, and said so
+        Mailer::send(self::message(str_repeat("\xff", 5000))->text(str_repeat("\xff", 262_144)));
+        $mail = $this->ask('mail/message', null, ['id' => $this->ask('mail')['messages'][0]['id']]);
+        Assert::same([true, 262_143 + 3, str_repeat('�', 1000) . '…'], [$mail['cut'], strlen($mail['text']), $mail['subject']]);
         // The files, for nobody else on this computer
         $studio = $this->dir . '/.lyn-cache/studio';
         foreach (['', '/mail'] as $folder) {
@@ -970,6 +979,35 @@ final class StudioActivityTest
         foreach ([...glob($studio . '/mail/*') ?: [], $studio . '/on.json'] as $file) {
             Assert::same('0600', sprintf('%04o', fileperms($file) & 07777), $file);
         }
+    }
+
+    /**
+     * A mail that fits into memory once and not three times goes out, and the process lives on: were it ended here, after
+     * the mail was sent, its queue job would send it again.
+     */
+    private function mailsOfManyMegabytes(): void
+    {
+        $this->keeping();
+        file_put_contents($this->dir . '/big.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; Lyn\\Autoloader::register(); require ' . var_export(__FILE__, true) . ';
+            use Lyn\\Mail\\{ArrayTransport, Mailer, Message};
+            Lyn\\Dev\\ActivityStore::keepIn(' . var_export($this->dir . '/.lyn-cache', true) . ');
+            Mailer::configure(new Lyn\\Tests\\Fixtures\\PigeonTransport());
+            foreach (["text", "html"] as $body) {
+                Mailer::send(Message::make()->from("a@x.example")->to("b@x.example")->subject($body)->$body(str_repeat("\\xff", 12_000_000)));
+            }
+            try {
+                Mailer::configure(new Lyn\\Tests\\Fixtures\\PigeonTransport(str_repeat("\\xff", 12_000_000)));
+                Mailer::send(Message::make()->from("a@x.example")->to("b@x.example")->subject("fails")->text("x"));
+            } catch (RuntimeException) {
+                echo "done";
+            }');
+        $out = (string) shell_exec(escapeshellarg(Assert::php()) . ' -d memory_limit=48M ' . escapeshellarg($this->dir . '/big.php') . ' 2>&1');
+        Assert::same('done', $out);
+        $list = $this->ask('mail')['messages'];
+        Assert::same(['fails', 'html', 'text'], array_column($list, 'subject'));
+        Assert::same(1001, mb_strlen($list[0]['error']));
+        $mail = $this->ask('mail/message', null, ['id' => $list[1]['id']]);
+        Assert::same([true, null, 262_146], [$mail['cut'], $mail['text'], strlen($mail['html'])]);
     }
 
     private function limitsOfTheList(): void

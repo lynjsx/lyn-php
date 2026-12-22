@@ -441,6 +441,24 @@ final class CliCommandsCoverageTest
             Assert::contains('[no-overlap]', $out);
             Assert::contains('Healthy task', $out);
 
+            // One that is never due and one that can't be read don't hide those after them
+            foreach (['0 0 31 2 *' => 'no run date', 'not a cron' => 'not a cron'] as $expression => $why) {
+                Schedule::reset();
+                Schedule::setLockDir($lockDir);
+                Schedule::call(static fn () => null, 'cli_odd_task')->expression = $expression;
+                Schedule::call(static fn () => null, 'cli_after_it')->everyMinute();
+                [$code, $out] = self::lyn('schedule:list', $proj);
+                Assert::same(0, $code);
+                Assert::same(1, preg_match('/cli_odd_task +next: never \(.*' . $why . '.*\)\n.*cli_after_it/', $out), $out);
+            }
+            Schedule::reset();
+            Schedule::setLockDir($lockDir);
+            Schedule::call(static fn () => null, 'cli_ok_task')->everyMinute()->withoutOverlapping();
+            Schedule::call(static function (): void {
+                throw new \RuntimeException('sched boom');
+            }, 'cli_fail_task')->everyMinute();
+            Schedule::call(static fn () => null, 'cli_locked_task')->everyMinute()->withoutOverlapping();
+
             [$code, $out, $err] = self::lyn('schedule:run', $proj);
             Assert::same(1, $code);
             Assert::contains('[OK]   cli_ok_task', $out);

@@ -30,7 +30,7 @@ final class StudioActionsTest
     public const CASES = [
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'queriesKeepTheirCount',
         'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore',
-        'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents',
+        'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents',
         'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites',
     ];
 
@@ -356,6 +356,23 @@ final class StudioActionsTest
             'queue' => 'default', 'name' => 'send', 'payload' => '{"to":"a"}', 'attempts' => 1,
             'exception_class' => 'E', 'error_message' => $error, 'failed_at' => time(),
         ]);
+    }
+
+    /** A worker's message about a server that is down has its address in it: masked here as on every other page, and not cut */
+    private function errorsOfJobsAreMasked(): void
+    {
+        $error = 'redis://app:S3cr/et@1@cache.internal is down' . str_repeat(' again', 300);
+        $id = $this->failedJob($error);
+        Db::table(Queue::FAILED_TABLE)->where('id', $id)->update(['trace' => "#0 connect('redis://app:S3cr/et@1@cache.internal')"]);
+        $job = Queue::dispatch('send');
+        Db::table(Queue::JOBS_TABLE)->where('id', $job)->update(['last_error' => $error]);
+        Db::table(Queue::PROGRESS_TABLE)->insert(['job_id' => 5, 'queue' => 'default', 'name' => 'send', 'status' => 'failed', 'progress' => 1, 'error' => $error, 'updated_at' => time(), 'expires_at' => time() + 60]);
+        $answer = $this->ask('queue');
+        Assert::notContains('S3cr', (string) json_encode($answer));
+        $masked = 'redis://••••••••@cache.internal is down' . str_repeat(' again', 300);
+        Assert::same([$masked, $masked, $masked], [$answer['failed'][0]['error_message'], $answer['jobs'][0]['lastError'], $answer['progress'][0]['error']]);
+        Assert::contains('@cache.internal', $answer['failed'][0]['trace']);
+        Assert::same('{"to":"a"}', $answer['failed'][0]['payload'], 'the rest is as it is');
     }
 
     private function jobIdsComeBackAsTheyWere(): void

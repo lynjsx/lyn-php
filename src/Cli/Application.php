@@ -1157,7 +1157,11 @@ TEXT;
             return 0;
         }
         foreach ($tasks as $t) {
-            $next = $t->nextRunDate()->format('Y-m-d H:i:s T');
+            try {
+                $next = $t->nextRunDate()->format('Y-m-d H:i:s T');
+            } catch (\Exception $e) { // one task that can't be read doesn't hide the others
+                $next = 'never (' . $e->getMessage() . ')';
+            }
             $lock = $t->preventOverlap ? ' [no-overlap]' : '';
             $desc = $t->description !== '' ? " — {$t->description}" : '';
             echo sprintf("  %-15s %-22s next: %s%s%s\n", $t->expression, $t->name, $next, $lock, $desc);

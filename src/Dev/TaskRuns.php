@@ -149,7 +149,7 @@ final class TaskRuns
         fclose($lock);
         self::answer($file, match ($result['status']) {
             'ran' => ['status' => 'ran', 'durationMs' => $result['durationMs'], 'error' => null],
-            'failed' => ['status' => 'failed', 'durationMs' => $result['durationMs'], 'error' => Mask::message($result['error'] ?? '') ?: 'The task failed'],
+            'failed' => ['status' => 'failed', 'durationMs' => $result['durationMs'], 'error' => ActivityStore::reason($result['error'])],
             default => ['status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running'],
         });
     }

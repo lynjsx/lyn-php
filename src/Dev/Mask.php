@@ -18,11 +18,20 @@ final class Mask
 
     private const CHARACTERS = 1000;
 
+    /** More of a message than this isn't even looked at */
+    private const BYTES = 64 * 1024;
+
+    /** What secrets() leaves of $message, at most 1,000 characters of it. */
+    public static function message(string $message): string
+    {
+        return Text::cut(self::secrets(Text::start($message, self::BYTES)[0]), self::CHARACTERS);
+    }
+
     /**
      * $message without the user and password of an address (also one that can't be parsed), the values of `password=` and
-     * the like, and the values of secret settings; at most 1,000 characters of it.
+     * the like, and the values of secret settings.
      */
-    public static function message(string $message): string
+    public static function secrets(string $message): string
     {
         $message = Text::utf8($message);
         $secrets = [];
@@ -34,7 +43,6 @@ final class Mask
         $message = strtr($message, $secrets);
         // Up to the last @ of the word: S3cr/et@1 is a password somebody has
         $message = (string) preg_replace('#\b([a-z][a-z0-9+.-]*://)\S*@#i', '$1' . self::TEXT . '@', $message);
-        $message = (string) preg_replace('/\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|\'[^\']*\'?|[^\s;,&)]+)/i', '$1$2' . self::TEXT, $message);
-        return Text::cut($message, self::CHARACTERS);
+        return (string) preg_replace('/\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|\'[^\']*\'?|[^\s;,&)]+)/i', '$1$2' . self::TEXT, $message);
     }
 }

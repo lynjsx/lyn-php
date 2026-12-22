@@ -345,16 +345,21 @@ document.getElementById('toggle-theme').onclick = () => {
 };
 syncThemeBtn();
 
-function setSidebar(html) {
-  const side = document.getElementById('sidebar');
-  side.innerHTML = html;
-  keepFeatures(side);
+// Draws a box anew. The button or field in it that has the keyboard's focus has it again when it is still there: after
+// Refresh or Send, Tab doesn't start over at the top of the page
+const sameControl = el => el.id || el.hasAttribute('onclick') ? [el.tagName, el.id, el.getAttribute('onclick'), JSON.stringify({ ...el.dataset })].join('\n') : null;
+function redraw(box, html) {
+  const had = box !== document.activeElement && box.contains(document.activeElement) ? sameControl(document.activeElement) : null;
+  box.innerHTML = html;
+  keepFeatures(box);
+  const again = had && [...box.querySelectorAll('button, input, select, textarea')].find(el => sameControl(el) === had);
+  if (again) again.focus({ preventScroll: true });
 }
+const setSidebar = html => redraw(document.getElementById('sidebar'), html);
 function setMain(html) {
-  const main = document.getElementById('studio-main');
-  main.innerHTML = notice + html;
+  const above = notice;
   notice = '';
-  keepFeatures(main);
+  redraw(document.getElementById('studio-main'), above + html);
 }
 // What belongs to a section this port doesn't have goes
 function keepFeatures(box) {
@@ -794,8 +799,7 @@ function dbSidebar(html) {
   const select = document.getElementById('db-connection');
   if (select) select.selectedIndex = dbConnections.findIndex(c => c.name === dbConnection);
   const nav = document.getElementById('db-nav');
-  nav.innerHTML = html;
-  keepFeatures(nav);
+  redraw(nav, html);
 }
 window.chooseConnection = at => {
   const input = document.getElementById('sql-input');
@@ -1226,7 +1230,8 @@ function mailOpened(m) {
   const list = v => (v || []).join(', ');
   const about = [['From', m.from], ['To', list(m.to)], ['Cc', list(m.cc)], ['Bcc', list(m.bcc)], ['Reply-To', m.replyTo], ['Recipients', m.recipients],
     ['Sent', fmtTs(m.sentAt)], ['Transport', m.transport], ['Result', m.status], ['Error', m.error]].filter(([, v]) => v !== null && v !== undefined && v !== '');
-  const cut = m.cut ? '<div class="pad muted" style="font-size:12px">Cut at 256 KiB.</div>' : '';
+  // One `cut` for both: the one that was cut ends with …
+  const cut = body => m.cut && String(body).endsWith('…') ? '<div class="pad muted" style="font-size:12px">Cut at 256 KiB.</div>' : '';
   const linkRows = mailLinks.map((l, i) => `<tr><td>${l.text ? esc(l.text) : '<span class="muted">(no text)</span>'}</td><td><code style="word-break:break-all">${esc(l.href)}</code></td><td style="text-align:right"><button class="btn sec sm" onclick="copyMailLink(${i}, this)">Copy</button></td></tr>`).join('');
   const files = (m.attachments || []).map(a => `<tr><td><code>${esc(a.name)}</code></td><td>${orDash(a.type)}</td><td>${a.bytes === null || a.bytes === undefined ? '—' : esc(a.bytes) + ' B'}</td></tr>`).join('');
   return {
@@ -1234,9 +1239,9 @@ function mailOpened(m) {
     buttons: backBtn('mail', m.id),
     html: plainCard('Mail', pairTable(about))
       + (m.html ? plainCard('HTML', `<div class="pad">${frame ?? '<p style="color:var(--err-text)">This HTML can\'t be shown safely. Its source is below.</p>'}
-          <details style="margin-top:8px"><summary style="cursor:pointer" class="muted">HTML source</summary><pre style="max-height:50vh;overflow:auto">${esc(m.html)}</pre></details></div>${cut}`, 'Pictures from the web and links are off') : '')
+          <details style="margin-top:8px"><summary style="cursor:pointer" class="muted">HTML source</summary><pre style="max-height:50vh;overflow:auto">${esc(m.html)}</pre></details></div>${cut(m.html)}`, 'Pictures from the web and links are off') : '')
       + (linkRows && plainCard('Links in the HTML', `<div style="overflow:auto"><table><tbody>${linkRows}</tbody></table></div>`, links.length > 20 ? `20 of ${links.length} shown` : ''))
-      + (m.text ? plainCard('Text', `<div class="pad"><pre style="white-space:pre-wrap">${esc(m.text)}</pre></div>${cut}`) : '')
+      + (m.text ? plainCard('Text', `<div class="pad"><pre style="white-space:pre-wrap">${esc(m.text)}</pre></div>${cut(m.text)}`) : '')
       + ((m.headers || []).length ? plainCard('Headers', pairTable(m.headers.map(h => [h.name, h.value]))) : '')
       + (files && plainCard('Attachments', `<table><thead><tr><th>Name</th><th>Type</th><th>Size</th></tr></thead><tbody>${files}</tbody></table>`, 'content isn\'t kept')),
   };

@@ -107,11 +107,11 @@ final class ActivityStore
             if ($dir === null) {
                 return;
             }
-            $short = static fn (string $text): string => Text::cut(Text::utf8($text), self::CHARACTERS);
+            $short = static fn (string $text): string => Text::cut(Text::start($text, 4 * self::CHARACTERS)[0], self::CHARACTERS); // (4 bytes at most for each)
             $address = static fn (array $a): string => $short(($a['name'] ?? null) !== null ? "{$a['name']} <{$a['email']}>" : (string) $a['email']);
             $addresses = static fn (array $list): array => array_map($address, array_values(array_slice($list, 0, self::ITEMS)));
-            $text = Text::utf8((string) $message->text);
-            $html = Text::utf8((string) $message->html);
+            [$text, $textCut] = Text::start((string) $message->text, self::BODY_BYTES);
+            [$html, $htmlCut] = Text::start((string) $message->html, self::BODY_BYTES);
             $headers = [];
             foreach (array_slice($message->otherHeaders(), 0, self::ITEMS) as [$name, $value]) {
                 $headers[] = ['name' => $short($name), 'value' => $short($value)];
@@ -128,9 +128,9 @@ final class ActivityStore
                 'transport' => $short($transport),
                 'status' => $status,
                 'error' => $error === null ? null : Mask::message($error),
-                'text' => $text === '' ? null : Text::cutBytes($text, self::BODY_BYTES),
-                'html' => $html === '' ? null : Text::cutBytes($html, self::BODY_BYTES),
-                'cut' => max(strlen($text), strlen($html)) > self::BODY_BYTES,
+                'text' => $text === '' ? null : $text,
+                'html' => $html === '' ? null : $html,
+                'cut' => $textCut || $htmlCut,
                 'headers' => $headers,
                 'attachments' => array_map(static fn (array $a): array => [
                     'name' => $short($a['name']), 'type' => $short($a['mime']), 'bytes' => strlen($a['content']),
@@ -212,6 +212,7 @@ final class ActivityStore
         if ($lock === false) {
             return null;
         }
+        @chmod($file, 0600);
         flock($lock, LOCK_EX);
         fwrite($lock, '1'); // empty: not locked yet
         fflush($lock);
@@ -231,10 +232,16 @@ final class ActivityStore
             return;
         }
         $this->remember([$run['task'] => [
-            'at' => $run['at'], 'status' => $status, 'durationMs' => round($durationMs, 2), 'error' => $error === null ? null : Mask::message($error),
+            'at' => $run['at'], 'status' => $status, 'durationMs' => round($durationMs, 2), 'error' => $status === 'ran' ? null : self::reason($error),
         ]], $tasks);
         fclose($run['lock']);
         @unlink($run['file']);
+    }
+
+    /** Why a task failed, for Studio: its message without secrets, or that it has none. */
+    public static function reason(?string $error): string
+    {
+        return Mask::message($error ?? '') ?: 'The task failed';
     }
 
     /**
@@ -282,6 +289,7 @@ final class ActivityStore
         if ($lock === false) {
             return;
         }
+        @chmod($this->dir . '/schedule.lock', 0600);
         for ($tries = 0; !flock($lock, LOCK_EX | LOCK_NB); $tries++) {
             if ($tries === 20) {
                 fclose($lock);

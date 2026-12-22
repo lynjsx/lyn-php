@@ -814,6 +814,14 @@ final class Studio
         }
 
         $stats = Queue::stats();
+        $masked = static function (array $row): array {
+            foreach (['error', 'error_message', 'trace'] as $key) {
+                if (is_string($row[$key] ?? null)) {
+                    $row[$key] = Mask::secrets($row[$key]);
+                }
+            }
+            return $row;
+        };
         $jobs = array_map(static fn (Job $j): array => [
             'id' => self::safeInt($j->id),
             'queue' => $j->queue,
@@ -826,7 +834,7 @@ final class Studio
             'reservedAt' => $j->reservedAt,
             'reservedBy' => $j->reservedBy,
             'uniqueKey' => $j->uniqueKey,
-            'lastError' => $j->lastError,
+            'lastError' => $j->lastError === null ? null : Mask::secrets($j->lastError),
             'createdAt' => $j->createdAt,
         ], Queue::list(limit: 50));
 
@@ -835,8 +843,8 @@ final class Studio
             'initialized' => true,
             'stats' => $stats,
             'jobs' => $jobs,
-            'failed' => self::cells(Queue::failed(50)),
-            'progress' => array_map(static fn (array $p): array => ['jobId' => self::cell($p['jobId'] ?? null)] + $p, Queue::recentProgress(25)),
+            'failed' => array_map($masked, self::cells(Queue::failed(50))),
+            'progress' => array_map(static fn (array $p): array => $masked(['jobId' => self::cell($p['jobId'] ?? null)] + $p), Queue::recentProgress(25)),
         ]);
     }
 
@@ -959,12 +967,13 @@ final class Studio
             throw new RpcError('"payload" is longer than 64 KiB', 422);
         }
         $payload = null;
-        if (trim($json) !== '') {
+        if (trim($json, " \t\r\n") !== '') {
             $payload = json_decode($json); // (as objects: {} stays {})
             if (json_last_error() === JSON_ERROR_INVALID_PROPERTY_NAME) {
                 $payload = json_decode($json, true); // a key that starts with a NUL
             }
-            if (json_last_error() !== JSON_ERROR_NONE) {
+            // Also what can be read but not written again: 1e400, or nested so deep that no transport can wrap it
+            if (json_last_error() !== JSON_ERROR_NONE || json_encode([[$payload]]) === false) {
                 throw new RpcError('"payload" isn\'t valid JSON', 422);
             }
         }

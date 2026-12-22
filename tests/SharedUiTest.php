@@ -40,7 +40,7 @@ final class SharedUiTest
      * change of a page is a change here and a new copy in every port.
      */
     public const HASHES = [
-        'studio.html' => '35268a2ea6288f5cb06de88d4390f81442b14edae22a880d20191e9c55138e9e',
+        'studio.html' => 'dd02d9199e7f3a928aea1e15f6ae5de1c422ca1380f2039c8d97a29931e0351e',
         'studio-graph.js' => '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
         'admin.html' => 'e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a',
         'admin-login.html' => '6bf88d207a20a44813e0b7640e2326c5bbe7a8d5819b4a17a820387a6501e530',

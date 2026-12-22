@@ -160,6 +160,8 @@ final class ActivityStoreTest
             $store->renew();
             self::add($store);
             $run = $store->runStarted(str_repeat('a', 40));
+            $marks = glob($this->dir . '/new/cache/studio/runs/*') ?: [];
+            $markModes = array_map(static fn (string $path): string => sprintf('%03o', fileperms($path) & 0777), $marks);
             $store->runEnded($run, 'ran', 1.0, null, [str_repeat('a', 40)]);
         } finally {
             umask($mask);
@@ -168,7 +170,8 @@ final class ActivityStoreTest
         $mode = static fn (string $path): string => sprintf('%03o', fileperms($path) & 0777);
         if (PHP_OS_FAMILY !== 'Windows') {
             Assert::same(['700', '700', '700'], [$mode($studio), $mode("{$studio}/mail"), $mode("{$studio}/runs")]);
-            foreach ([...glob("{$studio}/mail/*") ?: [], "{$studio}/on.json", "{$studio}/schedule.json"] as $file) {
+            Assert::same(['600'], $markModes, 'the mark of a run');
+            foreach ([...glob("{$studio}/mail/*") ?: [], "{$studio}/on.json", "{$studio}/schedule.json", "{$studio}/schedule.lock"] as $file) {
                 Assert::same('600', $mode($file), $file);
             }
             // Opened up by somebody (a chmod -R, an archive): closed again before anything more is put in it
