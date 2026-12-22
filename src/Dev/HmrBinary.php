@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Dev;
 
+use Lyn\Http\LocalVisitor;
 use RuntimeException;
 
 /**
@@ -33,7 +34,8 @@ final class HmrBinary
      * Behind the binary, PHP sees every request come from 127.0.0.1, so a check for "is this a local client"
      * (Lyn Studio's) would let in anyone who can reach the binary: with `lyn serve --host=0.0.0.0`, the whole
      * network. The binary puts the real client's address in X-Forwarded-For, and drops any X-Forwarded-For
-     * the client sent (Go's ReverseProxy with Rewrite and SetXForwarded), so it holds exactly one address.
+     * the client sent (Go's ReverseProxy with Rewrite and SetXForwarded), so it holds exactly one address. For a
+     * tunnel that connects from this computer it is the tunnel's visitor, or "unknown" (hmr/visitor.go).
      * `lyn serve`'s router calls this first, to make that address REMOTE_ADDR.
      *
      * Only a request from loopback is rewritten (a client on the network can't claim to be local by sending
@@ -55,10 +57,10 @@ final class HmrBinary
             return;
         }
         $client = trim($forwarded);
-        // X_Forwarded_For has the same name in $_SERVER and replaces the binary's own header, so a client could
-        // choose its address (127.0.0.1, which opens Studio). Newer binaries drop it
+        // X_Forwarded_For and X.Forwarded.For have the same name in $_SERVER and replace the binary's own header, so a
+        // client could choose its address (127.0.0.1, which opens Studio). Newer binaries drop them
         foreach (function_exists('getallheaders') ? array_keys(getallheaders()) : [] as $name) {
-            if (str_contains((string) $name, '_') && strtolower(strtr((string) $name, '_', '-')) === 'x-forwarded-for') {
+            if (strtolower((string) $name) !== 'x-forwarded-for' && LocalVisitor::headerName((string) $name) === 'x-forwarded-for') {
                 $client = '';
             }
         }
@@ -109,12 +111,38 @@ final class HmrBinary
         return null;
     }
 
+    /**
+     * Why `lyn serve` doesn't use the binary, and what to do about it, or null when it does.
+     */
+    public static function problem(string $binary): ?string
+    {
+        if (self::namesVisitors($binary)) {
+            return null;
+        }
+        $why = self::version($binary) === null
+            ? "{$binary} doesn't run on this machine"
+            : "{$binary} is older than this Lyn and can't tell the visitors of a tunnel from you";
+        return $why . ', so it isn\'t used: pages poll for changes. '
+            . (getenv('LYN_HMR_BIN') === $binary
+                ? 'LYN_HMR_BIN names it: replace that file, or unset LYN_HMR_BIN and run `lyn hmr install`.'
+                : 'Update it with `lyn hmr install`.');
+    }
+
     /** The binary's version line ("lyn-hmr v1.2.0 (protocol 1)"), or null if it doesn't run here. */
     public static function version(string $binary): ?string
     {
         $out = [];
         @exec(escapeshellarg($binary) . ' -version 2>&1', $out, $code);
         return $code === 0 && isset($out[0]) ? trim($out[0]) : null;
+    }
+
+    /**
+     * Whether the binary tells PHP who a tunnel (ngrok, cloudflared) connects for. Behind an older one, visitors
+     * of a tunnel that asks for localhost look like the developer, to whom Lyn Studio is open.
+     */
+    public static function namesVisitors(string $binary): bool
+    {
+        return preg_match('/\(protocol (\d+)\)/', self::version($binary) ?? '', $m) === 1 && (int) $m[1] >= 2;
     }
 
     /**

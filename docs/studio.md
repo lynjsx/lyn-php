@@ -117,6 +117,20 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   Under `lyn serve` with pushed hot reloading, PHP runs behind the lyn-hmr binary and every request reaches
   it from `127.0.0.1`; the dev router takes the client's real address from the binary instead, so
   `lyn serve --host=0.0.0.0` (to test from a phone) doesn't open Studio to the network.
+- **Not through a tunnel or proxy that says who it connects for**: ngrok, cloudflared and reverse proxies connect from
+  `127.0.0.1` for visitors anywhere. Studio reads whom they connect for (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) and answers
+  `403` unless that is this computer too, even at a name in `LYN_STUDIO_HOSTS`. It does the same when
+  `X-Forwarded-Host` names another host than the one asked for.
+- **What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you. Never
+  put these in front of a development server that others can reach: a raw TCP forward (`ssh -R`, `ngrok tcp`, a port
+  forwarded in a router), or a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`. A
+  proxy on your own computer needs these lines (Apache passes the address on by itself; add `ProxyPreserveHost On`):
+  ```nginx
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+  ```
+  To use Studio on a remote machine, bring its port to your own computer (`ssh -L 8080:127.0.0.1:8080 …`) and open
+  `http://localhost:8080/_lyn/studio`.
 - **DNS rebinding protection**: a page on another site can re-point its own domain name at `127.0.0.1`, which
   makes its requests look local and same-origin. Studio therefore only answers to the host names `localhost`,
   `*.localhost` and IP addresses (`127.0.0.1`, `[::1]`, a LAN address). To open it at another name, such as
@@ -136,4 +150,6 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   $app->studio(guard: fn (Request $req): bool => Auth::can('admin'));
   ```
   Only `true` lets a request in: a guard that returns `null`, a user array or `1` denies.
+  This needs your own entry file (`public/index.php`), with `studio(guard: …)` after `hot()` if you call both: `lyn serve`
+  runs Studio without a guard, for this computer only.
 - **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `env/reveal`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.

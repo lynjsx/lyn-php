@@ -14,6 +14,7 @@ use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Db\Schema;
 use Lyn\Http\Attributes;
+use Lyn\Http\LocalVisitor;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Http\UploadedFile;
@@ -51,8 +52,11 @@ final class AdminPanel
     public const HOSTS_ENV = 'LYN_ADMIN_HOSTS';
     private const SESSION_KEY = '_lyn_admin_auth';
 
-    /** Which password the session signed in with (see currentMark()) */
+    /** Which password the session signed in with (see currentMark()), or QUICK_MARK */
     private const MARK_KEY = self::SESSION_KEY . '_mark';
+
+    /** The mark of a session made by the localhost quick sign-in, which no password backs */
+    private const QUICK_MARK = 'quick';
 
     /** Lets someone who isn't an administrator use Access Control, to hand out what they hold themselves */
     private const RBAC_ABILITY = 'admin.rbac';
@@ -68,6 +72,9 @@ final class AdminPanel
     private const KNOWN_ADDRESS_SECONDS = 30 * 86400;
 
     private static ?string $dummyHash = null;
+
+    /** Whether the request being answered may use the quick sign-in, and a session it made */
+    private bool $quickSignIn = false;
 
     private readonly string $prefix;
 
@@ -132,15 +139,13 @@ final class AdminPanel
         if ($hostErr !== null) {
             return self::withSecurityHeaders($hostErr);
         }
-        if ($this->allowLoopbackDev && $this->guard === null && $this->ability === null && $this->authenticate === null && !self::hasEnvCredentials()) {
-            $peer = $rawPeer ?? $request->ip;
-            if (!self::isLoopbackIp($peer)) {
-                return self::withSecurityHeaders(Response::json([
-                    'ok' => false,
-                    'error' => 'Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured',
-                ], 403));
+        if ($this->allowLoopbackDev && !$this->hasExplicitAccess()) {
+            $notLocal = self::notLocalError($request, $rawPeer);
+            if ($notLocal !== null) {
+                return self::withSecurityHeaders($notLocal);
             }
         }
+        $this->quickSignIn = $this->isLocalDevQuickLoginAllowed($request, $rawPeer);
 
         // Built-in login page and auth endpoints (accessible before admin session exists)
         if ($sub === '/login') {
@@ -1149,14 +1154,7 @@ final class AdminPanel
         }
 
         if ($this->allowLoopbackDev) {
-            $peer = $rawPeer ?? $request->ip;
-            if (!self::isLoopbackIp($peer)) {
-                return Response::json([
-                    'ok' => false,
-                    'error' => 'Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured',
-                ], 403);
-            }
-            return null;
+            return self::notLocalError($request, $rawPeer);
         }
 
         return Response::json(['ok' => false, 'error' => 'Forbidden'], 403);
@@ -1236,8 +1234,16 @@ final class AdminPanel
             return null;
         }
         $mark = Session::get(self::MARK_KEY);
-        if (is_string($mark) && !hash_equals($mark, $this->currentMark($val, $mark) ?? '')) {
-            // The password (or the user name in LYN_ADMIN_*, or the account's role) was changed since it signed in
+        $valid = match (true) {
+            $mark === self::QUICK_MARK => $this->quickSignIn,
+            is_string($mark) => hash_equals($mark, $this->currentMark($val, $mark) ?? ''),
+            // Without a mark: an authenticator's, or a quick sign-in from before those were marked (lyn-php 0.13.0
+            // and older gave them to visitors of a tunnel too)
+            default => $this->authenticate !== null,
+        };
+        if (!$valid) {
+            // The password (or the user name in LYN_ADMIN_*, or the account's role) was changed since it signed in,
+            // or a quick sign-in's session is used from elsewhere
             Session::forget(self::SESSION_KEY);
             Session::forget(self::MARK_KEY);
             return null;
@@ -1452,20 +1458,57 @@ final class AdminPanel
         Auth::clearCache();
         Session::regenerate();
         Session::put(self::SESSION_KEY, $user);
-        Session::forget(self::MARK_KEY);
+        Session::put(self::MARK_KEY, self::QUICK_MARK);
 
         return Response::json(['ok' => true, 'user' => $user]);
     }
 
+    /**
+     * The quick sign-in asks for no password, so it is only for the developer at this computer: in development, when
+     * nothing else decides who gets in, and for a request made here to a name of this computer. A name in allowedHosts
+     * doesn't count: it may be a tunnel's.
+     */
     private function isLocalDevQuickLoginAllowed(Request $request, ?string $rawPeer): bool
     {
-        if (!$this->allowLoopbackDev) {
-            return false;
+        return $this->isDeveloper($request, $rawPeer) && self::asksForThisComputer($request);
+    }
+
+    /** The developer, but at a name such as myapp.test: the quick sign-in works for them at localhost. */
+    private function isDeveloperAtAnotherName(Request $request, ?string $rawPeer): bool
+    {
+        return $this->isDeveloper($request, $rawPeer) && !self::asksForThisComputer($request) && $this->hasDbUsersTable();
+    }
+
+    private function isDeveloper(Request $request, ?string $rawPeer): bool
+    {
+        return $this->allowLoopbackDev && !$this->hasExplicitAccess() && !Env::isProduction()
+            && LocalVisitor::isLocal($rawPeer ?? $request->ip, $request->headers);
+    }
+
+    /** Every browser and tunnel sends Host; a request without one is a local program's. */
+    private static function asksForThisComputer(Request $request): bool
+    {
+        $host = trim((string) $request->header('host'));
+        return $host === '' || LocalVisitor::isLocalHost($host);
+    }
+
+    /** Whether something besides being at this computer decides who gets in. */
+    private function hasExplicitAccess(): bool
+    {
+        return $this->guard !== null || $this->ability !== null || $this->authenticate !== null || self::hasEnvCredentials();
+    }
+
+    /** Why a request that nothing else lets in isn't one from this computer, or null when it is. */
+    private static function notLocalError(Request $request, ?string $rawPeer): ?Response
+    {
+        if (LocalVisitor::isLocal($rawPeer ?? $request->ip, $request->headers)) {
+            return null;
         }
-        if (\Lyn\Config\Env::isProduction()) {
-            return false;
-        }
-        return self::isLoopbackIp($rawPeer ?? $request->ip);
+        return Response::json([
+            'ok' => false,
+            'error' => 'Lyn Admin is restricted to localhost in dev mode unless an ability, authenticator, or guard is configured'
+                . LocalVisitor::reason($request->headers),
+        ], 403);
     }
 
     /**
@@ -1531,7 +1574,7 @@ final class AdminPanel
     private function hostError(Request $request): ?Response
     {
         $allowed = $this->allowedHostNames();
-        if (($this->guard !== null || $this->ability !== null || $this->authenticate !== null || self::hasEnvCredentials()) && $allowed === []) {
+        if ($this->hasExplicitAccess() && $allowed === []) {
             return null;
         }
         $raw = $request->header('host');
@@ -1542,7 +1585,7 @@ final class AdminPanel
         if ($name !== null && in_array($name, $allowed, true)) {
             return null;
         }
-        if ($name !== null && $this->guard === null && $this->ability === null && $this->authenticate === null && !self::hasEnvCredentials()
+        if ($name !== null && !$this->hasExplicitAccess()
             && ($name === 'localhost' || str_ends_with($name, '.localhost') || filter_var($name, FILTER_VALIDATE_IP) !== false)) {
             return null;
         }
@@ -1599,11 +1642,6 @@ final class AdminPanel
             $host = substr($host, 0, $colon);
         }
         return $host === '' ? null : $host;
-    }
-
-    private static function isLoopbackIp(string $ip): bool
-    {
-        return in_array(strtolower(trim($ip)), ['127.0.0.1', '::1', 'localhost'], true);
     }
 
     private static function hostOf(string $origin): ?string
@@ -3208,7 +3246,7 @@ function SprintAnalyticsCard(int $projectId): mixed
             <tr><td><code>GET ${esc(schema.prefix)}</code></td><td>Admin Console SPA (or Login page when unauthenticated)</td><td>Host allow-list + Auth/Guard + <code>no-store</code> + <code>X-Frame-Options: DENY</code></td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/login</code></td><td>Standalone Studio-styled Sign-In screen (+ Localhost Admin Picker in dev)</td><td>Host allow-list + Loopback check</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/login</code></td><td>Email/username + password authentication</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Rate Limit (<code>10 / 60s</code> per IP) + Session regeneration</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + loopback IP + admin-role verification</td></tr>
+            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + this computer only (not through a tunnel or proxy that says who it connects for) + <code>localhost</code> Host + admin-role verification</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/logout</code></td><td>Clears Admin &amp; <code>Lyn\\Auth</code> session</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin</td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/api/schema</code></td><td>Returns groups, items, params, and session metadata</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability filter</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/invoke</code></td><td>Invokes admin-only <code>.lyn</code> functions &amp; <code>Admin::register()</code> callables</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability + target <code>#[Auth]</code>/<code>#[RateLimit]</code>/<code>#[Middleware]</code></td></tr>
@@ -3227,7 +3265,7 @@ function SprintAnalyticsCard(int $projectId): mixed
           </ol>
 
           <div class="doc-callout warn">
-            <strong>Localhost Dev Quick Admin Sign-In:</strong> On <code>127.0.0.1</code> / <code>::1</code> when <code>APP_ENV !== 'production'</code>, the login screen lists database accounts whose <code>role</code> is in <code>['admin', 'super', 'superadmin', 'super_admin', 'owner']</code> for one-click sign-in. Non-admin roles are excluded and rejected with 403, and the endpoint is completely disabled in production.
+            <strong>Localhost Dev Quick Admin Sign-In:</strong> At <code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code> on your own computer, when <code>APP_ENV !== 'production'</code> and no password, ability, guard or authenticator is set, the login screen lists database accounts whose <code>role</code> is in <code>['admin', 'super', 'superadmin', 'super_admin', 'owner']</code> for one-click sign-in. Non-admin roles are excluded and rejected with 403, and the endpoint is completely disabled in production.
           </div>
 
           <div class="doc-sub">${svgIcon('shield', 14)}<span>Production Configuration (4 Supported Patterns)</span></div>
@@ -4950,6 +4988,8 @@ HTML;
                 . '<div class="dev-head">' . $shieldSvg . '<span>Localhost Dev — Quick Admin Sign-In</span></div>'
                 . '<div class="dev-list">' . $rows . '</div>'
                 . '</div>';
+        } elseif ($request !== null && $this->isDeveloperAtAnotherName($request, $rawPeer)) {
+            $devPickerHtml = '<div class="dev-box"><p class="sub" style="margin:0">Open this page at <code>localhost</code> to sign in without a password.</p></div>';
         }
 
         $html = <<<'HTML'

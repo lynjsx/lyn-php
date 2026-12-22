@@ -24,6 +24,9 @@ vendor/bin/lyn hmr install   # downloads this machine's build from GitHub releas
 vendor/bin/lyn hmr           # shows the binary in use and its version
 ```
 
+After updating Lyn, run `lyn hmr install` again. A binary from before 0.13.1 can't tell the visitors of a tunnel from
+you, so `lyn serve` says so and polls instead of using it, and so does `lyn hmr`.
+
 `lyn serve` then runs it on the port you browse to, with PHP's server on a private port behind it. The binary
 watches the files and streams each change to open pages over Server-Sent Events, and passes every other
 request through to PHP. Because it's one port and plain HTTP, it works over SSH port forwarding, a remote dev

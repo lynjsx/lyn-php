@@ -14,6 +14,7 @@ use Lyn\Db\Db;
 use Lyn\Db\Migrator;
 use Lyn\Db\Schema;
 use Lyn\Http\Attributes;
+use Lyn\Http\LocalVisitor;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
@@ -77,8 +78,9 @@ final class Studio
             if (($this->guard)($request) !== true) {
                 return Response::json(['error' => 'Forbidden'], 403);
             }
-        } elseif (!self::isLoopbackIp($request->ip)) {
-            return Response::json(['error' => 'Lyn Studio is restricted to localhost unless an explicit guard is configured'], 403);
+        } elseif (!LocalVisitor::isLocal($request->ip, $request->headers)) {
+            return Response::json(['error' => 'Lyn Studio is restricted to localhost unless an explicit guard is configured'
+                . LocalVisitor::reason($request->headers)], 403);
         }
 
         $sub = substr($request->path, strlen(self::PREFIX));
@@ -296,11 +298,6 @@ final class Studio
             $host = substr($host, 0, $colon);
         }
         return $host === '' ? null : $host;
-    }
-
-    private static function isLoopbackIp(string $ip): bool
-    {
-        return in_array(strtolower(trim($ip)), ['127.0.0.1', '::1', 'localhost'], true);
     }
 
     private static function hostOf(string $origin): ?string
