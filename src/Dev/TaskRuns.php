@@ -1,0 +1,189 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lyn\Dev;
+
+use InvalidArgumentException;
+use Lyn\Project;
+use Lyn\Runtime\PrivateDir;
+use Lyn\Schedule\CronExpression;
+use Lyn\Schedule\Schedule;
+use Lyn\Schedule\Task;
+
+/**
+ * Lyn Studio's Schedules page: the scheduled tasks with what is known of their runs, and Run now.
+ *
+ * Run now starts `lyn schedule:run` for one task, a process of its own: the task runs as it does from the scheduler
+ * (nobody is signed in, there is no request), one that calls exit() or crashes doesn't take the dev server along, and a
+ * long one goes on when Studio has stopped waiting.
+ *
+ * @internal
+ */
+final class TaskRuns
+{
+    /** Seconds Studio waits for the end; php -S answers nobody else in that time, unless it has several workers */
+    private const WAIT = 30.0;
+    private const WAIT_ALONE = 3.0;
+
+    public function __construct(private readonly ?float $wait = null)
+    {
+    }
+
+    /**
+     * What schedules/run takes: the task's position and name, so that the id of a task that was moved or renamed since
+     * finds nothing rather than another one.
+     */
+    public static function id(int $index, Task $task): string
+    {
+        return $index . ':' . Text::utf8($task->name);
+    }
+
+    public static function find(string $id): ?Task
+    {
+        foreach (Schedule::all() as $index => $task) {
+            if (self::id($index, $task) === $id) {
+                return $task;
+            }
+        }
+        return null;
+    }
+
+    /** @return list<array<string, mixed>> */
+    public static function list(ActivityStore $store): array
+    {
+        $runs = $store->runs();
+        $tasks = Schedule::all();
+        $keys = ActivityStore::taskKeys($tasks);
+        $out = [];
+        foreach ($tasks as $index => $task) {
+            $problem = $next = null;
+            try {
+                new CronExpression($task->expression);
+                $task->timezone === null || new \DateTimeZone($task->timezone);
+            } catch (\Exception $e) {
+                $problem = Mask::message($e->getMessage());
+            }
+            if ($problem === null) {
+                try {
+                    $next = $task->nextRunDate()->getTimestamp();
+                } catch (InvalidArgumentException) {
+                    // never, or not within four years
+                }
+            }
+            $out[] = [
+                'id' => self::id($index, $task),
+                'name' => $task->name,
+                'description' => $task->description === '' ? null : $task->description,
+                'expression' => $task->expression,
+                'timezone' => $task->timezone ?? date_default_timezone_get(),
+                'problem' => $problem,
+                'nextRun' => $next,
+                'running' => $runs[$keys[$index]]['running'] ?? false,
+                'lastRun' => $runs[$keys[$index]]['last'] ?? null,
+            ];
+        }
+        return $out;
+    }
+
+    /**
+     * Runs the task and waits for its end, but not for ever.
+     *
+     * @return array{ok: bool, status: 'ran'|'failed'|'skipped'|'running', durationMs: int|float|null, error: ?string}
+     */
+    public function run(Project $project, string $id): array
+    {
+        $config = $project->basePath() . DIRECTORY_SEPARATOR . 'lyn.json';
+        if (!is_file($config)) {
+            return self::failed('Studio runs a task as `lyn schedule:run` does, and that needs a lyn.json: there is none in ' . $project->basePath());
+        }
+        $alone = PHP_SAPI === 'cli-server' && (int) getenv('PHP_CLI_SERVER_WORKERS') < 2;
+        $until = microtime(true) + ($this->wait ?? ($alone ? self::WAIT_ALONE : self::WAIT));
+        @set_time_limit((int) self::WAIT + 30);
+
+        // The id goes in a file and the result comes back in it: a name can have characters that a command line can't
+        $file = PrivateDir::temp('task-runs') . DIRECTORY_SEPARATOR . bin2hex(random_bytes(12)) . '.json';
+        file_put_contents($file, (string) json_encode(['id' => $id]));
+        $log = fopen('php://stderr', 'w'); // what the task prints is for the server's log
+        $null = ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'];
+        $process = function_exists('proc_open')
+            ? @proc_open([...self::withoutSockets(), self::php(), dirname(__DIR__, 2) . '/bin/lyn', 'schedule:run', $config, '--studio=' . $file], [$null, $log, $log], $pipes) : false;
+        if (!is_resource($process)) {
+            @unlink($file);
+            return self::failed('php can\'t be started, so the task didn\'t run (is proc_open in disable_functions?)');
+        }
+        while (($status = proc_get_status($process))['running'] && microtime(true) < $until) {
+            usleep(10_000);
+        }
+        $result = json_decode((string) file_get_contents($file), true);
+        @unlink($file); // and a process that goes on finds out that nobody waits for its result
+        if (is_array($result) && isset($result['status'])) {
+            return ['ok' => $result['status'] === 'ran', 'status' => $result['status'], 'durationMs' => $result['durationMs'], 'error' => $result['error']];
+        }
+        if ($status['running']) {
+            return ['ok' => true, 'status' => 'running', 'durationMs' => null, 'error' => null];
+        }
+        return self::failed('The task ended its process (' . ($status['signaled'] ? 'signal ' . $status['termsig'] : 'exit code ' . $status['exitcode']) . ')');
+    }
+
+    /** What the process of run() does, after the project's bootstrap file has registered the tasks. */
+    public static function child(Project $project, string $file): void
+    {
+        $request = json_decode((string) @file_get_contents($file), true);
+        $id = is_array($request) && is_string($request['id'] ?? null) ? $request['id'] : '';
+        $task = self::find($id);
+        if ($task === null) {
+            self::answer($file, self::failed('`lyn schedule:run` doesn\'t know this task: register it in the file that "bootstrap" in lyn.json names'));
+            return;
+        }
+        // One Run now of a task at a time, also of a task that may overlap: a second click is a mistake
+        $lock = fopen(PrivateDir::temp('task-runs') . DIRECTORY_SEPARATOR . sha1($project->basePath() . "\n" . $id) . '.lock', 'ce');
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+            self::answer($file, ['status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running']);
+            return;
+        }
+        $result = Schedule::runNow($task);
+        fclose($lock);
+        self::answer($file, match ($result['status']) {
+            'ran' => ['status' => 'ran', 'durationMs' => $result['durationMs'], 'error' => null],
+            'failed' => ['status' => 'failed', 'durationMs' => $result['durationMs'], 'error' => Mask::message($result['error'] ?? '') ?: 'The task failed'],
+            default => ['status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running'],
+        });
+    }
+
+    /** @param array<string, mixed> $result */
+    private static function answer(string $file, array $result): void
+    {
+        $handle = @fopen($file, 'r+'); // (not made again when Studio has stopped waiting and deleted it)
+        if ($handle !== false) {
+            ftruncate($handle, 0);
+            fwrite($handle, (string) json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE));
+            fclose($handle);
+        }
+    }
+
+    /** @return array{ok: false, status: 'failed', durationMs: null, error: string} */
+    private static function failed(string $error): array
+    {
+        return ['ok' => false, 'status' => 'failed', 'durationMs' => null, 'error' => $error];
+    }
+
+    /**
+     * What to put before a command so that it doesn't get the web server's open sockets. `php -S` hands on the one it
+     * listens on: while a long task ran, a restarted `lyn serve` would find its port taken. PHP can't close them, a
+     * shell can, up to 9 (the server opens that one first).
+     *
+     * @return list<string>
+     */
+    private static function withoutSockets(): array
+    {
+        return PHP_OS_FAMILY !== 'Windows' && is_executable('/bin/sh')
+            ? ['/bin/sh', '-c', 'exec 3>&- 4>&- 5>&- 6>&- 7>&- 8>&- 9>&-; exec "$@"', 'sh'] : [];
+    }
+
+    /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
+    private static function php(): string
+    {
+        return in_array(PHP_SAPI, ['cli', 'cli-server'], true) ? PHP_BINARY : PHP_BINDIR . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php');
+    }
+}

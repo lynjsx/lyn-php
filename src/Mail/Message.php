@@ -38,6 +38,9 @@ final class Message
     /** @var list<array{name: string, mime: string, content: string}> */
     public array $attachments = [];
 
+    /** @var list<string>|null the header lines toMime() wrote last */
+    private ?array $written = null;
+
     public static function make(): self
     {
         return new self();
@@ -195,10 +198,30 @@ final class Message
         }
 
         $bodySection = $this->buildBodyMime($lines);
+        $this->written = $lines;
         return [
             'messageId' => $messageId,
             'raw' => implode("\r\n", $lines) . "\r\n\r\n" . $bodySection,
         ];
+    }
+
+    /**
+     * The headers besides the addresses and the subject: those that were written when the message was built for its
+     * transport (Date, Message-ID, ...), or for a transport that builds none (an HTTP API) those the app set.
+     *
+     * @return list<array{0: string, 1: string}> name and value
+     * @internal
+     */
+    public function otherHeaders(): array
+    {
+        $headers = [];
+        foreach ($this->written ?? array_map(static fn (string $name, string $value): string => "{$name}: {$value}", array_map(strval(...), array_keys($this->headers)), $this->headers) as $line) {
+            [$name, $value] = explode(':', $line, 2);
+            if (!in_array(strtolower($name), ['from', 'to', 'cc', 'bcc', 'reply-to', 'subject'], true)) {
+                $headers[] = [$name, ltrim($value)];
+            }
+        }
+        return $headers;
     }
 
     /** @return array<string, mixed> */

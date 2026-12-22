@@ -34,6 +34,15 @@ final class Db
     /** @var array<string, string> driver name per connection */
     private static array $drivers = [];
 
+    /** @var array<string, true> connection names in the order they were first registered */
+    private static array $names = [];
+
+    /** @var array<string, string> name => the connection that stands in for it, see standIn() */
+    private static array $standIns = [];
+
+    /** Seconds after which opening a MySQL or PostgreSQL connection gives up, see openWithin(); null: the driver's own */
+    private static ?int $openWithin = null;
+
     private static bool $logging = false;
 
     /** @var list<array{connection: string, sql: string, bindings: array<int|string, mixed>, durationMs: float, rows: int, time: float}> */
@@ -56,6 +65,7 @@ final class Db
         bool $wal = false,
     ): void {
         unset(self::$connections[$name], self::$drivers[$name], self::$txDepth[$name]);
+        self::$names[$name] = true;
         self::$configs[$name] = [
             'dsn' => $dsn,
             'username' => $username,
@@ -101,6 +111,9 @@ final class Db
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
                 PDO::ATTR_EMULATE_PREPARES => false,
             ];
+            if (self::$openWithin !== null && preg_match('/^(?:mysql|pgsql):/i', $dsnOrPdo) === 1) {
+                $defaults[PDO::ATTR_TIMEOUT] = self::$openWithin; // (for SQLite it is how long to wait for a lock)
+            }
             $pdo = new PDO($dsnOrPdo, $username, $password, $options + $defaults);
         }
 
@@ -115,6 +128,7 @@ final class Db
             }
         }
 
+        self::$names[$name] = true;
         self::$connections[$name] = $pdo;
         self::$drivers[$name] = $driver;
         self::$txDepth[$name] = 0;
@@ -147,19 +161,80 @@ final class Db
         }
     }
 
+    /**
+     * The registered connections and their drivers, in the order they were registered; none is opened for it. The
+     * driver is null when only opening the connection would tell (a DSN alias of php.ini).
+     *
+     * @return array<string, ?string>
+     */
+    public static function connections(): array
+    {
+        $out = [];
+        foreach (array_keys(self::$names) as $name) {
+            $name = (string) $name; // (PHP makes "7" a number when it is an array's key)
+            $dsn = self::$configs[$name]['dsn'] ?? '';
+            $out[$name] = self::$drivers[$name] ?? (preg_match('/^(\w+):/', $dsn, $m) === 1 ? strtolower($m[1]) : null);
+        }
+        return $out;
+    }
+
+    /**
+     * Runs $work with $connection in the place of the connection called $name: whatever names $name, or no connection
+     * at all, uses $connection until $work is done. A migration written for the default database runs on another one so.
+     *
+     * @template T
+     * @param Closure(): T $work
+     * @return T
+     * @internal
+     */
+    public static function standIn(string $connection, Closure $work, string $name = 'default'): mixed
+    {
+        $before = self::$standIns;
+        self::$standIns[$name] = self::real($connection);
+        try {
+            return $work();
+        } finally {
+            self::$standIns = $before;
+        }
+    }
+
+    /**
+     * The connection that is really used for $name: itself, unless another stands in for it.
+     *
+     * @internal
+     */
+    public static function real(string $name): string
+    {
+        return self::$standIns[$name] ?? $name;
+    }
+
+    /**
+     * How long opening a MySQL or PostgreSQL connection may take from now on, in seconds; null: as long as the driver
+     * waits by itself. Lyn Studio sets it for its own requests, so a server that doesn't answer can't hold it up.
+     *
+     * @internal
+     */
+    public static function openWithin(?int $seconds): void
+    {
+        self::$openWithin = $seconds;
+    }
+
     public static function hasConnection(string $name = 'default'): bool
     {
+        $name = self::real($name);
         return isset(self::$connections[$name]) || isset(self::$configs[$name]);
     }
 
     /** True only when the underlying PDO instance has actually been opened (false for lazy registered configs). */
     public static function isConnected(string $name = 'default'): bool
     {
+        $name = self::real($name);
         return isset(self::$connections[$name]);
     }
 
     public static function pdo(string $name = 'default'): PDO
     {
+        $name = self::real($name);
         if (!isset(self::$connections[$name])) {
             if (isset(self::$configs[$name])) {
                 $cfg = self::$configs[$name];
@@ -172,6 +247,7 @@ final class Db
 
     public static function driver(string $name = 'default'): string
     {
+        $name = self::real($name);
         if (!isset(self::$drivers[$name])) {
             if (isset(self::$configs[$name])) {
                 $dsn = self::$configs[$name]['dsn'];
@@ -198,6 +274,7 @@ final class Db
      */
     public static function select(string $sql, array $bindings = [], string $connection = 'default'): array
     {
+        $connection = self::real($connection);
         $bindings = self::checkBindings($bindings);
         $start = hrtime(true);
         $stmt = self::pdo($connection)->prepare($sql);
@@ -227,6 +304,7 @@ final class Db
      */
     public static function statement(string $sql, array $bindings = [], string $connection = 'default'): int
     {
+        $connection = self::real($connection);
         $bindings = self::checkBindings($bindings);
         $start = hrtime(true);
         $stmt = self::pdo($connection)->prepare($sql);
@@ -261,6 +339,7 @@ final class Db
      */
     public static function afterCommit(Closure $callback, string $connection = 'default'): void
     {
+        $connection = self::real($connection);
         $level = self::$txDepth[$connection] ?? 0;
         if ($level === 0) {
             $callback();
@@ -272,7 +351,7 @@ final class Db
     /** How many transaction() calls are open on $connection: 0 outside one, 2 inside a nested one. */
     public static function transactionLevel(string $connection = 'default'): int
     {
-        return self::$txDepth[$connection] ?? 0;
+        return self::$txDepth[self::real($connection)] ?? 0;
     }
 
     /**
@@ -304,6 +383,7 @@ final class Db
         int $attempts = 3,
         bool $immediate = true,
     ): mixed {
+        $connection = self::real($connection);
         $pdo = self::pdo($connection);
         $depth = self::$txDepth[$connection] ?? 0;
         $maxAttempts = $depth === 0 ? max(1, $attempts) : 1;
@@ -475,6 +555,7 @@ final class Db
         if ($name === '' || str_contains($name, "\0")) {
             throw new InvalidArgumentException('A table or column name is not empty and has no NUL byte');
         }
+        $connection = self::real($connection);
         $driver = self::$drivers[$connection] ?? (self::hasConnection($connection) ? self::driver($connection) : 'sqlite');
         return match ($driver) {
             'mysql' => '`' . str_replace('`', '``', $name) . '`',
@@ -514,8 +595,9 @@ final class Db
             self::$drivers = [];
             self::$txDepth = [];
             self::$afterCommit = [];
+            self::$names = [];
         } else {
-            unset(self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name], self::$afterCommit[$name]);
+            unset(self::$names[$name], self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name], self::$afterCommit[$name]);
         }
     }
 

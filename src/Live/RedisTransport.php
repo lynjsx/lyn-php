@@ -7,6 +7,7 @@ namespace Lyn\Live;
 use Closure;
 use InvalidArgumentException;
 use Lyn\Redis\Connection;
+use RuntimeException;
 
 /**
  * Zero-dependency pure-PHP Redis transport for `Lyn\Live\Live` (no `ext-redis` required).
@@ -17,7 +18,7 @@ use Lyn\Redis\Connection;
  * - Rolling per-channel sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK` + `EXPIRE`) so `since()`
  *   serves cursor polling with O(log N) Redis reads and zero SQL database queries.
  */
-final class RedisTransport implements TransportInterface
+final class RedisTransport implements TransportInterface, Listing
 {
     private readonly Connection $connection;
 
@@ -144,6 +145,58 @@ final class RedisTransport implements TransportInterface
         return ['cursor' => $cursor, 'events' => $events];
     }
 
+    /** Channels with a key each: more than these aren't gone through, one by one */
+    private const MAX_CHANNELS = 1000;
+
+    public function recent(int $limit): array
+    {
+        // SCAN, never KEYS, which stops the server for everybody; the prefix is a name, not a pattern
+        $start = "{$this->prefix}:ch:";
+        $match = preg_replace('/[*?\[\]\\\\]/', '\\\\$0', $start) . '*';
+        $keys = [];
+        $cursor = '0';
+        do {
+            $page = $this->cmd(['SCAN', $cursor, 'MATCH', $match, 'COUNT', '500']);
+            $cursor = is_array($page) ? (string) ($page[0] ?? '0') : '0';
+            foreach (is_array($page) && is_array($page[1] ?? null) ? $page[1] : [] as $key) {
+                $keys[(string) $key] = true; // SCAN may give one twice
+            }
+            if (count($keys) > self::MAX_CHANNELS) {
+                throw new RuntimeException('More than ' . self::MAX_CHANNELS . ' channels: too many to list');
+            }
+        } while ($cursor !== '0');
+
+        // First the newest id of each channel: the newest $limit events are in the $limit channels with the highest
+        $keys = array_map(strval(...), array_keys($keys));
+        $newest = [];
+        foreach ($this->cmds(array_map(static fn (string $key): array => ['ZREVRANGE', $key, '0', '0', 'WITHSCORES'], $keys)) as $i => $row) {
+            if (is_array($row) && isset($row[1])) { // (not one that expired just now)
+                $newest[$keys[$i]] = (int) $row[1];
+            }
+        }
+        arsort($newest);
+        $keys = array_map(strval(...), array_keys($newest));
+        $events = [];
+        $top = array_slice($keys, 0, $limit);
+        foreach ($this->cmds(array_map(static fn (string $key): array => ['ZREVRANGE', $key, '0', (string) ($limit - 1)], $top)) as $rows) {
+            foreach (is_array($rows) ? $rows : [] as $raw) {
+                // (as objects: {} stays {})
+                $record = is_string($raw) ? json_decode($raw) : null;
+                if ($record instanceof \stdClass && isset($record->id, $record->channel, $record->event)) {
+                    $events[] = [
+                        'id' => (int) $record->id,
+                        'channel' => (string) $record->channel,
+                        'event' => (string) $record->event,
+                        'payload' => (string) json_encode($record->payload ?? null, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION),
+                        'createdAt' => (int) ($record->createdAt ?? 0),
+                    ];
+                }
+            }
+        }
+        usort($events, static fn (array $a, array $b): int => $b['id'] <=> $a['id']);
+        return ['events' => array_slice($events, 0, $limit), 'channels' => array_map(static fn (string $key): string => substr($key, strlen($start)), $keys)];
+    }
+
     public function hubConnectionFor(array $channels, int $ttlSeconds = 300): ?array
     {
         if ($this->hubUrl === null || $this->hubSecret === null || $this->hubSecret === '') {
@@ -190,6 +243,17 @@ final class RedisTransport implements TransportInterface
             return ($this->commandHandler)($args);
         }
         return $this->connection->cmd($args);
+    }
+
+    /**
+     * Several commands at once, and their answers in order: one round trip for all of them.
+     *
+     * @param list<list<string>> $commands
+     * @return list<mixed>
+     */
+    private function cmds(array $commands): array
+    {
+        return $this->commandHandler !== null ? array_map($this->commandHandler, $commands) : $this->connection->cmds($commands);
     }
 
     public function close(): void

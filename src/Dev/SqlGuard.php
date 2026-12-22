@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Dev;
 
 use Lyn\Db\Db;
+use Lyn\Runtime\RpcError;
 use PDO;
 
 /**
@@ -82,9 +83,9 @@ final class SqlGuard
      *
      * @return list<array<string, mixed>>
      */
-    public static function select(string $sql): array
+    public static function select(string $sql, string $connection = 'default'): array
     {
-        return self::read($sql, PHP_INT_MAX)['rows'];
+        return self::read($sql, PHP_INT_MAX, $connection)['rows'];
     }
 
     /**
@@ -92,10 +93,10 @@ final class SqlGuard
      *
      * @return array{rows: list<array<string, mixed>>, count: int}
      */
-    public static function read(string $sql, int $keep): array
+    public static function read(string $sql, int $keep, string $connection = 'default'): array
     {
-        $pdo = Db::pdo();
-        $driver = Db::driver();
+        $pdo = Db::pdo($connection);
+        $driver = Db::driver($connection);
         if ($driver === 'sqlite') {
             // Back to what it was, also when the script ends inside the query (out of time or memory): a persistent
             // connection would otherwise refuse every write from then on
@@ -115,13 +116,18 @@ final class SqlGuard
                 $restore();
             }
         }
-        if ($pdo->inTransaction() || !in_array($driver, ['mysql', 'pgsql'], true)) {
+        if ($pdo->inTransaction()) {
             return self::rows($pdo, $sql, $keep);
         }
         if ($driver === 'mysql') {
             $pdo->exec('SET TRANSACTION READ ONLY'); // the next one
         }
-        $pdo->beginTransaction();
+        // Other databases (SQL Server) have no read-only transaction: what a function in the query wrote is undone
+        try {
+            $pdo->beginTransaction();
+        } catch (\PDOException) {
+            throw new RpcError('Not run, because this database has no read-only mode. To run it anyway, enable "Allow write queries"', 403);
+        }
         try {
             if ($driver === 'pgsql') {
                 $pdo->exec('SET TRANSACTION READ ONLY');

@@ -6,6 +6,7 @@ namespace Lyn\Schedule;
 
 use DateTimeInterface;
 use Lyn\Cache\Cache;
+use Lyn\Dev\ActivityStore;
 use Lyn\Queue\Queue;
 use RuntimeException;
 use Throwable;
@@ -78,76 +79,78 @@ final class Schedule
      */
     public static function runDue(?DateTimeInterface $at = null, ?string $lockDir = null): array
     {
-        $results = [];
-        $dir = $lockDir ?? self::$lockDir;
+        return array_map(static fn (Task $task): array => self::runTask(
+            $task,
+            $lockDir,
+            static fn (): bool => !$task->oneServer || self::claimMinute($task, $at),
+        ), self::due($at));
+    }
 
-        foreach (self::due($at) as $task) {
-            $lock = null;
-            if ($task->preventOverlap) {
-                try {
-                    $dir ??= \Lyn\Runtime\PrivateDir::temp('schedule-locks');
-                    $lock = self::acquireLock($dir, $task->name);
-                } catch (RuntimeException $e) {
-                    $results[] = [
-                        'name' => $task->name,
-                        'expression' => $task->expression,
-                        'status' => 'failed',
-                        'durationMs' => 0.0,
-                        'error' => $e->getMessage(),
-                    ];
-                    continue;
-                }
-                if ($lock === null) {
-                    $results[] = [
-                        'name' => $task->name,
-                        'expression' => $task->expression,
-                        'status' => 'skipped_lock',
-                        'durationMs' => 0.0,
-                        'error' => null,
-                    ];
-                    continue;
-                }
-            }
+    /**
+     * Runs one task now, whether or not it is due and without asking its conditions or claiming the minute; the lock of
+     * `withoutOverlapping()` is taken as always. For Lyn Studio's Run now.
+     *
+     * @return array{name: string, expression: string, status: 'ran'|'skipped_lock'|'skipped_server'|'failed', durationMs: float, error: ?string}
+     * @internal
+     */
+    public static function runNow(Task $task): array
+    {
+        return self::runTask($task, null, static fn (): bool => true);
+    }
 
-            $start = hrtime(true);
+    /**
+     * @param \Closure(): bool $claim asked when the lock is taken: false leaves the run to another server
+     * @return array{name: string, expression: string, status: 'ran'|'skipped_lock'|'skipped_server'|'failed', durationMs: float, error: ?string}
+     */
+    private static function runTask(Task $task, ?string $lockDir, \Closure $claim): array
+    {
+        $result = static fn (string $status, float $ms = 0.0, ?string $error = null): array => [
+            'name' => $task->name,
+            'expression' => $task->expression,
+            'status' => $status,
+            'durationMs' => round($ms, 2),
+            'error' => $error,
+        ];
+        $lock = null;
+        if ($task->preventOverlap) {
             try {
-                if ($task->oneServer && !self::claimMinute($task, $at)) {
-                    $results[] = [
-                        'name' => $task->name,
-                        'expression' => $task->expression,
-                        'status' => 'skipped_server',
-                        'durationMs' => 0.0,
-                        'error' => null,
-                    ];
-                    continue;
-                }
-                $task->execute();
-                $results[] = [
-                    'name' => $task->name,
-                    'expression' => $task->expression,
-                    'status' => 'ran',
-                    'durationMs' => round((hrtime(true) - $start) / 1_000_000, 2),
-                    'error' => null,
-                ];
-            } catch (Throwable $e) {
-                $results[] = [
-                    'name' => $task->name,
-                    'expression' => $task->expression,
-                    'status' => 'failed',
-                    'durationMs' => round((hrtime(true) - $start) / 1_000_000, 2),
-                    'error' => $e->getMessage(),
-                ];
-            } finally {
-                if ($lock !== null) {
-                    // Keep the file: if it were deleted, a process that already opened it could lock the deleted
-                    // file while another creates and locks a new one, and both would run
-                    flock($lock, LOCK_UN);
-                    fclose($lock);
-                }
+                $lock = self::acquireLock($lockDir ?? self::$lockDir ?? \Lyn\Runtime\PrivateDir::temp('schedule-locks'), $task->name);
+            } catch (RuntimeException $e) {
+                return $result('failed', 0.0, $e->getMessage());
+            }
+            if ($lock === null) {
+                return $result('skipped_lock');
             }
         }
 
-        return $results;
+        // In development, what Lyn Studio's Schedules page says about the last run
+        $kept = ActivityStore::keeping();
+        $keys = $kept === null ? [] : ActivityStore::taskKeys(self::$tasks);
+        $run = null;
+        $start = hrtime(true);
+        $ms = static fn (): float => (hrtime(true) - $start) / 1_000_000;
+        try {
+            if (!$claim()) {
+                return $result('skipped_server');
+            }
+            $index = array_search($task, self::$tasks, true);
+            $run = $index === false ? null : $kept?->runStarted($keys[$index]);
+            $task->execute();
+            $took = $ms();
+            $kept?->runEnded($run, 'ran', $took, null, $keys);
+            return $result('ran', $took);
+        } catch (Throwable $e) {
+            $took = $ms();
+            $kept?->runEnded($run, 'failed', $took, $e->getMessage(), $keys);
+            return $result('failed', $took, $e->getMessage());
+        } finally {
+            if ($lock !== null) {
+                // Keep the file: if it were deleted, a process that already opened it could lock the deleted
+                // file while another creates and locks a new one, and both would run
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+        }
     }
 
     /** Whether this server is the first to run $task in the minute of $at. A cache that can't be reached throws. */

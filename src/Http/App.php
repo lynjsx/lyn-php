@@ -216,6 +216,9 @@ final class App
      */
     public function run(): void
     {
+        if ($this->studio !== null) {
+            \Lyn\Dev\ActivityStore::keepIn($this->project->cacheDir()); // the app's mails, for Studio's page
+        }
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
         try {

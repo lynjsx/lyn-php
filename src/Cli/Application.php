@@ -373,6 +373,9 @@ final class Application
             // Both are for this computer: with --host=0.0.0.0 (a phone on the network), open them at localhost
             $here = in_array($host, ['0.0.0.0', '::', '[::]'], true) ? 'localhost' : $host;
             echo "Lyn Studio UI: http://{$here}:{$port}/_lyn/studio\n";
+            $activity = new \Lyn\Dev\ActivityStore($project->cacheDir());
+            $activity->renew();
+            $activity->pruneMails();
             echo "Lyn Admin UI:  http://{$here}:{$port}/_lyn/admin\n";
         }
         if ($problem !== null) {
@@ -1031,6 +1034,7 @@ PHP,
         }
         [$project] = $this->open($target, preferProject: true, requireProject: true);
         $project->runBootstrap();
+        \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
     }
 
     private function handleHelp(): int
@@ -1130,15 +1134,17 @@ TEXT;
         return 0;
     }
 
-    private function bootScheduleProject(?string $target): void
+    private function bootScheduleProject(?string $target): ?Project
     {
         if ($target === null && \Lyn\Project::findConfig(getcwd() ?: '.') === null) {
-            return;
+            return null;
         }
         [$project] = $this->open($target, preferProject: true);
         if ($project !== null) {
             $project->runBootstrap();
+            \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
         }
+        return $project;
     }
 
     private function handleScheduleList(array $args): int
@@ -1161,8 +1167,12 @@ TEXT;
 
     private function handleScheduleRun(array $args): int
     {
-        [$positional] = $this->parseArgs($args);
-        $this->bootScheduleProject($positional[0] ?? null);
+        [$positional, $flags] = $this->parseArgs($args);
+        $project = $this->bootScheduleProject($positional[0] ?? null);
+        if (isset($flags['studio']) && $project !== null) {
+            \Lyn\Dev\TaskRuns::child($project, $flags['studio']); // Studio's Run now: one task, and its result in this file
+            return 0;
+        }
         $results = \Lyn\Schedule\Schedule::runDue();
         if ($results === []) {
             echo "No scheduled tasks are due.\n";

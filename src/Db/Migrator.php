@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Db;
 
 use Closure;
+use Lyn\Live\Live;
 use Lyn\Runtime\PrivateDir;
 use RuntimeException;
 
@@ -14,6 +15,9 @@ use RuntimeException;
  * Migration files live in a directory (e.g. `database/migrations/`):
  *  - `.php` files returning `['up' => fn() => ..., 'down' => fn() => ...]` or an object with `up()` / `down()`
  *  - `.sql` files executed directly on migrate (optional `-- down` marker splits up/down SQL)
+ *
+ * On another connection than the default one, that connection stands in for it while the files run: what a migration does
+ * without naming a connection (`Schema::create('orders', ...)`) happens there, never in the default database.
  *
  * On one machine only one process at a time migrates or rolls back a folder: a second one waits, and then does only
  * what is left.
@@ -112,7 +116,9 @@ final class Migrator
      */
     public function rollback(int $steps = 1): array
     {
-        $this->ensureTable();
+        if (!$this->hasTable()) {
+            return []; // nothing was ever run here
+        }
         return $this->alone(fn (): array => $this->rollBackBatches(max(1, $steps)));
     }
 
@@ -146,14 +152,14 @@ final class Migrator
     }
 
     /**
-     * Returns status of all discovered and previously-run migrations.
+     * Returns status of all discovered and previously-run migrations. It only reads: a database without the table of
+     * migrations has run none, and doesn't get one for being asked.
      *
      * @return list<array{migration: string, status: string, batch: ?int, ran_at: ?string}>
      */
     public function status(): array
     {
-        $this->ensureTable();
-        $ran = $this->ranMap();
+        $ran = $this->hasTable() ? $this->ranMap() : [];
         $all = array_unique(array_merge($this->files(), array_keys($ran)));
         sort($all);
 
@@ -168,6 +174,11 @@ final class Migrator
             ];
         }
         return $out;
+    }
+
+    private function hasTable(): bool
+    {
+        return Schema::hasTable(self::TABLE, $this->connection);
     }
 
     /** @return list<string> */
@@ -233,18 +244,22 @@ final class Migrator
             return;
         }
 
-        $migration = require $path;
-        if (is_array($migration)) {
-            $fn = $migration[$direction] ?? null;
-            if (is_callable($fn)) {
-                $fn();
+        $run = static function () use ($path, $direction): void {
+            $migration = require $path;
+            if (is_array($migration)) {
+                $fn = $migration[$direction] ?? null;
+                if (is_callable($fn)) {
+                    $fn();
+                }
+                return;
             }
-            return;
-        }
-        if (is_object($migration) && method_exists($migration, $direction)) {
-            $migration->{$direction}();
-            return;
-        }
-        throw new RuntimeException("Migration '{$path}' must return an array ['up' => ..., 'down' => ...] or an object with up()/down() methods");
+            if (is_object($migration) && method_exists($migration, $direction)) {
+                $migration->{$direction}();
+                return;
+            }
+            throw new RuntimeException("Migration '{$path}' must return an array ['up' => ..., 'down' => ...] or an object with up()/down() methods");
+        };
+        // (rows of another database aren't the ones that pages with live() follow)
+        $this->connection === 'default' ? $run() : Db::standIn($this->connection, static fn () => Live::withoutTableEvents($run));
     }
 }

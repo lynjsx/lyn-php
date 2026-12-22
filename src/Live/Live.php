@@ -268,6 +268,69 @@ final class Live
         }
     }
 
+    /**
+     * The registered channels and patterns, as written, in the order they were registered.
+     *
+     * @return list<string>
+     * @internal
+     */
+    public static function patterns(): array
+    {
+        return array_column(self::$channels, 'pattern');
+    }
+
+    /** Whether $name stands for many channels: it has a {param} part. @internal */
+    public static function isPattern(string $name): bool
+    {
+        return preg_match('/\{[A-Za-z_][A-Za-z0-9_]*\}/', $name) === 1;
+    }
+
+    /**
+     * What Lyn Studio's Live Hub shows: the newest events of all channels, and the channels that have events, the one
+     * with the latest event first. It only reads: no table yet is no events.
+     *
+     * @return array{events: list<array{id: int, channel: string, event: string, payload: string, createdAt: int}>, channels: list<string>}
+     *         payload: its JSON, as it is stored
+     * @throws RuntimeException when what is kept can't be listed; the message says why
+     * @internal
+     */
+    public static function recent(int $limit): array
+    {
+        if (self::$transport !== null) {
+            if (!self::$transport instanceof Listing) {
+                throw new RuntimeException('This transport can\'t list its events');
+            }
+            return self::$transport->recent($limit);
+        }
+        $conn = self::$connection;
+        if (!Db::hasConnection($conn)) {
+            throw new RuntimeException('No database is connected, and that is where events are kept');
+        }
+        if (!Schema::hasTable(self::EVENTS_TABLE, $conn)) {
+            return ['events' => [], 'channels' => []];
+        }
+        $events = array_map(static fn (array $row): array => [
+            'id' => (int) $row['id'],
+            'channel' => (string) $row['channel'],
+            'event' => (string) $row['event'],
+            'payload' => (string) ($row['payload'] ?? 'null'),
+            'createdAt' => (int) $row['created_at'],
+        ], Db::table(self::EVENTS_TABLE, $conn)->select('id', 'channel', 'event', 'payload', 'created_at')->orderBy('id', 'desc')->limit($limit)->get());
+        $channels = Db::table(self::EVENTS_TABLE, $conn)->select('channel')->orderBy('id', 'desc')->limit(1000)->get();
+        return ['events' => $events, 'channels' => array_values(array_unique(array_map(strval(...), array_column($channels, 'channel'))))];
+    }
+
+    /** What $channel must not be, as publish() would say it; null when it is a name to publish on. @internal */
+    public static function channelProblem(string $channel): ?string
+    {
+        try {
+            self::checkChannel($channel);
+            return null;
+        } catch (InvalidArgumentException $e) {
+            return $e->getMessage();
+        }
+    }
+
     /** Returns true if any channel guards have been registered. */
     public static function hasChannels(): bool
     {
@@ -441,6 +504,22 @@ final class Live
     }
 
     /**
+     * Runs $work without a notification for the rows it writes, whatever tables are watched.
+     *
+     * @internal
+     */
+    public static function withoutTableEvents(Closure $work): mixed
+    {
+        $before = self::$suppressNotify;
+        self::$suppressNotify = true;
+        try {
+            return $work();
+        } finally {
+            self::$suppressNotify = $before;
+        }
+    }
+
+    /**
      * Sends change notifications that were held back while their transaction was open, once it has ended.
      * Lyn calls this on its next table notification, after each queue job, and at shutdown; call it yourself
      * in a long-running process that writes in transactions and then sits idle.
@@ -587,7 +666,7 @@ final class Live
     /** Ensures `_lyn_live_events` exists on $connection (idempotent). */
     public static function ensureTable(?string $connection = null): void
     {
-        $conn = $connection ?? self::$connection;
+        $conn = Db::real($connection ?? self::$connection);
         if (isset(self::$ensured[$conn])) {
             return;
         }
@@ -650,7 +729,7 @@ final class Live
     /** Stores an event in `_lyn_live_events` (the built-in SQL transport) and returns its id. */
     private static function insertEvent(string $clean, mixed $payload, string $event, ?string $connection, ?int $now): int
     {
-        $conn = $connection ?? self::$connection;
+        $conn = Db::real($connection ?? self::$connection);
         self::ensureTable($conn);
 
         $ts = $now ?? time();
@@ -658,6 +737,7 @@ final class Live
             ? json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
             : null;
 
+        $quiet = self::$suppressNotify;
         self::$suppressNotify = true;
         try {
             // A savepoint when the caller is inside a transaction: on PostgreSQL one failed statement aborts the
@@ -676,7 +756,7 @@ final class Live
                 return $id;
             }, $conn);
         } finally {
-            self::$suppressNotify = false;
+            self::$suppressNotify = $quiet;
         }
 
         self::cacheCursor($conn, $id);
