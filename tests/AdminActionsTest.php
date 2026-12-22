@@ -25,7 +25,7 @@ final class AdminActionsTest
     /** @var list<string> a test each */
     public const CASES = [
         'inspectingNobody', 'inspectingWithoutAUsersTable', 'inspectingWithAnotherIdColumn', 'accountsWhoseNamesAreNotText',
-        'bodiesOfTheWrongShape', 'rolesAndGroupsThatAreGone', 'withoutADatabase',
+        'bodiesOfTheWrongShape', 'rolesAndGroupsThatAreGone', 'withoutADatabase', 'groupsNeverShareATab',
     ];
 
     private string $dir = '';
@@ -57,6 +57,7 @@ final class AdminActionsTest
 
     private static function clear(): void
     {
+        \Lyn\Admin::reset();
         foreach (['LYN_ADMIN_PASSWORD', 'LYN_ADMIN_PASSWORD_HASH', 'APP_ENV', AdminPanel::HOSTS_ENV] as $key) {
             putenv($key);
             unset($_ENV[$key], $_SERVER[$key]);
@@ -213,5 +214,24 @@ final class AdminActionsTest
         Assert::same(404, $this->ask('GET', 'rbac/inspect?userId=1')['http']);
         Assert::same(200, $this->ask('GET', 'schema')['http']);
         Assert::same(200, $this->ask('GET', 'docs')['http']);
+    }
+
+    private function groupsNeverShareATab(): void
+    {
+        // Names that come to the same slug, that have no Latin letter, and those of the console's own tabs
+        $names = ['R&D', 'R D', '売上', '東京', 'General', 'Docs', 'Overview', 'rbac', 'Zoë "☕" </script>', 'r-d-2'];
+        foreach ($names as $i => $name) {
+            \Lyn\Admin::register("item{$i}", static fn (): string => 'x', group: $name);
+        }
+        \Lyn\Admin::register('second', static fn (): string => 'x', group: 'GENERAL');
+        $schema = $this->ask('GET', 'schema');
+        $slugs = array_column($schema['groups'], 'slug', 'name');
+        Assert::same(count($names), count(array_unique($slugs)), json_encode($slugs, JSON_UNESCAPED_UNICODE) ?: '');
+        Assert::same([], array_intersect(['overview', 'rbac', 'docs'], $slugs), 'none takes the place of the console\'s own tabs');
+        foreach ($schema['items'] as $item) {
+            $name = $item['group'] === 'GENERAL' ? 'General' : $item['group'];
+            Assert::same($slugs[$name] ?? null, $item['groupSlug'], "{$item['group']}'s items are in its tab");
+        }
+        Assert::same($slugs, array_column($this->ask('GET', 'schema')['groups'], 'slug', 'name'), 'and stay there');
     }
 }

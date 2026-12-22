@@ -33,6 +33,18 @@ final class SharedUiTest
         'admin-forbidden.html' => ['__BASE_JSON__', '__ADMIN_TITLE__', '__REASON__'],
     ];
 
+    /**
+     * The files' SHA-256, which every port's test compares its copies with. This is the only place that has them: a
+     * change of a page is a change here and a new copy in every port.
+     */
+    public const HASHES = [
+        'studio.html' => '3776d6deeff10f5fd40b8dc81bd443c0c27f824defcc4ae16db61a1179f2940d',
+        'studio-graph.js' => '69291bbca5b3c031b65b1c10d7aaad0e07db6b8586d3515fb286b7e72dd87d3c',
+        'admin.html' => 'e927c948e6e49327b034ca443c6d42137931a48a15de495912d6897e5975b58a',
+        'admin-login.html' => 'f92e55dad619f09053b25af3b759faf66d543e9278ca42db04a70e4a3ea6d4d5',
+        'admin-forbidden.html' => 'c0b658c5f8856905640bf945a088e5dd4a6d3075995d7f436e794ab0940e8bcc',
+    ];
+
     public function run(): void
     {
         $this->testFilesAreShared();
@@ -78,6 +90,7 @@ final class SharedUiTest
                 Assert::true(!str_contains($src, $needle), "{$file} has no '{$needle}'");
             }
             Assert::true(!str_contains($src, "\r"), "{$file} has LF line ends (ports compare it by hash)");
+            Assert::same(self::HASHES[$file], hash('sha256', $src), "{$file} is the version every port has: after changing it, put its hash here and copy it to the ports");
         }
         foreach (['studio.html', 'admin.html', 'admin-login.html', 'admin-forbidden.html'] as $page) {
             preg_match_all('/<script>([\s\S]*?)<\/script>/', (string) file_get_contents(self::UI . $page), $scripts);

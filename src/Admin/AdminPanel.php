@@ -354,8 +354,23 @@ final class AdminPanel
             $groupMap[$key]['types'][$t] = ($groupMap[$key]['types'][$t] ?? 0) + 1;
         }
 
+        uasort($groupMap, static fn (array $a, array $b): int => [$a['order'], strtolower($a['name'])] <=> [$b['order'], strtolower($b['name'])]);
+        // Two groups never share a tab, and none takes the place of the console's own: "R&D" and "R D", or two names
+        // without a Latin letter, would come to the same slug
+        $taken = ['overview' => true, 'rbac' => true, 'docs' => true];
+        foreach ($groupMap as &$group) {
+            $base = $group['slug'];
+            for ($n = 2; isset($taken[$group['slug']]); $n++) {
+                $group['slug'] = $base . '-' . $n;
+            }
+            $taken[$group['slug']] = true;
+        }
+        unset($group);
+        foreach ($items as $i => $item) {
+            $items[$i]['groupSlug'] = $groupMap[strtolower($item['group'])]['slug'];
+            $handlers[$item['id']]['meta']['groupSlug'] = $items[$i]['groupSlug'];
+        }
         $groups = array_values($groupMap);
-        usort($groups, static fn (array $a, array $b): int => [$a['order'], strtolower($a['name'])] <=> [$b['order'], strtolower($b['name'])]);
 
         return [
             'groups' => $groups,
