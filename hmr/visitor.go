@@ -15,6 +15,7 @@ var addressHeaders = []string{"x-forwarded-for", "x-real-ip", "cf-connecting-ip"
 	"x-cluster-client-ip", "fly-client-ip"}
 
 var forwardedFor = regexp.MustCompile(`(?i)(?:^|[;,])\s*for\s*=\s*("[^"]*"|[^;,\s]*)`)
+var forwardedHost = regexp.MustCompile(`(?i)(?:^|[;,])\s*host\s*=\s*("[^"]*"|[^;,\s]*)`)
 
 // visitor is the address PHP should take the request to come from: the one that connected, or, when that is this
 // computer, the one a header says it connects for. A tunnel (ngrok, cloudflared) runs on this computer, so its
@@ -61,12 +62,19 @@ func visitor(r *http.Request) string {
 			return v
 		}
 	}
+	var hosts []string
 	for _, value := range sent["x-forwarded-host"] {
-		for _, h := range strings.Split(value, ",") {
-			h = hostName(strings.Trim(h, " \t\""))
-			if h != "" && h != "localhost" && !strings.HasSuffix(h, ".localhost") && !isLoopback(h) && h != hostName(r.Host) {
-				return "unknown"
-			}
+		hosts = append(hosts, strings.Split(value, ",")...)
+	}
+	for _, value := range sent["forwarded"] {
+		for _, m := range forwardedHost.FindAllStringSubmatch(value, -1) {
+			hosts = append(hosts, m[1])
+		}
+	}
+	for _, h := range hosts {
+		h = hostName(strings.Trim(h, " \t\""))
+		if h != "" && h != "localhost" && !strings.HasSuffix(h, ".localhost") && !isLoopback(h) && h != hostName(r.Host) {
+			return "unknown"
 		}
 	}
 	return peer

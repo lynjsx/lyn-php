@@ -10,6 +10,7 @@ use Lyn\Runtime\PrivateDir;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
+use ReflectionExtension;
 use RuntimeException;
 use SplFileInfo;
 use Throwable;
@@ -22,8 +23,12 @@ use Throwable;
  *
  *  - a folder of its own (removed afterwards) with a copy of what Lyn needs to render: open_basedir keeps it inside;
  *  - only the environment variables in ENVIRONMENT: nothing from .env, no keys, no tokens;
- *  - no functions that start programs, open network connections or lift these limits (DISABLED);
- *  - a limit on its time, output, memory and files; the whole process group is killed when it goes over;
+ *  - only the extensions in EXTENSIONS, and none of PHP's functions that start programs, open network connections or
+ *    lift these limits (DISABLED). PHP 8.5 can't take classes away any more, so it isn't run at all where one that
+ *    connects (SoapClient, mysqli) is part of the php program and the operating system doesn't stop it: see missing();
+ *  - no way to write a file, from before its first line runs (PHP 8.3 and later): so there is no library to load either;
+ *  - on macOS, the system's own sandbox as well: no network, no programs, only its folder and PHP's own files;
+ *  - a limit on its time, output and memory; the whole process group is killed when it goes over;
  *  - one run at a time per demo.
  *
  * This is not a container: the process runs as the same user, and PHP's own restrictions are one layer, not a wall. So
@@ -42,27 +47,38 @@ final class RemoteDemo
     ];
 
     /** The variables the process gets from this one's environment, besides its own TMPDIR and HOME */
-    private const ENVIRONMENT = ['LANG', 'LC_ALL', 'TZ', 'SystemRoot', 'PHPRC', 'PHP_INI_SCAN_DIR', 'LD_LIBRARY_PATH'];
+    private const ENVIRONMENT = ['LANG', 'LC_ALL', 'TZ', 'SystemRoot', 'LD_LIBRARY_PATH'];
 
+    /**
+     * What a render may use. The functions and classes of any other extension are taken away, whatever this PHP was
+     * built with: a list of the harmful ones would always miss some (SoapClient, socket_addrinfo_connect(), SNMP).
+     */
+    private const EXTENSIONS = ['Core', 'standard', 'date', 'pcre', 'SPL', 'Reflection', 'random', 'json', 'hash', 'filter', 'ctype', 'mbstring',
+        'tokenizer', 'intl', 'bcmath', 'gmp', 'calendar', 'session', 'uri', 'lexbor'];
+
+    /** These of ext-posix only: child() and PrivateDir need them, and they give a demo nothing */
+    private const POSIX = ['posix_geteuid', 'posix_setsid', 'posix_setrlimit'];
+
+    /** Extensions with classes that open connections by themselves */
+    private const CONNECT = ['soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'];
+
+    /** Of the extensions that stay */
     private const DISABLED = [
         // Programs, and code that isn't PHP
-        'exec', 'passthru', 'shell_exec', 'system', 'proc_open', 'popen', 'pcntl_exec', 'pcntl_fork', 'pcntl_rfork', 'pcntl_unshare', 'dl',
-        'mail', 'mb_send_mail', 'posix_kill', 'proc_nice',
+        'exec', 'passthru', 'shell_exec', 'system', 'proc_open', 'popen', 'dl', 'mail', 'mb_send_mail', 'proc_nice',
         // The network
-        'fsockopen', 'pfsockopen', 'stream_socket_client', 'stream_socket_server', 'stream_socket_pair', 'socket_create', 'socket_create_listen',
-        'socket_create_pair', 'socket_connect', 'curl_exec', 'curl_multi_exec', 'curl_init', 'curl_multi_init', 'ftp_connect', 'ftp_ssl_connect',
-        'gethostbyname', 'gethostbynamel', 'gethostbyaddr', 'dns_get_record', 'dns_check_record', 'checkdnsrr', 'dns_get_mx', 'getmxrr', 'ldap_connect',
-        'imap_open', 'mysqli_connect', 'mysqli_real_connect', 'pg_connect', 'pg_pconnect', 'odbc_connect', 'syslog', 'openlog',
+        'fsockopen', 'pfsockopen', 'stream_socket_client', 'stream_socket_server', 'stream_socket_pair', 'gethostbyname', 'gethostbynamel',
+        'gethostbyaddr', 'dns_get_record', 'dns_check_record', 'checkdnsrr', 'dns_get_mx', 'getmxrr', 'net_get_interfaces', 'syslog', 'openlog',
         // These limits (and php://fd/N, descriptors that came from the dev server: see child())
         'ini_set', 'ini_alter', 'ini_restore', 'set_time_limit', 'ignore_user_abort', 'stream_wrapper_restore', 'putenv',
-        // Links that lead out of the folder, and shared memory
-        'symlink', 'link', 'shmop_open', 'shm_attach', 'sem_get', 'msg_get_queue', 'apcu_fetch', 'apcu_store',
+        // Links that lead out of the folder
+        'symlink', 'link',
         // Who and where this is: the page it makes can send that anywhere
-        'posix_getpwuid', 'posix_getpwnam', 'posix_getlogin', 'get_current_user', 'gethostname', 'phpinfo',
+        'get_current_user', 'gethostname', 'php_uname', 'phpinfo',
     ];
 
-    /** The largest file the process may write, in bytes */
-    private const MAX_FILE = 20_000_000;
+    /** The sandbox of macOS, by the program that has always come with it */
+    private const MAC_SANDBOX = '/usr/bin/sandbox-exec';
 
     /** What in src/ a render never needs */
     private const NOT_COPIED = ['ui', 'Cli', 'Lsp', 'Laravel', 'Integration', 'Admin'];
@@ -88,16 +104,16 @@ final class RemoteDemo
         if ($lock === false || !$this->lock($lock)) {
             throw new RuntimeException('This demo is still running. Try again in a moment.');
         }
-        $dir = PrivateDir::ensure(PrivateDir::temp('demos') . DIRECTORY_SEPARATOR . $id . '-' . bin2hex(random_bytes(6)));
+        $run = PrivateDir::ensure(PrivateDir::temp('demos') . DIRECTORY_SEPARATOR . $id . '-' . bin2hex(random_bytes(6)));
         try {
-            $dir = (string) realpath($dir);
+            $dir = PrivateDir::ensure(realpath($run) . DIRECTORY_SEPARATOR . 'demo'); // all the process may see
             PrivateDir::ensure($dir . '/tmp');
             self::copyLyn($dir);
             file_put_contents($dir . '/demo.json', (string) json_encode(['title' => $title], JSON_INVALID_UTF8_SUBSTITUTE));
             file_put_contents($dir . '/demo.lyn', self::source($component, $demo));
             return $this->run($dir);
         } finally {
-            self::remove($dir);
+            self::remove($run);
             flock($lock, LOCK_UN);
             fclose($lock);
         }
@@ -129,70 +145,224 @@ final class RemoteDemo
 
     private function run(string $dir): string
     {
+        // Pipes, as the process can't write to a file. PHP on Windows can't wait for one with a time limit: files there,
+        // beside the folder the demo can reach
+        $files = PHP_OS_FAMILY === 'Windows' ? [1 => dirname($dir) . '/out.html', 2 => dirname($dir) . '/err.txt'] : [];
         $process = proc_open($this->command($dir), [
-            0 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'],
-            // Files, not pipes: nothing the process does can block this one
-            1 => ['file', $dir . '/out.html', 'w'],
-            2 => ['file', $dir . '/err.txt', 'w'],
+            0 => ['file', $files !== [] ? 'NUL' : '/dev/null', 'r'],
+            1 => $files !== [] ? ['file', $files[1], 'w'] : ['pipe', 'w'],
+            2 => $files !== [] ? ['file', $files[2], 'w'] : ['pipe', 'w'],
         ], $pipes, $dir, self::environment($dir));
         if (!is_resource($process)) {
             throw new RuntimeException("The demo's process didn't start");
         }
+        $said = [1 => '', 2 => ''];
+        $size = static function () use (&$said, $files): int {
+            clearstatcache();
+            return $files !== [] ? (int) @filesize($files[1]) + (int) @filesize($files[2]) : strlen($said[1]) + strlen($said[2]);
+        };
+        foreach ($pipes as $pipe) {
+            stream_set_blocking($pipe, false);
+        }
         $until = microtime(true) + $this->seconds;
         $over = null;
-        while (($status = proc_get_status($process))['running']) {
-            clearstatcache();
+        do {
+            $status = proc_get_status($process); // (first: what is read below is then all there is once it has ended)
+            if ($status['running']) {
+                self::wait($pipes);
+            }
+            foreach ($pipes as $n => $pipe) {
+                // (no more than one byte over the limit is ever held)
+                $said[$n] .= (string) stream_get_contents($pipe, max(1, $this->maxBytes + 1 - $size()));
+            }
             $over = match (true) {
-                microtime(true) >= $until => 'took longer than ' . $this->seconds . ' seconds',
-                (int) @filesize($dir . '/out.html') + (int) @filesize($dir . '/err.txt') > $this->maxBytes => 'printed more than ' . number_format($this->maxBytes) . ' bytes',
+                $size() > $this->maxBytes => 'printed more than ' . number_format($this->maxBytes) . ' bytes',
+                $status['running'] && microtime(true) >= $until => 'took longer than ' . $this->seconds . ' seconds',
                 default => null,
             };
-            if ($over !== null) {
-                self::kill($process, $status['pid']);
-                break;
-            }
-            usleep(5_000);
+        } while ($status['running'] && $over === null);
+        if ($status['running']) {
+            self::kill($process, $status['pid']);
+        }
+        foreach ($pipes as $pipe) {
+            fclose($pipe);
         }
         proc_close($process);
-        clearstatcache();
-        if ($over === null && (int) @filesize($dir . '/out.html') > $this->maxBytes) {
-            $over = 'printed more than ' . number_format($this->maxBytes) . ' bytes';
-        }
         if ($over !== null) {
             throw new RuntimeException("The demo was stopped: it {$over}");
         }
-        if ($status['exitcode'] !== 0) {
-            $why = trim((string) file_get_contents($dir . '/err.txt', length: 4_000));
-            throw new RuntimeException("The demo doesn't work: " . ($why !== '' ? str_replace($dir, '', $why) : 'its process ended with code ' . $status['exitcode']));
+        foreach ($files as $n => $file) {
+            $said[$n] = (string) file_get_contents($file);
         }
-        return (string) file_get_contents($dir . '/out.html');
+        if ($status['exitcode'] !== 0) {
+            $why = trim(substr($said[2], 0, 4_000));
+            throw new RuntimeException("The demo doesn't work: " . match (true) {
+                $status['signaled'] && $status['termsig'] === 25 => 'it writes to a file, which a demo may not', // SIGXFSZ
+                $why !== '' => str_replace($dir, '', $why),
+                default => 'its process ended with ' . ($status['signaled'] ? 'signal ' . $status['termsig'] : 'code ' . $status['exitcode']),
+            });
+        }
+        return $said[1];
+    }
+
+    /** Until the process says something or ends, but not for long. @param array<int, resource> $pipes */
+    private static function wait(array $pipes): void
+    {
+        $open = array_filter($pipes, static fn ($pipe): bool => !feof($pipe));
+        $none = null;
+        if ($open === [] || @stream_select($open, $none, $none, 0, 20_000) === false) {
+            usleep(5_000);
+        }
     }
 
     /** @return list<string> */
     private function command(string $dir): array
     {
+        // -n: no php.ini, so none of the extensions it loads (they are in files on most systems) but the ones here
+        $php = [self::php(), '-n'];
+        foreach (self::extensionFiles() as $file) {
+            array_push($php, '-d', "extension={$file}");
+        }
+        [$functions, $classes] = self::ask($php);
         $ini = [
             'open_basedir' => $dir,
-            'disable_functions' => implode(',', self::DISABLED),
+            'disable_functions' => implode(',', $functions),
+            // (PHP 8.5 has no such setting any more, and says so only for the ones in php.ini)
+            ...(PHP_VERSION_ID < 80500 ? ['disable_classes' => implode(',', $classes)] : []),
             'memory_limit' => $this->memoryMb . 'M',
             'max_execution_time' => (string) (int) ceil($this->seconds),
+            'date.timezone' => date_default_timezone_get(),
             'allow_url_fopen' => '0',
             'allow_url_include' => '0',
             'ffi.enable' => '0',
-            'auto_prepend_file' => '',
-            'auto_append_file' => '',
+            // error_log() can send mail too
+            'sendmail_path' => 'exit 1',
             'opcache.enable_cli' => '0',
-            'xdebug.mode' => 'off',
             'display_errors' => 'stderr',
             'log_errors' => '0',
             'html_errors' => '0',
         ];
-        $command = [self::php()];
+        $command = [...self::macSandbox($dir), ...$php];
         foreach ($ini as $name => $value) {
             array_push($command, '-d', "{$name}={$value}");
         }
-        array_push($command, '-r', 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1]));', '--', $dir);
+        array_push($command, '-r', 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
+            '--', $dir, self::macSandbox($dir) !== [] ? 'sandboxed' : 'php');
         return $command;
+    }
+
+    /**
+     * What taken() is in the PHP that will run the demo: another program than this one under PHP-FPM or Apache, with
+     * extensions this one hasn't (pcntl).
+     *
+     * @param list<string> $php
+     * @return array{list<string>, list<string>}
+     */
+    private static function ask(array $php): array
+    {
+        $process = proc_open([...$php, '-r', 'require $argv[1]; echo json_encode(Lyn\Dev\RemoteDemo::taken());', '--', __FILE__],
+            [1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']], $pipes);
+        $taken = is_resource($process) ? json_decode((string) stream_get_contents($pipes[1]), true) : null;
+        if (!is_array($taken)) {
+            throw new RuntimeException("The demo's process didn't start: " . self::php());
+        }
+        fclose($pipes[1]);
+        proc_close($process);
+        return $taken;
+    }
+
+    /**
+     * The functions and classes that are taken away from a demo in this PHP.
+     *
+     * @return array{list<string>, list<string>}
+     * @internal
+     */
+    public static function taken(): array
+    {
+        $functions = self::DISABLED;
+        $classes = [];
+        foreach (get_loaded_extensions() as $extension) {
+            if (!in_array($extension, self::EXTENSIONS, true)) {
+                array_push($functions, ...array_diff(get_extension_funcs($extension) ?: [], self::POSIX));
+                array_push($classes, ...(new ReflectionExtension($extension))->getClassNames());
+            }
+        }
+        return [array_values(array_unique(array_map('strtolower', $functions))), $classes]; // (PHP finds only lower-case names)
+    }
+
+    /**
+     * What this process could still do that a demo may not, or null: a last look before the demo runs, and classes stay
+     * on PHP 8.5.
+     *
+     * @internal
+     */
+    public static function missing(bool $sandboxed): ?string
+    {
+        foreach (get_loaded_extensions() as $extension) {
+            if (in_array($extension, self::EXTENSIONS, true)) {
+                continue;
+            }
+            $left = array_values(array_diff(get_extension_funcs($extension) ?: [], self::POSIX));
+            if ($left !== []) {
+                return "{$left[0]}() of the extension {$extension}";
+            }
+        }
+        return $sandboxed || PHP_VERSION_ID < 80500 ? null : self::classLeft(!function_exists('posix_setrlimit'));
+    }
+
+    /**
+     * A built-in extension whose classes reach out of the process, where they can't be taken away.
+     *
+     * @param bool $writes whether a demo can write files: Pdo\Sqlite loads any library it is given
+     * @internal
+     */
+    public static function classLeft(bool $writes): ?string
+    {
+        foreach ([...self::CONNECT, ...($writes ? ['pdo_sqlite'] : [])] as $extension) {
+            if (extension_loaded($extension)) {
+                return "the extension {$extension}, whose classes reach beyond it";
+            }
+        }
+        return null;
+    }
+
+    /** @return list<string> the files of the extensions a render uses, where they aren't part of the php program */
+    private static function extensionFiles(): array
+    {
+        $folder = (string) ini_get('extension_dir');
+        $files = [];
+        foreach ([...self::EXTENSIONS, 'posix'] as $name) {
+            $file = $folder . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php_' . strtolower($name) . '.dll' : strtolower($name) . '.so');
+            if (extension_loaded($name) && is_file($file)) {
+                $files[] = (string) realpath($file);
+            }
+        }
+        return $files;
+    }
+
+    /** @return list<string> the start of the command that puts it in macOS's sandbox; elsewhere nothing */
+    private static function macSandbox(string $dir): array
+    {
+        if (PHP_OS_FAMILY !== 'Darwin' || !is_executable(self::MAC_SANDBOX)) {
+            return [];
+        }
+        $quote = static fn (string $path): string => '"' . addcslashes($path, '"\\') . '"';
+        $php = (string) realpath(self::php());
+        $read = ['/System', '/usr', '/opt', '/Library/Apple', '/private/etc/localtime', '/private/var/db/timezone', '/dev', '/nix/store', dirname($php, 2), dirname($php), (string) ini_get('extension_dir')];
+        $folders = implode(' ', array_map(static fn (string $path): string => '(subpath ' . $quote($path) . ')', array_filter($read, static fn (string $path): bool => $path !== '' && $path !== '/')));
+        return [self::MAC_SANDBOX, '-p', <<<SANDBOX
+            (version 1)
+            (allow default)
+            (deny network*)
+            (deny process-fork)
+            (deny process-exec*)
+            (allow process-exec* (literal {$quote($php)}))
+            (deny file-write*)
+            (allow file-write* (literal "/dev/null") (subpath {$quote($dir)}))
+            (deny file-read-data)
+            (allow file-read-data (literal "/") {$folders} (subpath {$quote($dir)}))
+            (deny file-map-executable (subpath {$quote($dir)}))
+            SANDBOX];
     }
 
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
@@ -260,19 +430,27 @@ final class RemoteDemo
      *
      * @internal
      */
-    public static function child(string $dir): int
+    public static function child(string $dir, string $by = ''): int
     {
         if (function_exists('posix_setsid')) {
             posix_setsid(); // the leader of its own process group, for kill()
         }
-        if (function_exists('posix_setrlimit')) { // PHP 8.3; it can't raise them again
-            posix_setrlimit(POSIX_RLIMIT_FSIZE, self::MAX_FILE, self::MAX_FILE);
-            posix_setrlimit(POSIX_RLIMIT_CORE, 0, 0);
+        $missing = $by === '' ? null : self::missing($by === 'sandboxed');
+        if ($missing !== null) {
+            fwrite(STDERR, "This PHP can't keep a demo to itself: it has {$missing}. Use one where that is an extension of its own (a .so or .dll file)\n");
+            return 1;
         }
         // php://fd/N would open descriptors that came along from the dev server, such as the socket it listens on
         stream_wrapper_unregister('php');
         ob_start();
         try {
+            // Compiled before anything of it runs: after this no file can be written
+            Lyn::compileFile($dir . '/demo.lyn');
+            if ($by !== '' && function_exists('posix_setrlimit')) { // PHP 8.3; it can't raise them again
+                foreach ([POSIX_RLIMIT_FSIZE, POSIX_RLIMIT_CORE, POSIX_RLIMIT_NPROC] as $limit) {
+                    posix_setrlimit($limit, 0, 0);
+                }
+            }
             $html = self::document($dir);
         } catch (Throwable $e) {
             ob_end_clean();

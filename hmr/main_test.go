@@ -260,6 +260,8 @@ func TestProxyNamesTheVisitorOfATunnel(t *testing.T) {
 		{"localhost", http.Header{"Forwarded": {"for=_hidden"}}, "unknown"},
 		{"localhost", http.Header{"X-Forwarded-For": {"unknown"}}, "unknown"},
 		{"localhost", http.Header{"X-Forwarded-Host": {"abc.example-tunnel.dev"}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`proto=https;Host="abc.example-tunnel.dev:443"`}}, "unknown"},
+		{"myapp.test", http.Header{"Forwarded": {"for=127.0.0.1;host=myapp.test, host=localhost:8080"}}, "127.0.0.1"},
 	} {
 		if got := throughProxy(t, c.host, c.headers).Values("X-Forwarded-For"); len(got) != 1 || got[0] != c.want {
 			t.Errorf("host %q, headers %v: PHP got %q, want %q", c.host, c.headers, got, c.want)

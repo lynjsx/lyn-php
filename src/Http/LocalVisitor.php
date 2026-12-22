@@ -63,7 +63,7 @@ final class LocalVisitor
                     // It also joins a line without a colon to the next header: X-A and X-Forwarded-For
                     preg_match('/.(' . implode('|', self::ADDRESS_HEADERS) . ')$/D', $key, $m) === 1 => self::hasRemote(explode(',', $value)),
                     in_array($key, self::ADDRESS_HEADERS, true) => self::hasRemote(explode(',', $value)),
-                    $key === 'forwarded' => self::hasRemote(self::forwardedFor($value)),
+                    $key === 'forwarded' => self::hasRemote(self::forwarded($value, 'for')) || self::hasOtherHost(self::forwarded($value, 'host'), $host),
                     // A tunnel that asks for localhost here tells the name the visitor used
                     $key === 'x-forwarded-host' => self::hasOtherHost(explode(',', $value), $host),
                     default => false,
@@ -143,31 +143,31 @@ final class LocalVisitor
     {
         foreach ($names as $name) {
             $name = trim($name, " \t\"");
-            if ($name !== '' && !self::isLocalHost($name) && self::hostName($name) !== $host) {
+            if ($name !== '' && !self::isLocalHost($name) && ($host === null || self::hostName($name) !== $host)) {
                 return true;
             }
         }
         return false;
     }
 
-    /** @return list<string> the for= values of a Forwarded header (RFC 7239) */
-    private static function forwardedFor(string $value): array
+    /** @return list<string> the for= or host= values of a Forwarded header (RFC 7239) */
+    private static function forwarded(string $value, string $what): array
     {
-        preg_match_all('/(?:^|[;,])\s*for\s*=\s*("[^"]*"|[^;,\s]*)/i', $value, $found);
+        preg_match_all('/(?:^|[;,])\s*' . $what . '\s*=\s*("[^"]*"|[^;,\s]*)/i', $value, $found);
         return array_values($found[1]);
     }
 
-    /** The name in a Host header, lowercased, without its port or IPv6 brackets */
-    private static function hostName(string $host): ?string
+    /**
+     * The name in a Host header, lowercased, without its port or IPv6 brackets: "[::1]:8080" is "::1". Null when it is
+     * no name with maybe a port: what is left of `localhost:80@evil.test` or `[::1].evil.test` names nothing.
+     */
+    public static function hostName(string $host): ?string
     {
         $host = strtolower(trim($host, " \t")); // (not a NUL, which trim() alone drops)
-        if (str_starts_with($host, '[')) {
-            $end = strpos($host, ']');
-            return $end === false || $end === 1 ? null : substr($host, 1, $end - 1);
+        if (preg_match('/^(?:\[([^\[\]]*)\](?::\d*)?|(.*:.*:.*))$/D', $host, $m) === 1) {
+            $address = $m[2] ?? $m[1]; // (the second: a bare IPv6 address)
+            return filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false ? $address : null;
         }
-        if (substr_count($host, ':') === 1) {
-            $host = substr($host, 0, (int) strpos($host, ':'));
-        }
-        return $host === '' ? null : $host;
+        return preg_match('/^([\w\-\x80-\xff][\w.\-\x80-\xff]*)(?::\d*)?$/D', $host, $m) === 1 ? $m[1] : null;
     }
 }

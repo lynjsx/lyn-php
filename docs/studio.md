@@ -150,7 +150,7 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
 - **Not through a tunnel or proxy that says who it connects for**: ngrok, cloudflared and reverse proxies connect from
   `127.0.0.1` for visitors anywhere. Studio reads whom they connect for (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) and answers
   `403` unless that is this computer too, even at a name in `LYN_STUDIO_HOSTS`. It does the same when
-  `X-Forwarded-Host` names another host than the one asked for.
+  `X-Forwarded-Host` or `Forwarded` names another host than the one asked for.
 - **What passes on no address opens Studio to everyone it lets in**, because nothing tells its visitors from you. Never
   put these in front of a development server that others can reach: a raw TCP forward (`ssh -R`, `ngrok tcp`, a port
   forwarded in a router), or a proxy that isn't set to pass the address on, such as nginx with only `proxy_pass`. A
