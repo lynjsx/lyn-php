@@ -33,7 +33,8 @@ final class HmrBinary
      * Behind the binary, PHP sees every request come from 127.0.0.1, so a check for "is this a local client"
      * (Lyn Studio's) would let in anyone who can reach the binary: with `lyn serve --host=0.0.0.0`, the whole
      * network. The binary puts the real client's address in X-Forwarded-For, and drops any X-Forwarded-For
-     * the client sent (Go's ReverseProxy with Rewrite and SetXForwarded), so it holds exactly one address.
+     * the client sent (Go's ReverseProxy with Rewrite and SetXForwarded), so it holds exactly one address. For a
+     * tunnel that connects from this computer it is the tunnel's visitor, or "unknown" (hmr/visitor.go).
      * `lyn serve`'s router calls this first, to make that address REMOTE_ADDR.
      *
      * Only a request from loopback is rewritten (a client on the network can't claim to be local by sending
@@ -115,6 +116,15 @@ final class HmrBinary
         $out = [];
         @exec(escapeshellarg($binary) . ' -version 2>&1', $out, $code);
         return $code === 0 && isset($out[0]) ? trim($out[0]) : null;
+    }
+
+    /**
+     * Whether the binary tells PHP who a tunnel (ngrok, a forwarded port) connects for. Behind an older one, visitors
+     * of a tunnel that asks for localhost look like the developer, to whom Lyn Studio is open.
+     */
+    public static function namesVisitors(string $binary): bool
+    {
+        return preg_match('/\(protocol (\d+)\)/', self::version($binary) ?? '', $m) === 1 && (int) $m[1] >= 2;
     }
 
     /**

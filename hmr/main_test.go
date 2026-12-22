@@ -186,59 +186,88 @@ func TestStreamAndProxy(t *testing.T) {
 	}
 }
 
-// PHP trusts X-Forwarded-For from the binary as the client's address (Lyn Studio is localhost-only), so a
-// client must not be able to set it: what PHP gets is only the address the connection came from.
-func TestProxyDropsUnderscoreForwardingHeaders(t *testing.T) {
+// what PHP gets from the proxy for a request with these headers, sent from this computer
+func throughProxy(t *testing.T, host string, headers http.Header) http.Header {
+	t.Helper()
 	seen := make(chan http.Header, 1)
 	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen <- r.Header }))
 	defer php.Close()
 	target, _ := url.Parse(php.URL)
 	front := httptest.NewServer(proxy(target))
 	defer front.Close()
-	req, _ := http.NewRequest("GET", front.URL, nil)
-	req.Header["X_Forwarded_For"] = []string{"10.9.9.9"}
-	req.Header["X-Forwarded_Proto"] = []string{"https"}
-	req.Header["Api_key"] = []string{"k"}
+	req, _ := http.NewRequest("GET", front.URL+"/_lyn/studio", nil)
+	req.Header = headers
+	if host != "" {
+		req.Host = host
+	}
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
 	}
 	res.Body.Close()
-	got := <-seen
+	return <-seen
+}
+
+// PHP trusts X-Forwarded-For from the binary as the client's address (Lyn Studio is localhost-only), and reads
+// X_Forwarded_For as the same header: only the binary's own may reach it.
+func TestProxyDropsUnderscoreForwardingHeaders(t *testing.T) {
+	got := throughProxy(t, "", http.Header{
+		"X_Forwarded_For": {"127.0.0.1"}, "X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded_Proto": {"https"}, "Api_key": {"k"},
+	})
 	for name := range got {
 		if strings.Contains(name, "_") && name != "Api_key" {
 			t.Fatalf("%s reached PHP, which reads it as the proxy's own header", name)
 		}
 	}
-	if got["Api_key"] == nil || got.Get("X-Forwarded-For") != "127.0.0.1" {
+	if got["Api_key"] == nil || got.Get("X-Forwarded-For") != "203.0.113.9" {
 		t.Fatalf("headers: %v", got)
 	}
 }
 
-func TestProxyForwardsOnlyTheClientAddress(t *testing.T) {
-	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, strings.Join(r.Header.Values("X-Forwarded-For"), "|"))
-	}))
-	defer php.Close()
-	target, _ := url.Parse(php.URL)
-	front := httptest.NewServer(proxy(target))
-	defer front.Close()
+// A tunnel on this computer connects from 127.0.0.1 for visitors anywhere: PHP has to see them, one address, or
+// "unknown". A visitor who isn't told apart from the developer gets into Studio.
+func TestProxyNamesTheVisitorOfATunnel(t *testing.T) {
+	for _, c := range []struct {
+		host    string
+		headers http.Header
+		want    string
+	}{
+		{"", http.Header{}, "127.0.0.1"},
+		{"", http.Header{"X-Forwarded-For": {"127.0.0.1"}}, "127.0.0.1"},
+		{"", http.Header{"X-Forwarded-For": {"::1, 127.0.0.1", "[::1]:5000"}}, "127.0.0.1"},
+		{"", http.Header{"X-Forwarded-For": {"::ffff:127.0.0.1"}}, "127.0.0.1"},
+		{"", http.Header{"X-Forwarded-For": {""}}, "127.0.0.1"},
+		{"myapp.test", http.Header{"X-Forwarded-Host": {"myapp.test:80"}}, "127.0.0.1"},
+		{"localhost", http.Header{"Forwarded": {`for="[::1]:4711";proto=http;by=203.0.113.43`}}, "127.0.0.1"},
 
-	for _, spoofed := range []string{"", "127.0.0.1", "203.0.113.7, 127.0.0.1"} {
-		req, _ := http.NewRequest("GET", front.URL+"/_lyn/studio", nil)
-		if spoofed != "" {
-			req.Header.Set("X-Forwarded-For", spoofed)
-			req.Header.Add("X-Forwarded-For", "::1")
+		{"localhost", http.Header{"X-Forwarded-For": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Forwarded-For": {"127.0.0.1, 203.0.113.7:4000, 127.0.0.1"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Forwarded-For": {"127.0.0.1", "2001:db8::7"}}, "2001:db8::7"},
+		{"localhost", http.Header{"Cf-Connecting-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X_real_ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"Forwarded": {`for=127.0.0.1, For="[2001:db8::7]:4711";proto=https`}}, "2001:db8::7"},
+		{"localhost", http.Header{"Forwarded": {"for=_hidden"}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-For": {"unknown"}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-Host": {"abc.example-tunnel.dev"}}, "unknown"},
+	} {
+		if got := throughProxy(t, c.host, c.headers).Values("X-Forwarded-For"); len(got) != 1 || got[0] != c.want {
+			t.Errorf("host %q, headers %v: PHP got %q, want %q", c.host, c.headers, got, c.want)
 		}
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, _ := io.ReadAll(res.Body)
-		res.Body.Close()
-		// The test's client connects from 127.0.0.1: that, alone, is what PHP must see
-		if string(body) != "127.0.0.1" {
-			t.Fatalf("sent X-Forwarded-For %q, PHP got %q", spoofed, body)
+	}
+}
+
+// Headers never make a visitor from elsewhere local.
+func TestVisitorFromElsewhereStaysRemote(t *testing.T) {
+	for peer, want := range map[string]string{
+		"192.168.1.20:5000": "192.168.1.20", "[2001:db8::1]:5000": "2001:db8::1", "127.0.0.1:5000": "127.0.0.1",
+		"[::1]:5000": "::1", "@": "@", // no port: a socket
+	} {
+		r := httptest.NewRequest("GET", "http://localhost/", nil)
+		r.RemoteAddr = peer
+		r.Header.Set("X-Forwarded-For", "127.0.0.1")
+		r.Header.Set("X-Real-IP", "::1")
+		if got := visitor(r); got != want {
+			t.Errorf("from %s: %q, want %q", peer, got, want)
 		}
 	}
 }

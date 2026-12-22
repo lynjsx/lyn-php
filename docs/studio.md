@@ -117,6 +117,11 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   Under `lyn serve` with pushed hot reloading, PHP runs behind the lyn-hmr binary and every request reaches
   it from `127.0.0.1`; the dev router takes the client's real address from the binary instead, so
   `lyn serve --host=0.0.0.0` (to test from a phone) doesn't open Studio to the network.
+- **Not through a tunnel**: ngrok, cloudflared, a forwarded port and reverse proxies connect from `127.0.0.1` for
+  visitors anywhere. Studio reads whom they connect for (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`,
+  `Forwarded`…) and answers `403` unless that is this computer too, even at a name in `LYN_STUDIO_HOSTS`. To open
+  Studio to others, give it a guard (below). A tunnel that passes on none of these headers and asks for `localhost`
+  can't be told from you: don't use one with a development server.
 - **DNS rebinding protection**: a page on another site can re-point its own domain name at `127.0.0.1`, which
   makes its requests look local and same-origin. Studio therefore only answers to the host names `localhost`,
   `*.localhost` and IP addresses (`127.0.0.1`, `[::1]`, a LAN address). To open it at another name, such as

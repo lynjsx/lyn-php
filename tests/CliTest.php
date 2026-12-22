@@ -475,7 +475,7 @@ final class CliTest
         $fake = "{$bin}/lyn-hmr";
         file_put_contents($fake, <<<'SH'
             #!/bin/sh
-            if [ "$1" = "-version" ]; then echo "lyn-hmr v0.0.0-test (protocol 1)"; exit 0; fi
+            if [ "$1" = "-version" ]; then echo "lyn-hmr v0.0.0-test (protocol 2)"; exit 0; fi
             printf '%s\n' "$@" > "$0.args"
             for a in "$@"; do last="$a"; done
             cp "$last" "$0.router"

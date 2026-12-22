@@ -316,6 +316,14 @@ Credentials are verified automatically in this priority order:
 
 When running on localhost (`127.0.0.1` / `::1`) in development (`APP_ENV !== 'production'`), the login screen automatically displays a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `['admin', 'super', 'superadmin', 'super_admin', 'owner']` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Non-admin accounts are excluded and refused, and the endpoint is **strictly disabled in production**.
 
+It asks for no password, so it is only for you, at this computer:
+
+- The address in the browser has to be `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. A name in `LYN_ADMIN_HOSTS` or `allowedHosts` doesn't count.
+- It is off once `LYN_ADMIN_PASSWORD` (or `_HASH`), `ability`, `guard` or `authenticate` is set: sign in with that instead.
+- Visitors of a tunnel (ngrok, cloudflared, a forwarded port) or a proxy don't get it, though those connect from `127.0.0.1` too: the address they pass on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) isn't this computer's. The same goes for the console in an app without any way to sign in, which is open on localhost only.
+
+To show the console to someone through a tunnel, set `LYN_ADMIN_PASSWORD`. A tunnel that passes on none of these headers *and* asks for `localhost` can't be told from you: don't use one with a development server.
+
 ### Production Configuration (Fail-Closed)
 
 In production (`APP_ENV=production`), `$app->admin()` refuses to start unless at least one of `ability`, `guard`, `authenticate`, or `LYN_ADMIN_PASSWORD` / `LYN_ADMIN_PASSWORD_HASH` is configured:

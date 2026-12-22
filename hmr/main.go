@@ -32,7 +32,9 @@ import (
 
 var version = "dev"
 
-const protocol = 1
+// protocol 2: X-Forwarded-For names a tunnel's visitor (visitor.go). `lyn serve` doesn't run an older binary, behind
+// which it couldn't tell them from the developer.
+const protocol = 2
 
 type list []string
 
@@ -198,8 +200,10 @@ func proxy(target *url.URL) http.Handler {
 			r.Out.Host = r.In.Host // the app builds its URLs from the host the browser used
 			// X-Forwarded-For is exactly the client's address: Rewrite drops any the client sent. Lyn's dev
 			// router trusts it (HmrBinary::trustProxiedClient), so Lyn Studio's localhost-only check sees the
-			// real client rather than this proxy's 127.0.0.1. Keep it that way.
+			// real client rather than this proxy's 127.0.0.1. Keep it that way. visitor() also sees through a
+			// tunnel that connects from this computer.
 			r.SetXForwarded()
+			r.Out.Header.Set("X-Forwarded-For", visitor(r.In))
 			// PHP reads X_Forwarded_For as the same header, and the client's would win over the one set here
 			for name := range r.Out.Header {
 				if strings.Contains(name, "_") && strings.HasPrefix(strings.ToLower(strings.ReplaceAll(name, "_", "-")), "x-forwarded-") {

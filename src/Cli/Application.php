@@ -358,6 +358,8 @@ final class Application
 
         // Pushed hot reloading: the lyn-hmr binary takes the port and runs PHP behind it
         $binary = $hot && !isset($flags['poll']) ? HmrBinary::find() : null;
+        $outdated = $binary !== null && !HmrBinary::namesVisitors($binary) ? $binary : null;
+        $binary = $outdated === null ? $binary : null;
         $reload = !$hot ? '' : ($binary !== null ? ', hot reloading: push' : ', hot reloading: polling');
 
         echo "Lyn dev server running at http://{$host}:{$port} ({$label}"
@@ -366,7 +368,10 @@ final class Application
             echo "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
             echo "Lyn Admin UI:  http://{$host}:{$port}/_lyn/admin\n";
         }
-        if ($hot && $binary === null && !isset($flags['poll'])) {
+        if ($outdated !== null) {
+            echo "{$outdated} is older than this Lyn and can't tell the visitors of a tunnel from you, so it isn't used:"
+                . " pages poll for changes. Update it with `lyn hmr install`.\n";
+        } elseif ($hot && $binary === null && !isset($flags['poll'])) {
             echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
         }
         echo "Press Ctrl+C to stop.\n";
