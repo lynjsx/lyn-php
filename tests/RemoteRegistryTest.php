@@ -152,7 +152,7 @@ PHP;
                 Assert::same(403, $studio->handle($req)->status, "Studio refuses the remote {$what}");
             }
             Assert::same([], $fetched, 'refused remote requests fetch nothing');
-            Assert::true(!is_dir($project->cacheDir() . '/studio-demos'), 'refused demo requests write and run nothing');
+            Assert::same([], glob(\Lyn\Runtime\PrivateDir::temp('demos') . '/*-*') ?: [], 'refused demo requests write and run nothing');
             RemoteRegistry::setFetcher($fetcher);
 
             $remResp = $studio->handle(new Request('GET', Studio::PREFIX . '/api/ui/remote', ['repo' => 'lynjsx/php-components'], $studioCall, '', [], '127.0.0.1'));
