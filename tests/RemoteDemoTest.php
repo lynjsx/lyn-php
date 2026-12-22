@@ -25,7 +25,7 @@ final class RemoteDemoTest
     public const CASES = [
         'rendersInAProcessOfItsOwn', 'secretsStayHere', 'staysInItsFolder', 'writesNothing', 'startsNothing', 'opensNoConnections', 'nothingElseIsLeft', 'theTimeLimitKillsIt',
         'theOutputLimitKillsIt', 'theLimitsStay', 'errorsAreShownWithoutPaths', 'oneRunAtATime', 'whatItLeavesIsRemoved', 'sandboxedAnswers',
-        'theDemoIsOfTheCommitTheComponentIs', 'junkFromGithub', 'theChildsSide',
+        'theDemoIsOfTheCommitTheComponentIs', 'junkFromGithub', 'theChildsSide', 'theCommandItRuns', 'aProcessThatDoesNotStart',
     ];
 
     private const COMMIT = 'a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1';
@@ -366,6 +366,82 @@ final class RemoteDemoTest
         }
         Assert::same(500, $ask(['file' => '../../etc/passwd', 'demo' => 'Demo.lyn'])->status);
         Assert::same(500, $ask($files + ['repo' => 'https://evil.example/x'])->status);
+    }
+
+    /** @param mixed ...$args */
+    private function inside(string $method, ...$args): mixed
+    {
+        $inside = new \ReflectionMethod(RemoteDemo::class, $method);
+        return $inside->invoke($inside->isStatic() ? null : new RemoteDemo(), ...$args);
+    }
+
+    private function theCommandItRuns(): void
+    {
+        // The rules for macOS, looked at on every system: a folder's name can't add one of its own
+        $odd = $this->dir . '/a "quoted") (allow network*) \\ name';
+        mkdir($odd);
+        [$program, $flag, $rules] = $this->inside('macSandbox', $odd, 'Darwin', PHP_BINARY);
+        Assert::same([PHP_BINARY, '-p'], [$program, $flag]);
+        $quoted = '"' . addcslashes($odd, '"\\') . '"';
+        foreach (['(deny network*)', '(deny process-fork)', '(deny file-write*)', '(deny file-read-data)', "(allow file-write* (literal \"/dev/null\") (subpath {$quoted}))"] as $rule) {
+            Assert::contains($rule, $rules);
+        }
+        $bare = (string) preg_replace('/"(?:[^"\\\\]|\\\\.)*"/', '""', $rules);
+        Assert::notContains('allow network', $bare, 'in a name it is text, not a rule');
+        Assert::notContains('(subpath "")', $rules);
+        Assert::notContains('(subpath "/")', $rules, 'not everything');
+        Assert::same(substr_count($bare, '('), substr_count($bare, ')'));
+        Assert::same([[], []], [$this->inside('macSandbox', $odd, 'Linux', PHP_BINARY), $this->inside('macSandbox', $odd, 'Darwin', $this->dir . '/not-there')]);
+
+        // The extensions of a render that are files of their own are named one by one, as no php.ini is read. (One that
+        // PHP can't load, as these, is a warning, and no reason to run nothing)
+        $folder = $this->dir . '/ext';
+        mkdir($folder);
+        foreach (['mbstring', 'posix', 'soap', 'notloaded'] as $name) {
+            file_put_contents("{$folder}/{$name}.so", '');
+        }
+        file_put_contents($this->dir . '/command.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register();'
+            . ' $demo = new \Lyn\Dev\RemoteDemo(seconds: 1.2, memoryMb: 32); echo json_encode([(new ReflectionMethod($demo, "extensionFiles"))->invoke(null), (new ReflectionMethod($demo, "command"))->invoke($demo, $argv[1]),'
+            . ' \Lyn\Dev\RemoteDemo::classLeft(true), array_values(array_filter(get_loaded_extensions()))]);');
+        // (the options are PHP's own: before the script, also when the coverage report's phpdbg runs it)
+        $options = ' -n -d extension_dir=' . escapeshellarg($folder) . ' ';
+        $php = Assert::phpCommand();
+        $php = str_contains($php, ' -qrr ') ? str_replace(' -qrr ', $options . '-qrr ', $php) : $php . $options;
+        $said = (string) shell_exec($php . ' ' . escapeshellarg($this->dir . '/command.php') . ' ' . escapeshellarg($this->dir) . ' 2>/dev/null');
+        [$files, $command, $left, $loaded] = json_decode(substr($said, (int) strpos($said, '[')), true);
+        $expected = array_map(static fn (string $name): string => realpath($folder) . "/{$name}.so", array_values(array_intersect(['mbstring', 'posix'], $loaded)));
+        Assert::same($expected, $files, 'those that are loaded and that a render uses');
+        foreach ($files as $file) {
+            Assert::true(in_array("extension={$file}", $command, true), $file);
+        }
+        foreach (['-n', "open_basedir={$this->dir}", 'memory_limit=32M', 'max_execution_time=2', 'allow_url_fopen=0', 'ffi.enable=0'] as $part) {
+            Assert::true(in_array($part, $command, true), $part . ' in ' . implode(' ', $command));
+        }
+        $connects = array_values(array_intersect(['soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci', 'pdo_sqlite'], $loaded));
+        Assert::same($connects === [] ? null : "the extension {$connects[0]}, whose classes reach beyond it", $left);
+    }
+
+    private function aProcessThatDoesNotStart(): void
+    {
+        // A program that answers something else than PHP would, and none at all
+        foreach ([['echo', 'no JSON'], [$this->dir . '/not-there']] as $program) {
+            $why = '';
+            try {
+                @$this->inside('ask', $program);
+            } catch (\RuntimeException $e) {
+                $why = $e->getMessage();
+            }
+            Assert::contains("The demo's process didn't start: ", $why, $program[0]);
+        }
+        // Its folder is gone
+        $why = '';
+        try {
+            @$this->inside('run', $this->dir . '/gone');
+        } catch (\RuntimeException $e) {
+            $why = $e->getMessage();
+        }
+        Assert::true(str_starts_with($why, "The demo's process didn't start") || str_starts_with($why, "The demo doesn't work"), $why);
+        Assert::notContains($this->dir, $why);
     }
 
     /** The code that runs in the demo's process, run as a program of ours so that the coverage report sees it */

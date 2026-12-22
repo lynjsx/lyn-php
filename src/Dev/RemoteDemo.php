@@ -260,7 +260,8 @@ final class RemoteDemo
      */
     private static function ask(array $php): array
     {
-        $process = proc_open([...$php, '-r', 'require $argv[1]; echo json_encode(Lyn\Dev\RemoteDemo::taken());', '--', __FILE__],
+        // (what PHP says about an extension it can't load isn't in the answer then)
+        $process = proc_open([...$php, '-d', 'display_errors=stderr', '-r', 'require $argv[1]; echo json_encode(Lyn\Dev\RemoteDemo::taken());', '--', __FILE__],
             [1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']], $pipes);
         $taken = is_resource($process) ? json_decode((string) stream_get_contents($pipes[1]), true) : null;
         if (!is_array($taken)) {
@@ -341,16 +342,16 @@ final class RemoteDemo
     }
 
     /** @return list<string> the start of the command that puts it in macOS's sandbox; elsewhere nothing */
-    private static function macSandbox(string $dir): array
+    private static function macSandbox(string $dir, string $os = PHP_OS_FAMILY, string $program = self::MAC_SANDBOX): array
     {
-        if (PHP_OS_FAMILY !== 'Darwin' || !is_executable(self::MAC_SANDBOX)) {
+        if ($os !== 'Darwin' || !is_executable($program)) {
             return [];
         }
         $quote = static fn (string $path): string => '"' . addcslashes($path, '"\\') . '"';
         $php = (string) realpath(self::php());
         $read = ['/System', '/usr', '/opt', '/Library/Apple', '/private/etc/localtime', '/private/var/db/timezone', '/dev', '/nix/store', dirname($php, 2), dirname($php), (string) ini_get('extension_dir')];
         $folders = implode(' ', array_map(static fn (string $path): string => '(subpath ' . $quote($path) . ')', array_filter($read, static fn (string $path): bool => $path !== '' && $path !== '/')));
-        return [self::MAC_SANDBOX, '-p', <<<SANDBOX
+        return [$program, '-p', <<<SANDBOX
             (version 1)
             (allow default)
             (deny network*)
