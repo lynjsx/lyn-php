@@ -15,6 +15,7 @@ use Lyn\Db\Db;
 use Lyn\Db\Schema;
 use Lyn\Dev\PortInfo;
 use Lyn\Http\Attributes;
+use Lyn\Http\JsonBody;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Http\UploadedFile;
@@ -55,6 +56,9 @@ final class AdminPanel
     /** Which password the session signed in with (see currentMark()) */
     private const MARK_KEY = self::SESSION_KEY . '_mark';
 
+    /** What the mark of a session that signed in without a password starts with (see markHolds()) */
+    private const QUICK_MARK = 'quick:';
+
     /** Lets someone who isn't an administrator use Access Control, to hand out what they hold themselves */
     private const RBAC_ABILITY = 'admin.rbac';
 
@@ -77,6 +81,8 @@ final class AdminPanel
      * @param string|null $ability Auth::can($ability) gate required to access `/_lyn/admin`
      * @param (Closure(string, string, Request): (array<string, mixed>|bool|null))|null $authenticate custom credential verifier
      * @param list<string> $allowedHosts optional Host allow-list (always enforced in loopback dev mode)
+     * @param bool|(Closure(): bool) $development whether the app runs in development ($app->hot()): the Host check
+     *     then stays on with a password configured
      */
     public function __construct(
         private readonly Project $project,
@@ -93,6 +99,7 @@ final class AdminPanel
         string $prefix = self::PREFIX,
         private readonly string $rpcPath = '/_lyn/rpc',
         private readonly string|Closure|null $studioUrl = null,
+        private readonly bool|Closure $development = false,
     ) {
         $clean = '/' . trim($prefix, '/');
         $this->prefix = $clean === '/' ? self::PREFIX : $clean;
@@ -133,7 +140,7 @@ final class AdminPanel
         if ($hostErr !== null) {
             return self::withSecurityHeaders($hostErr);
         }
-        if ($this->allowLoopbackDev && $this->guard === null && $this->ability === null && $this->authenticate === null && !self::hasEnvCredentials()) {
+        if ($this->allowLoopbackDev && !$this->isConfigured()) {
             $peer = $rawPeer ?? $request->ip;
             if (!self::isLoopbackIp($peer)) {
                 return self::withSecurityHeaders(Response::json([
@@ -158,11 +165,11 @@ final class AdminPanel
             if ($callErr !== null) {
                 return self::withSecurityHeaders($callErr);
             }
-            return self::withSecurityHeaders(match ($sub) {
+            return self::withSecurityHeaders($this->answer(fn (): Response => match ($sub) {
                 '/api/login' => $this->apiLogin($request),
                 '/api/dev-login' => $this->apiDevLogin($request, $rawPeer),
                 default => $this->apiLogout($request),
-            });
+            }));
         }
 
         $refused = $this->accessError($request, $isApi, $rawPeer);
@@ -652,23 +659,33 @@ final class AdminPanel
             return Response::json(['ok' => false, 'error' => "Access Control is for administrators and accounts with the '"
                 . self::RBAC_ABILITY . "' permission."], 403);
         }
+        return $this->answer(fn (): Response => match ($action) {
+            'schema' => $this->apiSchema($request),
+            'docs' => $request->method === 'GET'
+                ? Response::json(['ok' => true] + PortInfo::adminDocs())
+                : Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'GET']),
+            'invoke' => $this->apiInvoke($request),
+            'rbac' => $this->apiRbacState($request),
+            'rbac/permissions' => $this->apiRbacPermissions($request),
+            'rbac/roles' => $this->apiRbacRoles($request),
+            'rbac/groups' => $this->apiRbacGroups($request),
+            'rbac/inspect' => $this->apiRbacInspect($request),
+            default => Response::json(['ok' => false, 'error' => 'Unknown admin API endpoint'], 404),
+        });
+    }
+
+    /**
+     * What $action answers, or its exception as the API's error.
+     *
+     * @param Closure(): Response $action
+     */
+    private function answer(Closure $action): Response
+    {
         try {
-            return match ($action) {
-                'schema' => $this->apiSchema($request),
-                'docs' => $request->method === 'GET'
-                    ? Response::json(['ok' => true] + PortInfo::adminDocs())
-                    : Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'GET']),
-                'invoke' => $this->apiInvoke($request),
-                'rbac' => $this->apiRbacState($request),
-                'rbac/permissions' => $this->apiRbacPermissions($request),
-                'rbac/roles' => $this->apiRbacRoles($request),
-                'rbac/groups' => $this->apiRbacGroups($request),
-                'rbac/inspect' => $this->apiRbacInspect($request),
-                default => Response::json(['ok' => false, 'error' => 'Unknown admin API endpoint'], 404),
-            };
+            return $action();
         } catch (InvalidArgumentException $e) {
             return Response::json(['ok' => false, 'error' => $e->getMessage()], 422);
-        } catch (\Lyn\Runtime\RpcError $e) {
+        } catch (RpcError $e) {
             return Response::json(['ok' => false, 'error' => $e->getMessage()], $e->status);
         } catch (Throwable $e) {
             $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug()) ? $e->getMessage() : 'Internal Server Error';
@@ -752,7 +769,7 @@ final class AdminPanel
                 $covered = $covered || Permissions::matches($grant, $permission);
             }
             if (!$covered) {
-                throw new \Lyn\Runtime\RpcError("This needs the '{$permission}' permission, which your account doesn't have.", 403);
+                throw new RpcError("This needs the '{$permission}' permission, which your account doesn't have.", 403);
             }
         }
     }
@@ -776,53 +793,52 @@ final class AdminPanel
     {
         $this->project->boot();
         if ($request->method === 'POST') {
-            $body = $request->json();
-            if (!is_array($body)) {
-                return Response::json(['ok' => false, 'error' => 'JSON payload required'], 400);
-            }
-            $this->requireGrantable([(string) ($body['key'] ?? '')]);
+            $body = JsonBody::of($request, required: true);
+            $this->requireGrantable([$body->text('key')]);
             $saved = Permissions::saveCustomPermission(
-                key: (string) ($body['key'] ?? ''),
-                label: (string) ($body['label'] ?? ''),
-                category: (string) ($body['category'] ?? ''),
-                description: (string) ($body['description'] ?? ''),
+                key: $body->text('key'),
+                label: $body->text('label'),
+                category: $body->text('category'),
+                description: $body->text('description'),
             );
             return Response::json(['ok' => true, 'permission' => $saved]);
         }
         if ($request->method === 'DELETE') {
-            $body = $request->json();
-            $key = is_array($body) ? (string) ($body['key'] ?? '') : (string) ($request->query['key'] ?? '');
+            $key = self::deleted($request, 'key')->text('key');
+            if (trim($key) === '') {
+                return Response::json(['ok' => false, 'error' => 'Permission key is required'], 400);
+            }
             $this->requireGrantable([$key]); // (it is taken away from every role that has it)
-            $deleted = Permissions::deleteCustomPermission($key);
-            return Response::json(['ok' => true, 'deleted' => $deleted]);
+            return Response::json(['ok' => true, 'deleted' => Permissions::deleteCustomPermission($key)]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
+    }
+
+    /** What to delete: the field $key of the body or, without a body, of the query. */
+    private static function deleted(Request $request, string $key): JsonBody
+    {
+        return trim($request->body) !== '' ? JsonBody::of($request)
+            : JsonBody::of(new Request('DELETE', '/', [], [], (string) json_encode([$key => $request->query[$key] ?? null], JSON_INVALID_UTF8_SUBSTITUTE)));
     }
 
     private function apiRbacRoles(Request $request): Response
     {
         $this->project->boot();
         if ($request->method === 'POST') {
-            $body = $request->json();
-            if (!is_array($body)) {
-                return Response::json(['ok' => false, 'error' => 'JSON payload required'], 400);
-            }
-            $id = isset($body['id']) && (int) $body['id'] > 0 ? (int) $body['id'] : null;
-            $name = (string) ($body['name'] ?? '');
-            $slug = isset($body['slug']) && is_string($body['slug']) ? $body['slug'] : null;
-            $description = (string) ($body['description'] ?? '');
-            $perms = is_array($body['permissions'] ?? null) ? array_values(array_map('strval', $body['permissions'])) : [];
+            $body = JsonBody::of($request, required: true);
+            $id = $body->rowId();
+            $slug = $body->has('slug') ? $body->text('slug') : null;
+            $perms = $body->texts('permissions');
 
             $this->requireGrantable([...$perms, ...($id !== null ? Permissions::getRole($id)['permissions'] ?? [] : [])]);
             $role = $id !== null
-                ? Permissions::updateRole($id, $name, $description, $perms, $slug)
-                : Permissions::createRole($name, $slug, $description, $perms);
+                ? Permissions::updateRole($id, $body->text('name'), $body->text('description'), $perms, $slug)
+                : Permissions::createRole($body->text('name'), $slug, $body->text('description'), $perms);
             return Response::json(['ok' => true, 'role' => $role]);
         }
         if ($request->method === 'DELETE') {
-            $body = $request->json();
-            $id = is_array($body) ? (int) ($body['id'] ?? 0) : (int) ($request->query['id'] ?? 0);
-            if ($id <= 0) {
+            $id = self::deleted($request, 'id')->rowId();
+            if ($id === null) {
                 return Response::json(['ok' => false, 'error' => 'Role id is required'], 400);
             }
             $this->requireGrantable(Permissions::getRole($id)['permissions'] ?? []);
@@ -835,30 +851,24 @@ final class AdminPanel
     {
         $this->project->boot();
         if ($request->method === 'POST') {
-            $body = $request->json();
-            if (!is_array($body)) {
-                return Response::json(['ok' => false, 'error' => 'JSON payload required'], 400);
-            }
-            $id = isset($body['id']) && (int) $body['id'] > 0 ? (int) $body['id'] : null;
-            $name = (string) ($body['name'] ?? '');
-            $slug = isset($body['slug']) && is_string($body['slug']) ? $body['slug'] : null;
-            $description = (string) ($body['description'] ?? '');
-            $roleIds = is_array($body['roleIds'] ?? null) ? array_values(array_map('intval', $body['roleIds'])) : [];
-            $memberIds = is_array($body['memberIds'] ?? null) ? array_values(array_map('strval', $body['memberIds'])) : [];
+            $body = JsonBody::of($request, required: true);
+            $id = $body->rowId();
+            $slug = $body->has('slug') ? $body->text('slug') : null;
+            $roleIds = $body->rowIds('roleIds');
+            $memberIds = $body->texts('memberIds');
 
             $this->requireGrantable([
                 ...self::rolePermissions($roleIds),
                 ...($id !== null ? Permissions::getUserGroup($id)['effectivePermissions'] ?? [] : []),
             ]);
             $group = $id !== null
-                ? Permissions::updateUserGroup($id, $name, $description, $roleIds, $memberIds, $slug)
-                : Permissions::createUserGroup($name, $slug, $description, $roleIds, $memberIds);
+                ? Permissions::updateUserGroup($id, $body->text('name'), $body->text('description'), $roleIds, $memberIds, $slug)
+                : Permissions::createUserGroup($body->text('name'), $slug, $body->text('description'), $roleIds, $memberIds);
             return Response::json(['ok' => true, 'group' => $group]);
         }
         if ($request->method === 'DELETE') {
-            $body = $request->json();
-            $id = is_array($body) ? (int) ($body['id'] ?? 0) : (int) ($request->query['id'] ?? 0);
-            if ($id <= 0) {
+            $id = self::deleted($request, 'id')->rowId();
+            if ($id === null) {
                 return Response::json(['ok' => false, 'error' => 'User group id is required'], 400);
             }
             $this->requireGrantable(Permissions::getUserGroup($id)['effectivePermissions'] ?? []);
@@ -958,7 +968,7 @@ final class AdminPanel
             'phpVersion' => PHP_VERSION,
             'rpcPath' => $this->rpcPath,
             'studioUrl' => $this->studioUrl instanceof Closure ? ($this->studioUrl)() : $this->studioUrl,
-            'mode' => ($this->guard !== null || $this->ability !== null || $this->authenticate !== null || self::hasEnvCredentials()) ? 'guarded' : 'dev-loopback',
+            'mode' => $this->isConfigured() ? 'guarded' : 'dev-loopback',
             'loggedIn' => $loggedIn,
             'loginAvailable' => $this->hasAuthBackend(),
             'user' => $userSummary,
@@ -1235,6 +1245,22 @@ final class AdminPanel
         return $last[$key];
     }
 
+    /**
+     * Whether what a session signed in with still would sign it in.
+     *
+     * @param array<string, mixed> $user
+     */
+    private function markHolds(array $user, string $mark): bool
+    {
+        if (str_starts_with($mark, self::QUICK_MARK)) {
+            // Signed in without a password: until the app asks for one. (An account that isn't in the users table has
+            // no mark of its own)
+            return $this->allowLoopbackDev && !$this->isConfigured()
+                && hash_equals($mark, self::QUICK_MARK . $this->currentMark($user));
+        }
+        return hash_equals($mark, $this->currentMark($user, $mark) ?? '');
+    }
+
     /** @return array<string, mixed>|null */
     private function adminSessionUser(): ?array
     {
@@ -1243,7 +1269,7 @@ final class AdminPanel
             return null;
         }
         $mark = Session::get(self::MARK_KEY);
-        if (is_string($mark) && !hash_equals($mark, $this->currentMark($val, $mark) ?? '')) {
+        if (is_string($mark) && !$this->markHolds($val, $mark)) {
             // The password (or the user name in LYN_ADMIN_*, or the account's role) was changed since it signed in
             Session::forget(self::SESSION_KEY);
             Session::forget(self::MARK_KEY);
@@ -1302,10 +1328,9 @@ final class AdminPanel
             );
         }
 
-        $payload = $request->json();
-        $identity = $payload['email'] ?? $payload['username'] ?? '';
-        $identity = is_scalar($identity) ? trim((string) $identity) : '';
-        $password = is_array($payload) ? (string) ($payload['password'] ?? '') : '';
+        $body = JsonBody::of($request);
+        $identity = trim($body->text($body->has('email') ? 'email' : 'username'));
+        $password = $body->text('password');
         if ($identity === '' || $password === '') {
             return Response::json(['ok' => false, 'error' => 'Email/username and password are required.'], 422);
         }
@@ -1433,8 +1458,7 @@ final class AdminPanel
         if (!$this->isLocalDevQuickLoginAllowed($request, $rawPeer)) {
             return Response::json(['ok' => false, 'error' => 'Quick admin picker is only available on localhost in development'], 403);
         }
-        $payload = $request->json();
-        $targetId = is_array($payload) && array_key_exists('id', $payload) ? (string) $payload['id'] : '';
+        $targetId = (string) JsonBody::of($request)->id();
         if ($targetId === '') {
             return Response::json(['ok' => false, 'error' => 'Specify an admin account id'], 422);
         }
@@ -1459,20 +1483,42 @@ final class AdminPanel
         Auth::clearCache();
         Session::regenerate();
         Session::put(self::SESSION_KEY, $user);
-        Session::forget(self::MARK_KEY);
+        Session::put(self::MARK_KEY, self::QUICK_MARK . $this->currentMark($user));
 
         return Response::json(['ok' => true, 'user' => $user]);
     }
 
+    /**
+     * Signing in without a password: only for the developer, on the machine the app runs on, and only while nothing
+     * else says who may come in. The address alone doesn't show that: a tunnel or proxy on this machine connects from
+     * 127.0.0.1 too, for visitors from anywhere. So the Host must be this machine's (a name that is merely allowed,
+     * such as the tunnel's own, isn't) and nothing may say that the request was passed on.
+     */
     private function isLocalDevQuickLoginAllowed(Request $request, ?string $rawPeer): bool
     {
-        if (!$this->allowLoopbackDev) {
+        if (!$this->allowLoopbackDev || $this->isConfigured() || Env::isProduction() || $request->forwardingHeader() !== null) {
             return false;
         }
-        if (\Lyn\Config\Env::isProduction()) {
-            return false;
-        }
-        return self::isLoopbackIp($rawPeer ?? $request->ip);
+        $host = self::hostName((string) $request->header('host'));
+        return $host !== null && ($host === 'localhost' || str_ends_with($host, '.localhost') || self::isLoopbackIp($host))
+            && self::isLoopbackIp($rawPeer ?? $request->ip);
+    }
+
+    /** The app chose who may come in: a guard, an ability, an authenticator, or LYN_ADMIN_PASSWORD(_HASH). */
+    private function isConfigured(): bool
+    {
+        return $this->hasOwnAccessRule() || self::hasEnvCredentials();
+    }
+
+    private function hasOwnAccessRule(): bool
+    {
+        return $this->guard !== null || $this->ability !== null || $this->authenticate !== null;
+    }
+
+    private function inDevelopment(): bool
+    {
+        return !Env::isProduction()
+            && ($this->allowLoopbackDev || ($this->development instanceof Closure ? ($this->development)() : $this->development) === true);
     }
 
     /**
@@ -1538,7 +1584,10 @@ final class AdminPanel
     private function hostError(Request $request): ?Response
     {
         $allowed = $this->allowedHostNames();
-        if (($this->guard !== null || $this->ability !== null || $this->authenticate !== null || self::hasEnvCredentials()) && $allowed === []) {
+        // With an access rule of its own, or a password on a server, the app may be reached by any name. While it is
+        // developed a password doesn't change what the check is for: another site's page reaching this machine
+        $local = !$this->hasOwnAccessRule() && (!self::hasEnvCredentials() || $this->inDevelopment());
+        if (!$local && $allowed === []) {
             return null;
         }
         $raw = $request->header('host');
@@ -1549,8 +1598,7 @@ final class AdminPanel
         if ($name !== null && in_array($name, $allowed, true)) {
             return null;
         }
-        if ($name !== null && $this->guard === null && $this->ability === null && $this->authenticate === null && !self::hasEnvCredentials()
-            && ($name === 'localhost' || str_ends_with($name, '.localhost') || filter_var($name, FILTER_VALIDATE_IP) !== false)) {
+        if ($local && $name !== null && ($name === 'localhost' || str_ends_with($name, '.localhost') || filter_var($name, FILTER_VALIDATE_IP) !== false)) {
             return null;
         }
         $shown = $name ?? trim($raw);
@@ -1610,7 +1658,8 @@ final class AdminPanel
 
     private static function isLoopbackIp(string $ip): bool
     {
-        return in_array(strtolower(trim($ip)), ['127.0.0.1', '::1', 'localhost'], true);
+        $ip = strtolower(trim($ip));
+        return $ip === '::1' || (preg_match('/^(::ffff:)?127\.\d+\.\d+\.\d+$/D', $ip) === 1 && filter_var($ip, FILTER_VALIDATE_IP) !== false);
     }
 
     private static function hostOf(string $origin): ?string

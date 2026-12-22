@@ -159,6 +159,11 @@ final class HmrPushTest
             <?php
             require %s;
             \Lyn\Autoloader::register();
+            \Lyn\Dev\HmrBinary::trustProxiedClient();
+            if ($_SERVER['REQUEST_URI'] === '/passed-on') {
+                echo $_SERVER['REMOTE_ADDR'], ' ', (new \Lyn\Http\Request('GET', '/', [], \Lyn\Runtime\RpcRequest::fromGlobals(1)->headers))->forwardingHeader() ?? 'none';
+                return true;
+            }
             $file = $_SERVER['DOCUMENT_ROOT'] . parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
             if ($_SERVER['REQUEST_URI'] !== '/' && is_file($file)) {
                 return false;
@@ -173,7 +178,9 @@ final class HmrPushTest
         $command = HmrBinary::command($binary, $hmr, "127.0.0.1:{$front}", "127.0.0.1:{$back}", [
             Assert::php(), '-S', "127.0.0.1:{$back}", '-t', $this->dir . '/public', $this->dir . '/router.php',
         ], quiet: false);
+        putenv(HmrBinary::PROXY_ENV . '=1'); // as lyn serve does
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $this->dir . '/out.log', 'w'], 2 => ['file', $this->dir . '/err.log', 'w']], $pipes, $this->dir);
+        putenv(HmrBinary::PROXY_ENV);
         Assert::true(is_resource($process), 'lyn-hmr starts');
         $stream = null;
         try {
@@ -184,6 +191,12 @@ final class HmrPushTest
             Assert::contains('<h1>First</h1>', $page);
             Assert::contains('<meta name="lyn-hmr" content="/_lyn/hmr">', $page);
             Assert::same([200, 'h1 { color: black; }'], self::get($front, '/site.css'), 'so do static files');
+            if ($binary === $this->dir . '/' . basename($binary)) { // (built from hmr/ here; an installed one may be older)
+                Assert::same('127.0.0.1 none', self::get($front, '/passed-on')[1], "the developer's browser: nothing passed the request on");
+                foreach (['X-Forwarded-For: 203.0.113.9', 'Forwarded: for=203.0.113.9', 'CF-Connecting-IP: 203.0.113.9'] as $header) {
+                    Assert::matches('/^127\.0\.0\.1 (x-forwarded-for|cf-connecting-ip)$/', self::get($front, '/passed-on', [$header, 'X-Lyn-Forwarded: 0'])[1], "a tunnel on this machine: {$header}");
+                }
+            }
 
             [, $json] = self::get($front, '/_lyn/hmr');
             $first = json_decode($json, true);
@@ -272,9 +285,9 @@ final class HmrPushTest
     }
 
     /** @return array{0: int, 1: string} */
-    private static function get(int $port, string $path): array
+    private static function get(int $port, string $path, array $headers = []): array
     {
-        $context = stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 60]]);
+        $context = stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 60, 'header' => $headers]]);
         $body = (string) @file_get_contents("http://127.0.0.1:{$port}{$path}", false, $context);
         $headers = function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []);
         preg_match('#^HTTP/\S+\s+(\d{3})#', $headers[0] ?? '', $m);

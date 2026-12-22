@@ -29,6 +29,9 @@ final class HmrBinary
     /** Set to 1 in the environment of a PHP server that `lyn serve` runs behind the binary */
     public const PROXY_ENV = 'LYN_HMR_PROXY';
 
+    /** Set to 1 by the binary, for the PHP server it starts, when it sends X-Lyn-Forwarded (see trustProxiedClient()) */
+    public const FORWARDED_ENV = 'LYN_HMR_FORWARDED';
+
     /**
      * Behind the binary, PHP sees every request come from 127.0.0.1, so a check for "is this a local client"
      * (Lyn Studio's) would let in anyone who can reach the binary: with `lyn serve --host=0.0.0.0`, the whole
@@ -63,6 +66,18 @@ final class HmrBinary
             }
         }
         $_SERVER['REMOTE_ADDR'] = filter_var($client, FILTER_VALIDATE_IP) !== false ? $client : '';
+        // Every request has forwarding headers behind the binary: its own. X-Lyn-Forwarded says whether the request it
+        // got had any too (it came through a tunnel or another proxy). Only then do they stay, for the checks that ask
+        // (Request::forwardingHeader()). An older binary doesn't say, and would pass on the client's own
+        // X-Lyn-Forwarded: they stay then
+        if ($client !== '' && getenv(self::FORWARDED_ENV) === '1' && ($_SERVER['HTTP_X_LYN_FORWARDED'] ?? null) === '0') {
+            unset(
+                $_SERVER['HTTP_X_LYN_FORWARDED'],
+                $_SERVER['HTTP_X_FORWARDED_FOR'],
+                $_SERVER['HTTP_X_FORWARDED_HOST'],
+                $_SERVER['HTTP_X_FORWARDED_PROTO'],
+            );
+        }
     }
 
     /** This machine's build, such as lyn-hmr-darwin-arm64 or lyn-hmr-windows-amd64.exe. */

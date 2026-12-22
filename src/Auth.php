@@ -801,7 +801,7 @@ final class Auth
     public static function impersonatableAccounts(int $limit = 50): array
     {
         if (self::$accountsResolver !== null) {
-            $list = (self::$accountsResolver)();
+            $list = array_filter((self::$accountsResolver)(), is_array(...));
             return array_values(array_map(
                 static fn (array $u): array => self::stripPassword($u),
                 array_slice($list, 0, $limit),

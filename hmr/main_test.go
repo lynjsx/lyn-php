@@ -243,6 +243,47 @@ func TestProxyForwardsOnlyTheClientAddress(t *testing.T) {
 	}
 }
 
+// A tunnel on the developer's machine connects from 127.0.0.1 for visitors from anywhere, and the binary replaces
+// the headers that tell: X-Lyn-Forwarded says so instead, and the client can't choose it.
+func TestProxySaysWhetherARequestWasPassedOn(t *testing.T) {
+	php := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen := []string{}
+		for name, values := range r.Header {
+			if strings.EqualFold(strings.ReplaceAll(name, "_", "-"), "X-Lyn-Forwarded") {
+				seen = append(seen, values...)
+			}
+		}
+		io.WriteString(w, strings.Join(seen, "|"))
+	}))
+	defer php.Close()
+	target, _ := url.Parse(php.URL)
+	front := httptest.NewServer(proxy(target))
+	defer front.Close()
+
+	for header, want := range map[string]string{
+		"": "0", "Accept-Language": "0", "Origin": "0", "X-Lyn-Admin": "0",
+		"X-Forwarded-For": "1", "X-Forwarded-Proto": "1", "X_Forwarded_Host": "1", "Forwarded": "1", "Via": "1",
+		"X-Real-IP": "1", "CF-Connecting-IP": "1", "Cf-Ray": "1", "True-Client-IP": "1", "X-Original-Host": "1",
+		"Fly-Client-IP": "1",
+	} {
+		req, _ := http.NewRequest("GET", front.URL, nil)
+		if header != "" {
+			req.Header[header] = []string{"203.0.113.7"}
+		}
+		req.Header["X-Lyn-Forwarded"] = []string{"0"} // the visitor's own words don't count
+		req.Header["X_Lyn_Forwarded"] = []string{"0"}
+		res, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if string(body) != want {
+			t.Fatalf("sent %q: PHP got X-Lyn-Forwarded %q, want %q", header, body, want)
+		}
+	}
+}
+
 func hubClients(h *Hub) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()

@@ -373,7 +373,7 @@ LYN);
 
             $devWithDb = (new App($project))->hot();
             // Unauthenticated -> built-in login screen WITH localhost quick admin picker (ONLY admin role, NOT member!)
-            $loginPage = $devWithDb->handle('GET', AdminPanel::PREFIX);
+            $loginPage = $devWithDb->handle('GET', AdminPanel::PREFIX, ['host' => 'localhost:8080']); // the quick sign-in is for this machine only: AdminDevSignInTest
             Assert::same(200, $loginPage->status, 'Unauthenticated renders built-in login page');
             Assert::contains('id="admin-login-form"', $loginPage->body, 'Built-in login form rendered');
             Assert::contains('maya@example.com', $loginPage->body, 'Localhost quick picker shows admin account');
@@ -382,6 +382,7 @@ LYN);
 
             // Localhost quick picker refuses non-admin account ID
             $pickMember = $devWithDb->handle('POST', AdminPanel::PREFIX . '/api/dev-login', [
+                'host' => 'localhost:8080',
                 'x-lyn-admin' => '1',
                 'content-type' => 'application/json',
             ], json_encode(['id' => $memberId]));
@@ -389,6 +390,7 @@ LYN);
 
             // Localhost quick picker signs in admin account cleanly
             $pickAdmin = $devWithDb->handle('POST', AdminPanel::PREFIX . '/api/dev-login', [
+                'host' => 'localhost:8080',
                 'x-lyn-admin' => '1',
                 'content-type' => 'application/json',
             ], json_encode(['id' => $adminId]));

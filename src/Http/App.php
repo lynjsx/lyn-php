@@ -95,6 +95,7 @@ final class App
                 allowLoopbackDev: true,
                 rpcPath: $this->rpcPath,
                 studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+                development: true,
             );
         }
         return $this;
@@ -146,6 +147,7 @@ final class App
             prefix: $prefix,
             rpcPath: $this->rpcPath,
             studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+            development: fn (): bool => $this->hmr !== null, // (hot() may be called before or after admin())
         );
         return $this;
     }
