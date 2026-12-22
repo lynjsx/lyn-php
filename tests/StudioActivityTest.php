@@ -255,6 +255,9 @@ final class StudioActivityTest
         Assert::same(range(60, 11), array_column($live['events'], 'id'), 'the newest first');
         Assert::same(['id' => 60, 'channel' => 'job:0', 'event' => 'finished', 'payload' => '{"n":60}'], array_diff_key($live['events'][0], ['createdAt' => 1]));
         Assert::true(abs(time() - $live['events'][0]['createdAt']) < 60, 'Unix seconds');
+        // An id that JavaScript has no number for is text
+        Db::statement('UPDATE _lyn_live_events SET id = 9007199254740993 WHERE id = 60');
+        Assert::same(['9007199254740993', 59], array_slice(array_column($this->ask('live')['events'], 'id'), 0, 2));
         // More channels than are sent
         for ($i = 0; $i < 250; $i++) {
             Live::channel("c{$i}", static fn (): bool => true);
@@ -1137,7 +1140,7 @@ final class StudioActivityTest
         // One that promises to, and then can't
         Live::useTransport(new Fixtures\BrokenListing());
         $live = $this->ask('live');
-        Assert::same([200, null, 'the list is away'], [$live['http'], $live['events'], $live['error']]);
+        Assert::same([200, null, 'the list at redis://••••••••@cache.internal is away'], [$live['http'], $live['events'], $live['error']]);
     }
 
     /** `lyn serve` with everything: what is kept survives a restart, and a long task doesn't hold the port. */
@@ -1232,7 +1235,7 @@ final class BrokenListing implements \Lyn\Live\TransportInterface, \Lyn\Live\Lis
 {
     public function recent(int $limit): array
     {
-        throw new \RuntimeException('the list is away');
+        throw new \RuntimeException('the list at redis://app:S3cr/et@1@cache.internal is away');
     }
 
     public function publish(string $channel, string $event, mixed $payload = null, ?int $now = null): int

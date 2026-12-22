@@ -220,7 +220,7 @@ const opened = sub => { const at = String(sub || '').indexOf(':'); return at < 0
 function section(tab, sub) {
   const one = opened(sub);
   const wanted = one ? OPENED[one.kind] : sub;
-  if (wanted && has(`${tab}.${wanted}`)) return sub;
+  if (SECTIONS[tab].includes(wanted) && has(`${tab}.${wanted}`)) return sub;
   return SECTIONS[tab].find(s => has(`${tab}.${s}`)) || SECTIONS[tab][0];
 }
 // Every overview answer has them: a server that was restarting, or was changed, is caught up with

@@ -149,8 +149,9 @@ without fields), and `422` naming the field when one has the wrong type. A field
 object, and a flag is on only for `true` (or `1`). Order: wrong type `422`, missing `400`, not found `404`. "Without" is
 missing, `null` or an empty text; the number `0` is an id.
 
-- A `connection` that isn't one of the app's: `404 {"error":"No connection is called \"reports\""}`, before anything else
-  the action refuses ([Connections](#connections)).
+- A `connection` that isn't one of the app's: `404 {"error":"No connection is called \"reports\""}` (the first 100
+  characters of the name), after the guards and before anything else the action refuses ([Connections](#connections)).
+  It is a query parameter of the reads and a field of the mutations, which don't look at the query.
 - `live`, `mail*` and `workflows*` are studio calls, not reads: these answers hold what the app sent to people, so a
   request must come from Studio's page.
 - **A read creates nothing and changes nothing** of the app's, on any connection: no table, no journal mode. (Studio's own
@@ -162,10 +163,11 @@ missing, `null` or an empty text; the number `0` is an id.
   `200` with `error` where the shape has one, else `500`. That also holds where the port's public publish hides failures
   from the app: Studio calls the inner one that returns them, or answers `500` with `The event wasn't published: the
   server's log says why`. (A push to a hub in the background isn't waited for.)
-- **One masking function for every message Studio shows or keeps** (lyn-php: `Lyn\Dev\Mask`), before the message is cut at
-  1,000 characters: what is between `scheme://` and the last `@` of an address, also of one that can't be parsed
+- **One masking function for every message Studio shows or keeps** (lyn-php: `Lyn\Dev\Mask`), before the message is cut
+  at 1,000 characters: what is between `scheme://` and the last `@` of an address, also of one that can't be parsed
   (`redis://app:S3cr/et@1@host`); the values of `password=`, `passwd=` and `pwd=`; the values of the settings the port
-  knows to be secret (`.env`).
+  knows to be secret (`.env`), when they have 4 characters or more. Each becomes `••••••••` (eight U+2022). An address
+  ends at the first white space. The errors of jobs in `queue` are masked too, but not cut.
 
 Texts of the errors of Activity and the connections, the same in every port:
 
@@ -383,7 +385,8 @@ What the app does when nobody looks at it: events, scheduled tasks and mail, and
 traces. The tests every port needs for it are in the [checklist](#4-checklist-for-a-port).
 
 **`null` means that there is none, where the field's text says so, and otherwise that this port can't know.** Such a
-field is there and `null`: never left out, never `0`, `""`, now or a guess. The page shows `—`.
+field is there and `null`: never left out, never `0`, `""`, now or a guess. The page shows `—`. A `durationMs` has two
+decimals at most: the page shows it as it is.
 
 ```shapes
 live = {
@@ -480,7 +483,8 @@ code points, and no cut splits one.
 store's own text, unchanged, where it keeps one, else what the port's encoder for pages makes of the value. Whole
 numbers up to 2^63-1 are exact, and keys are in order where the port's objects have one. A kept payload that isn't JSON
 is sent as it is. Longer than 8 KiB: the first 8 KiB, then `…` (no JSON text ends with it). `live/send` takes `payload`
-the same way, uncut, at most 64 KiB; missing or empty is `null`.
+the same way, uncut, at most 64 KiB; missing, empty or only spaces and line ends is `null`. What the port can read but
+not send on (`1e400`, too many levels) is `422` `"payload" isn't valid JSON` as well, never a `500`.
 
 #### Live Hub: `live`
 
@@ -507,10 +511,10 @@ the same way, uncut, at most 64 KiB; missing or empty is `null`.
 - `transport`: `memory`, `database`, `redis`, `file`, `mercure`, or the name of the app's own class or module, `custom`
   when it has none. No address.
 - Reading makes nothing: no events table yet means `[]`.
-- `live/send` publishes through the port's public function, so open pages get it like any event of the app. Where events
-  have names, it has the port's default one (`change`; `update` in lyn-gleam). `registered` says whether a page can
-  follow this channel: `false` when the app registered none that matches; `true` in a port where channels aren't
-  registered.
+- `live/send` publishes through the port's public function, so open pages get it like any event of the app. `channel` is
+  taken without the white space around it. Where events have names, it has the port's default one (`change`; `update` in
+  lyn-gleam). `registered` says whether a page can follow this channel: `false` when the app registered none that
+  matches; `true` in a port where channels aren't registered.
 
 #### Schedules: `schedules`
 
@@ -528,8 +532,8 @@ the same way, uncut, at most 64 KiB; missing or empty is `null`.
   `skipped` with that text.
 - `running`: whether a run is going on now; `null` when the port can't know.
 - `lastRun`: the last run that **ended**, by the scheduler or by Run now. A skip doesn't replace it. `null`: none is
-  known. A run whose process is gone without an end has ended: `failed`, `durationMs: null`,
-  `The task's process ended before it finished`.
+  known. A failed run always has an `error` (`The task failed` where it gave none), one that `ran` never. A run whose
+  process is gone without an end has ended: `failed`, `durationMs: null`, `The task's process ended before it finished`.
 - `schedules/run` runs the task once, now: not asked are the time, the conditions and the once-per-minute claim of "on
   one server". It never counts as the minute's run (the scheduler still runs the task when it is due), and is never
   refused because the task already ran in this minute. **Taken** are two locks, given back in every case:
@@ -569,7 +573,7 @@ the same way, uncut, at most 64 KiB; missing or empty is `null`.
   twice, and a map of the port is sorted by name. They are noted while the message that is handed over is built, never
   made a second time (another Message-ID). Where the port builds none (an HTTP API), what the app set, else `[]`.
 - `text` and `html`: what the app gave the mailer; `null` when the mail has none, or an empty one. `cut` is `true` when
-  one was longer than its limit.
+  one was longer than its limit; that one ends with `…`, and the page says so there.
 - Attachments: name, type and size. Their content isn't kept.
 - `mail/message` compares `id` as text with the ids of the list. It is never used as a file's name or path.
 - `mail/clear` empties Studio's list only, never a table or an outbox of the app's own (lyn-ocaml's `lyn_mail`).
@@ -632,17 +636,18 @@ already are.
 - **Nothing in production**, also where Studio was turned on there: the mails hold sign-in and reset links and people's
   addresses, and a second copy of them on a server is something to steal. `activity.mail` isn't listed then, and
   `schedules` has only what the port's scheduler keeps by itself.
-- **In files**: folder `0700`, files `0600` from the first byte. One file for each mail
-  (`studio/mail/<time>-<8 random hex>.json`), written under another name and renamed: several workers need no lock, and
-  a file that can't be read is passed over. Last runs: `studio/schedule.json`, changed under a lock, tasks that are gone
-  dropped. A run that is going on is a file of its own that its process holds locked: the system gives the lock back
-  when the process dies, so nobody has to guess from a process id.
+- **In files**: folder `0700`, files `0600` from the first byte, also locks and marks that hold nothing. One file for
+  each mail (`studio/mail/<time>-<8 random hex>.json`), written under another name and renamed: several workers need no
+  lock, and a file that can't be read is passed over. Last runs: `studio/schedule.json`, changed under a lock, tasks
+  that are gone dropped. A run that is going on is a file of its own that its process holds locked: the system gives the
+  lock back when the process dies, so nobody has to guess from a process id.
 - **Limits**: 50 mails; text and HTML 256 KiB each; other texts (subject, address, name, header, error) 1,000
   characters, cut with `…`; 8 MiB in all, the sizes of the files; 24 hours. The oldest go first, when a mail is added
   and when the list is read.
 - Keeping never changes sending, nor delays a task: when it fails (a read-only folder), the mail goes out (or fails) as
-  before and the app doesn't notice; a lock is tried for at most 100 ms; a file that can't be read is replaced. The dev
-  server deletes mails older than 24 hours when it starts.
+  before and the app doesn't notice; a lock is tried for at most 100 ms; a file that can't be read is replaced. A mail
+  or an error of many megabytes is cut before it is checked or masked: running out of memory after the mail went out
+  would send its job again. The dev server deletes mails older than 24 hours when it starts.
 - Nothing of a mail or an event goes to a log, the profiler or another store because of Studio. Studio's own requests
   aren't in the profiler (a payload sent from the form isn't either).
 
@@ -663,10 +668,12 @@ already are.
   port uses for that connection.
 - **`migrations/run` and `migrations/rollback` on another connection never touch the default one.** While they run,
   every statement of a migration that names no connection goes to the chosen one (it stands in for the default until
-  they are done, given back in every case); the same for the file's transaction and dialect. A port that can't do that
-  refuses both with `422 This app's migrations run on the default connection only` and answers `runnable: false`, and
-  the page shows no buttons. (`runnable` missing is `true`.)
-- Opening a connection for Studio gives up after 5 s, where the driver can.
+  they are done, given back in every case); the same for the file's transaction and dialect, and for what the port
+  remembers of a connection (that the queue's tables are there): it is remembered of the real one. A port that can't do
+  that refuses both with `422 This app's migrations run on the default connection only` and answers `runnable: false`,
+  and the page shows no buttons. (`runnable` missing is `true`.)
+- Opening a connection for Studio gives up after 5 s, where the driver can. It is opened as the app opens it, which may
+  make an empty file (SQLite) or set the journal mode the app asked for: that isn't what "a read changes nothing" means.
 - `queue*`, `overview` and `impersonation*` don't take it.
 
 ### Values

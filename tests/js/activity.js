@@ -420,6 +420,18 @@ module.exports = { MORE, TEXTS, cases: ({ answers, one, studio, go, sent, hostil
       }
     },
 
+    // Also in a port that lists no features, where nothing is hidden: what isn't a section is the first one
+    async whatIsNoSection() {
+      const data = one();
+      delete data.studio.overview.features;
+      const page = await studio(data);
+      for (const sub of ['nope', 'nope:1', 'table:users', 'constructor', ':', 'traces']) {
+        page.run(`renderActivity(${JSON.stringify(sub)})`);
+        await page.idle();
+        assert.ok(heading(page).startsWith(sub === 'traces' ? 'Traces' : 'Live Hub'), sub + ': ' + heading(page));
+      }
+    },
+
     // What was used has the keyboard's focus again after everything is drawn anew
     async theFocusStays() {
       const page = await studio(one(), a => a === 'live/send' ? { body: { ok: true, registered: true } } : (a === 'mail/clear' ? { body: { ok: true } } : null));
