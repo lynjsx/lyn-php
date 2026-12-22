@@ -9,12 +9,12 @@ namespace Lyn\Http;
  * without a password).
  *
  * A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a reverse proxy runs on this computer
- * too, and connects from 127.0.0.1 for a visitor anywhere. Those say who they connect for in a header, so every address
+ * too, and connects from 127.0.0.1 for a visitor anywhere. Most say who they connect for in a header, so every address
  * in such a header has to be this computer's as well. The headers can only make a visitor less local: one who connects
  * from elsewhere and sends `X-Forwarded-For: 127.0.0.1` stays remote.
  *
- * What passes on raw TCP (`ssh -R`, `ngrok tcp`) sends none of these headers, and its visitor can ask for localhost:
- * that can't be told from a local browser.
+ * What passes on no address can't be told from a local browser: raw TCP (`ssh -R`, `ngrok tcp`), and a proxy that isn't
+ * set to send X-Forwarded-For, such as nginx with only `proxy_pass`.
  */
 final class LocalVisitor
 {
@@ -60,6 +60,8 @@ final class LocalVisitor
                 $remote = match (true) {
                     // No header has such a name: PHP's server makes one of a folded line and the header after it
                     preg_match('/\s/', (string) $name) === 1 => true,
+                    // It also joins a line without a colon to the next header: X-A and X-Forwarded-For
+                    preg_match('/.(' . implode('|', self::ADDRESS_HEADERS) . ')$/D', $key, $m) === 1 => self::hasRemote(explode(',', $value)),
                     in_array($key, self::ADDRESS_HEADERS, true) => self::hasRemote(explode(',', $value)),
                     $key === 'forwarded' => self::hasRemote(self::forwardedFor($value)),
                     // A tunnel that asks for localhost here tells the name the visitor used
@@ -93,8 +95,8 @@ final class LocalVisitor
         }
         // lyn-hmr's "unknown": the proxy named another host, or no address
         $why = str_ends_with($header, ': unknown') ? 'which gave another host name or hid the address' : $header;
-        return ". This request is from another computer, or came through a proxy or tunnel ({$why}): open it at"
-            . ' http://localhost instead';
+        return ". This request is from another computer, or came through a proxy or tunnel ({$why}): open it at localhost,"
+            . ' on the port `lyn serve` shows';
     }
 
     /** Whether $address is this computer's: 127.0.0.0/8 or ::1, also written ::ffff:127.0.0.1. */

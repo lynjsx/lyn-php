@@ -293,6 +293,11 @@ func TestVisitorFromElsewhereStaysRemote(t *testing.T) {
 		if got := visitor(r); got != want {
 			t.Errorf("from %s: %q, want %q", peer, got, want)
 		}
+		// nor give them another address, which would start their sign-in attempts anew
+		r.Header.Set("X-Forwarded-For", "9.9.9.9")
+		if got := visitor(r); !strings.HasPrefix(peer, "127.") && !strings.HasPrefix(peer, "[::1]") && got != want {
+			t.Errorf("from %s with an address of their own: %q, want %q", peer, got, want)
+		}
 	}
 }
 

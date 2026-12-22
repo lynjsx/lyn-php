@@ -135,6 +135,8 @@ final class LocalVisitorTest
         Assert::same('X-Real-Ip: 203.0.113.9', LocalVisitor::remoteHeader(['X_REAL_IP' => '203.0.113.9']));
         Assert::same('X-Forwarded-For: 203.0.113.9', LocalVisitor::remoteHeader([], ['X.Forwarded.For' => '203.0.113.9']));
         Assert::true(LocalVisitor::remoteHeader([], [' cX-Forwarded-For' => '127.0.0.1']) !== null, 'glued to a folded line');
+        Assert::true(LocalVisitor::remoteHeader([], ['X-AX-Forwarded-For' => '203.0.113.9']) !== null, 'glued to a line without a colon');
+        Assert::same(null, LocalVisitor::remoteHeader([], ['X-AX-Forwarded-For' => '127.0.0.1']));
         // The name the app is known by, passed on by a local proxy
         Assert::same(null, LocalVisitor::remoteHeader(['host' => 'myapp.test', 'x-forwarded-host' => 'myapp.test:443']));
         Assert::same(null, LocalVisitor::remoteHeader(['x-forwarded-for' => ['203.0.113.9'], 'x-forwarded-proto' => 'https']), 'not a value');
@@ -296,6 +298,7 @@ final class LocalVisitorTest
                     Assert::contains('from 203.0.113.9.', self::raw($port, ['X-Forwarded-For: 203.0.113.9'], '/'));
                 }
                 Assert::same(403, $status('X-A: b', ' c', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a folded line");
+                Assert::same(403, $status('X-A', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a line without a colon");
             } finally {
                 proc_terminate($server);
                 proc_close($server);

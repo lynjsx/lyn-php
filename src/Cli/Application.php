@@ -680,6 +680,11 @@ PHP,
                     . " pages poll for changes. Install the build of this Lyn's own release (it may still be on its way there).\n";
                 return 1;
             }
+            $named = getenv('LYN_HMR_BIN');
+            if (is_string($named) && $named !== '' && realpath($named) !== realpath($path)) {
+                echo "But LYN_HMR_BIN names {$named}, and `lyn serve` uses that one: unset LYN_HMR_BIN to use this build.\n";
+                return 0;
+            }
             echo "`lyn serve` now pushes changes to the browser.\n";
             return 0;
         }

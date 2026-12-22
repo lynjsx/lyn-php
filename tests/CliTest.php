@@ -629,10 +629,17 @@ final class CliTest
         putenv("LYN_HMR_RELEASES=http://127.0.0.1:{$port}");
         try {
             Assert::true(self::waitFor("127.0.0.1:{$port}"), 'the mirror starts');
+            putenv('LYN_HMR_BIN');
             [$code, $out, $err] = self::lyn('hmr', 'install', "--to={$bin}/installed", '--os=linux', '--arch=arm64');
             Assert::same(0, $code, $err);
             Assert::same('Downloading lyn-hmr-linux-arm64 from ' . HmrBinary::RELEASES . " (latest)...\n"
                 . "Installed {$bin}/installed/lyn-hmr-linux-arm64 (lyn-hmr v9.9.9 (protocol 2))\n`lyn serve` now pushes changes to the browser.\n", $out);
+            putenv("LYN_HMR_BIN={$bin}/other-machine");
+            [$code, $out] = self::lyn('hmr', 'install', "--to={$bin}/installed", '--os=linux', '--arch=arm64');
+            Assert::same(0, $code);
+            Assert::contains("But LYN_HMR_BIN names {$bin}/other-machine", $out);
+            Assert::true(!str_contains($out, 'now pushes'), $out);
+            putenv('LYN_HMR_BIN');
             [$code, $out, $err] = self::lyn('hmr', 'install', '--release=v0.13.0', "--to={$bin}/older", '--os=linux', '--arch=arm64');
             Assert::same(1, $code, $err);
             Assert::contains("Installed {$bin}/older/lyn-hmr-linux-arm64 (lyn-hmr v0.13.0 (protocol 1))\nThat build is older than this Lyn", $out);

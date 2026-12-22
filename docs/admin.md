@@ -320,13 +320,23 @@ It asks for no password, so it is only for you, at this computer:
 
 - The address in the browser has to be `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. A name in `LYN_ADMIN_HOSTS` or `allowedHosts` doesn't count.
 - It is off once `LYN_ADMIN_PASSWORD` (or `_HASH`), `ability`, `guard` or `authenticate` is set: sign in with that instead.
-- Visitors of an HTTP tunnel (ngrok, cloudflared) or a proxy don't get it, though those connect from `127.0.0.1` too: the address they pass on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) isn't this computer's, or `X-Forwarded-Host` names another host than the one they ask for. In an app without `LYN_ADMIN_PASSWORD` or another access rule, the same goes for the whole console.
+- Visitors of a tunnel or proxy that says who it connects for (ngrok and cloudflared do) don't get it, though it connects from `127.0.0.1` too: the address it passes on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) isn't this computer's, or `X-Forwarded-Host` names another host than the one asked for. In an app without `LYN_ADMIN_PASSWORD` or another access rule, the same goes for the whole console.
 
 To show the console to someone through a tunnel, set `LYN_ADMIN_PASSWORD`.
 
-**Raw TCP forwards are different.** `ssh -R`, `ngrok tcp` and the like pass on no header, and their visitors can ask for `localhost`, so nothing tells them from you. Never point one at a development server.
+**What passes on no address opens the console to everyone it lets in**, because nothing tells its visitors from you. Never put these in front of a development server that others can reach:
 
-A local proxy in front of the app has to keep the name you browse to: `proxy_set_header Host $host` in nginx, `ProxyPreserveHost On` in Apache. Add that name to `LYN_ADMIN_HOSTS`.
+- Raw TCP forwards: `ssh -R`, `ngrok tcp`, a port forwarded in a router.
+- A proxy that isn't set to pass the address on. nginx's plain `proxy_pass` is one.
+
+A proxy on your own computer needs these lines, with the name you browse to in `LYN_ADMIN_HOSTS`:
+
+```nginx
+proxy_set_header Host $host;
+proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+```
+
+Apache passes the address on by itself; add `ProxyPreserveHost On`.
 
 ### Production Configuration (Fail-Closed)
 
