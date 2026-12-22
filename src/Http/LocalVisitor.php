@@ -8,13 +8,13 @@ namespace Lyn\Http;
  * Whether a request comes from this computer, for what only the developer may use (Lyn Studio, the Admin Console
  * without a password).
  *
- * A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared, a forwarded port) or a reverse proxy runs on
- * this computer too, and connects from 127.0.0.1 for a visitor anywhere. Those say who they connect for in a header, so
- * every address in such a header has to be this computer's as well. The headers can only make a visitor less local: one
- * who connects from elsewhere and sends `X-Forwarded-For: 127.0.0.1` stays remote.
+ * A connection from 127.0.0.1 isn't enough: a tunnel (ngrok, cloudflared) or a reverse proxy runs on this computer
+ * too, and connects from 127.0.0.1 for a visitor anywhere. Those say who they connect for in a header, so every address
+ * in such a header has to be this computer's as well. The headers can only make a visitor less local: one who connects
+ * from elsewhere and sends `X-Forwarded-For: 127.0.0.1` stays remote.
  *
- * A tunnel that sends none of these headers can't be told from a local browser by its address, only by the Host it
- * asks for: check that too.
+ * What passes on raw TCP (`ssh -R`, `ngrok tcp`) sends none of these headers, and its visitor can ask for localhost:
+ * that can't be told from a local browser.
  */
 final class LocalVisitor
 {
@@ -39,8 +39,8 @@ final class LocalVisitor
      */
     public static function remoteHeader(array $headers, ?array $sent = null): ?string
     {
-        // $_SERVER has one HTTP_X_FORWARDED_FOR for both X-Forwarded-For and X_Forwarded_For, so a visitor's
-        // X_Forwarded_For could hide the one a tunnel added: look at every header by the name it was sent with
+        // $_SERVER has one HTTP_X_FORWARDED_FOR for X-Forwarded-For, X_Forwarded_For and X.Forwarded.For, so a
+        // visitor's could hide the one a tunnel added: look at every header by the name it was sent with
         $sent ??= PHP_SAPI !== 'cli' && function_exists('getallheaders') ? getallheaders() : [];
         $host = null;
         foreach ([$headers, $sent] as $set) {
@@ -52,12 +52,14 @@ final class LocalVisitor
         }
         foreach ([$headers, $sent] as $set) {
             foreach ($set as $name => $value) {
-                $key = strtr(strtolower((string) $name), '_', '-');
+                $key = self::headerName((string) $name);
                 $value = is_scalar($value) ? trim((string) $value) : '';
                 if ($value === '') {
                     continue;
                 }
                 $remote = match (true) {
+                    // No header has such a name: PHP's server makes one of a folded line and the header after it
+                    preg_match('/\s/', (string) $name) === 1 => true,
                     in_array($key, self::ADDRESS_HEADERS, true) => self::hasRemote(explode(',', $value)),
                     $key === 'forwarded' => self::hasRemote(self::forwardedFor($value)),
                     // A tunnel that asks for localhost here tells the name the visitor used
@@ -72,6 +74,12 @@ final class LocalVisitor
         return null;
     }
 
+    /** The name under which PHP sees a header, with dashes: x-forwarded-for for X_Forwarded_For and X.Forwarded.For */
+    public static function headerName(string $name): string
+    {
+        return (string) preg_replace('/[^a-z0-9]/', '-', strtolower($name));
+    }
+
     /**
      * For a refusal: which header told, when one did. Otherwise nothing.
      *
@@ -80,8 +88,13 @@ final class LocalVisitor
     public static function reason(array $headers): string
     {
         $header = self::remoteHeader($headers);
-        return $header === null ? '' : ". This request is from another computer, or came through a proxy or tunnel"
-            . " ({$header}): open it at http://localhost instead";
+        if ($header === null) {
+            return '';
+        }
+        // lyn-hmr's "unknown": the proxy named another host, or no address
+        $why = str_ends_with($header, ': unknown') ? 'which gave another host name or hid the address' : $header;
+        return ". This request is from another computer, or came through a proxy or tunnel ({$why}): open it at"
+            . ' http://localhost instead';
     }
 
     /** Whether $address is this computer's: 127.0.0.0/8 or ::1, also written ::ffff:127.0.0.1. */
@@ -113,7 +126,10 @@ final class LocalVisitor
     {
         foreach ($hops as $hop) {
             $hop = trim($hop, " \t\"");
-            if ($hop !== '' && !self::isLoopback(self::hostName($hop) ?? '')) {
+            // The address alone, 192.0.2.1:4711 or [2001:db8::1]:4711. Anything more isn't an address: a quote the
+            // visitor left open can swallow what the proxy added after it
+            $address = preg_match('/^(?|\[([^\[\]]+)\]|([^:\[\]]+))(?::\d+)?$/D', $hop, $m) === 1 ? $m[1] : $hop;
+            if ($hop !== '' && !self::isLoopback($address)) {
                 return true;
             }
         }
@@ -139,7 +155,7 @@ final class LocalVisitor
         return array_values($found[1]);
     }
 
-    /** The name in a Host header, or the address of a hop, lowercased, without its port or IPv6 brackets */
+    /** The name in a Host header, lowercased, without its port or IPv6 brackets */
     private static function hostName(string $host): ?string
     {
         $host = strtolower(trim($host));

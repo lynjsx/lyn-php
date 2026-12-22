@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Dev;
 
+use Lyn\Http\LocalVisitor;
 use RuntimeException;
 
 /**
@@ -56,10 +57,10 @@ final class HmrBinary
             return;
         }
         $client = trim($forwarded);
-        // X_Forwarded_For has the same name in $_SERVER and replaces the binary's own header, so a client could
-        // choose its address (127.0.0.1, which opens Studio). Newer binaries drop it
+        // X_Forwarded_For and X.Forwarded.For have the same name in $_SERVER and replace the binary's own header, so a
+        // client could choose its address (127.0.0.1, which opens Studio). Newer binaries drop them
         foreach (function_exists('getallheaders') ? array_keys(getallheaders()) : [] as $name) {
-            if (str_contains((string) $name, '_') && strtolower(strtr((string) $name, '_', '-')) === 'x-forwarded-for') {
+            if (strtolower((string) $name) !== 'x-forwarded-for' && LocalVisitor::headerName((string) $name) === 'x-forwarded-for') {
                 $client = '';
             }
         }
@@ -110,6 +111,23 @@ final class HmrBinary
         return null;
     }
 
+    /**
+     * Why `lyn serve` doesn't use the binary, and what to do about it, or null when it does.
+     */
+    public static function problem(string $binary): ?string
+    {
+        if (self::namesVisitors($binary)) {
+            return null;
+        }
+        $why = self::version($binary) === null
+            ? "{$binary} doesn't run on this machine"
+            : "{$binary} is older than this Lyn and can't tell the visitors of a tunnel from you";
+        return $why . ', so it isn\'t used: pages poll for changes. '
+            . (getenv('LYN_HMR_BIN') === $binary
+                ? 'LYN_HMR_BIN names it: replace that file, or unset LYN_HMR_BIN and run `lyn hmr install`.'
+                : 'Update it with `lyn hmr install`.');
+    }
+
     /** The binary's version line ("lyn-hmr v1.2.0 (protocol 1)"), or null if it doesn't run here. */
     public static function version(string $binary): ?string
     {
@@ -119,7 +137,7 @@ final class HmrBinary
     }
 
     /**
-     * Whether the binary tells PHP who a tunnel (ngrok, a forwarded port) connects for. Behind an older one, visitors
+     * Whether the binary tells PHP who a tunnel (ngrok, cloudflared) connects for. Behind an older one, visitors
      * of a tunnel that asks for localhost look like the developer, to whom Lyn Studio is open.
      */
     public static function namesVisitors(string $binary): bool

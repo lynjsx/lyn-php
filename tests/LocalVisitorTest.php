@@ -33,6 +33,15 @@ final class LocalVisitorTest
         'IPv6' => ['host' => 'localhost', 'x-forwarded-for' => '2001:db8::7'],
         'X-Real-IP' => ['host' => 'localhost', 'x-real-ip' => '203.0.113.9'],
         'CF-Connecting-IP' => ['host' => '127.0.0.1:8080', 'cf-connecting-ip' => '203.0.113.9'],
+        'True-Client-IP' => ['host' => 'localhost', 'true-client-ip' => '203.0.113.9'],
+        'X-Client-IP' => ['host' => 'localhost', 'x-client-ip' => '203.0.113.9'],
+        'X-Cluster-Client-IP' => ['host' => 'localhost', 'x-cluster-client-ip' => '203.0.113.9'],
+        'Fly-Client-IP' => ['host' => 'localhost', 'fly-client-ip' => '203.0.113.9'],
+        'a tunnel in front of a local proxy' => ['host' => 'localhost', 'x-forwarded-for' => '203.0.113.9:4000, 127.0.0.1'],
+        'Forwarded after a quote the visitor left open' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1:, for="203.0.113.9:4711";host="localhost:8080"'],
+        'the same with a bracket' => ['host' => 'localhost', 'forwarded' => 'for="[::1], for="[2001:db8::7]:4711"'],
+        'the same without quotes of its own' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1:, for=203.0.113.9'],
+        'more than an address' => ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1:80 203.0.113.9'],
         'Forwarded' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1, for="[2001:db8::7]:4711";proto=https'],
         'an address it hides' => ['host' => 'localhost', 'x-forwarded-for' => 'unknown'],
         'only the name' => ['host' => 'localhost', 'x-forwarded-host' => 'abc.example-tunnel.dev'],
@@ -67,6 +76,7 @@ final class LocalVisitorTest
             $this->testQuickSessionsStayHere();
             $this->testConsoleWithoutAPasswordStaysHere();
             $this->testStudioStaysHere();
+            $this->testRealRequests();
             $this->testAnOlderHmrBinaryIsNotUsed();
         } finally {
             putenv($path[0] === false ? 'LYN_HMR_BIN' : 'LYN_HMR_BIN=' . $path[0]);
@@ -123,10 +133,13 @@ final class LocalVisitorTest
             ['X-Forwarded-For' => '203.0.113.9', 'X_Forwarded_For' => '127.0.0.1'],
         ));
         Assert::same('X-Real-Ip: 203.0.113.9', LocalVisitor::remoteHeader(['X_REAL_IP' => '203.0.113.9']));
+        Assert::same('X-Forwarded-For: 203.0.113.9', LocalVisitor::remoteHeader([], ['X.Forwarded.For' => '203.0.113.9']));
+        Assert::true(LocalVisitor::remoteHeader([], [' cX-Forwarded-For' => '127.0.0.1']) !== null, 'glued to a folded line');
         // The name the app is known by, passed on by a local proxy
         Assert::same(null, LocalVisitor::remoteHeader(['host' => 'myapp.test', 'x-forwarded-host' => 'myapp.test:443']));
         Assert::same(null, LocalVisitor::remoteHeader(['x-forwarded-for' => ['203.0.113.9'], 'x-forwarded-proto' => 'https']), 'not a value');
         Assert::same('', LocalVisitor::reason([]));
+        Assert::contains('gave another host name or hid the address', LocalVisitor::reason(['x-forwarded-for' => 'unknown']), 'as lyn-hmr says it');
         Assert::contains('(X-Forwarded-For: 203.0.113.9)', LocalVisitor::reason(['x-forwarded-for' => '203.0.113.9']));
         Assert::true(strlen(LocalVisitor::reason(['x-forwarded-for' => str_repeat('9', 5000)])) < 300);
     }
@@ -149,6 +162,13 @@ final class LocalVisitorTest
                 Assert::same(403, $this->quickSignIn($app, $headers)->status, $case);
                 Assert::same(false, Session::has('_lyn_admin_auth'), "no session: {$case}");
             }
+        }
+        // The developer at a name of their own is told where it works; nobody else is
+        Env::set('LYN_ADMIN_HOSTS', 'myapp.test,abc.example-tunnel.dev');
+        $hint = 'Open this page at <code>localhost</code>';
+        Assert::contains($hint, $app->handle('GET', AdminPanel::PREFIX . '/login', ['host' => 'myapp.test'])->body);
+        foreach ([self::LOCAL['localhost'], ['host' => 'myapp.test', 'x-forwarded-for' => '203.0.113.9']] as $headers) {
+            Assert::true(!str_contains($app->handle('GET', AdminPanel::PREFIX . '/login', $headers)->body, $hint));
         }
         $_SERVER['REMOTE_ADDR'] = '192.168.1.20';
         Assert::same(403, $this->quickSignIn($app, ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1'])->status, 'from the network');
@@ -244,6 +264,63 @@ final class LocalVisitorTest
         Assert::same(200, $studio($guarded, self::TUNNELS['its own name'])->status);
     }
 
+    /**
+     * Over a socket, to the server `lyn serve` starts: the headers PHP's server reads differently from what was sent.
+     */
+    private function testRealRequests(): void
+    {
+        $dir = $this->dir();
+        $this->files($dir);
+        $port = HmrBinary::freePort();
+        // As behind lyn-hmr, which connects from this computer and says who for in X-Forwarded-For
+        foreach (['polling' => [], 'behind lyn-hmr' => [HmrBinary::PROXY_ENV => '1']] as $mode => $env) {
+            $server = proc_open([Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, "--port={$port}", '--poll'],
+                [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, $env + getenv());
+            Assert::true(is_resource($server));
+            try {
+                $status = static fn (string ...$headers): int => (int) (explode(' ', self::raw($port, $headers))[1] ?? 0);
+                for ($i = 0; $i < 100 && $status() === 0; $i++) {
+                    usleep(100_000);
+                }
+                $forwarded = $mode === 'polling' ? [] : ['X-Forwarded-For: 127.0.0.1'];
+                Assert::same(200, $status(...$forwarded), "{$mode}: the developer");
+                foreach (['X_Forwarded_For', 'X.Forwarded.For', 'x-forwarded_for'] as $name) {
+                    Assert::same(403, $status('X-Forwarded-For: 203.0.113.9', "{$name}: 127.0.0.1"), "{$mode}: {$name} last");
+                    Assert::same(403, $status("{$name}: 127.0.0.1", 'X-Forwarded-For: 203.0.113.9'), "{$mode}: {$name} first");
+                }
+                if ($mode !== 'polling') {
+                    // What sign-in attempts are counted by: not an address the visitor chose
+                    foreach (['X_Forwarded_For', 'X.Forwarded.For'] as $name) {
+                        Assert::contains('from .', self::raw($port, ['X-Forwarded-For: 203.0.113.9', "{$name}: 9.9.9.9"], '/'), $name);
+                    }
+                    Assert::contains('from 203.0.113.9.', self::raw($port, ['X-Forwarded-For: 203.0.113.9'], '/'));
+                }
+                Assert::same(403, $status('X-A: b', ' c', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a folded line");
+            } finally {
+                proc_terminate($server);
+                proc_close($server);
+            }
+            $port = HmrBinary::freePort();
+        }
+    }
+
+    /**
+     * @param list<string> $headers header lines, sent as they are
+     * @return string the answer, '' without one
+     */
+    private static function raw(int $port, array $headers, string $path = Studio::PREFIX . '/api/overview'): string
+    {
+        $socket = @stream_socket_client("tcp://127.0.0.1:{$port}", $code, $error, 1);
+        if ($socket === false) {
+            return '';
+        }
+        stream_set_timeout($socket, 10);
+        fwrite($socket, implode("\r\n", ["GET {$path} HTTP/1.1", "Host: localhost:{$port}", 'X-Lyn-Studio: 1', 'Connection: close', ...$headers]) . "\r\n\r\n");
+        $answer = (string) stream_get_contents($socket);
+        fclose($socket);
+        return $answer;
+    }
+
     private function testAnOlderHmrBinaryIsNotUsed(): void
     {
         if (PHP_OS_FAMILY === 'Windows') {
@@ -256,13 +333,16 @@ final class LocalVisitorTest
             chmod($binary, 0755);
             Assert::same($names, HmrBinary::namesVisitors($binary), $version);
         }
+        file_put_contents($binary, "#!/bin/sh\nexit 126\n");
+        putenv('LYN_HMR_BIN');
+        Assert::same("{$binary} doesn't run on this machine, so it isn't used: pages poll for changes. Update it with `lyn hmr install`.", HmrBinary::problem($binary));
         // `lyn serve` says so and polls. (The port is taken, so its server ends at once.)
         file_put_contents($binary, "#!/bin/sh\necho 'lyn-hmr v0.13.0 (protocol 1)'\n");
-        $taken = stream_socket_server('tcp://127.0.0.1:0');
+        $taken = stream_socket_server('tcp://0.0.0.0:0');
         Assert::true($taken !== false);
         $port = (int) substr((string) strrchr((string) stream_socket_get_name($taken, false), ':'), 1);
         $this->files($dir);
-        $command = [Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, "--port={$port}"];
+        $command = [Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, '--host=0.0.0.0', "--port={$port}"];
         $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
         Assert::true(is_resource($server));
         $out = (string) stream_get_contents($pipes[1]);
@@ -270,6 +350,8 @@ final class LocalVisitorTest
         fclose($taken);
         Assert::contains('hot reloading: polling', $out);
         Assert::contains("{$binary} is older than this Lyn", $out);
+        Assert::contains('LYN_HMR_BIN names it', $out);
+        Assert::contains("Lyn Admin UI:  http://localhost:{$port}/", $out, 'where the quick sign-in works');
     }
 
     /** @param array<string, mixed> $values */
@@ -330,7 +412,7 @@ final class LocalVisitorTest
     private function files(string $dir): string
     {
         mkdir("{$dir}/ui/Pages", 0775, true);
-        file_put_contents("{$dir}/ui/Pages/Index.lyn", "<?php\nnamespace LocalV\\Ui\\Pages;\nfunction Index(): mixed { return <h1>hi</h1>; }\n");
+        file_put_contents("{$dir}/ui/Pages/Index.lyn", "<?php\nnamespace LocalV\\Ui\\Pages;\nfunction Index(): mixed { \$ip = \\Lyn\\Http\\Request::clientIp(); return <h1>from {\$ip}.</h1>; }\n");
         file_put_contents("{$dir}/lyn.json", (string) json_encode(['sources' => ['ui' => 'LocalV\\Ui'], 'cache' => '.lyn-cache']));
         return "{$dir}/lyn.json";
     }

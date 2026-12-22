@@ -358,19 +358,20 @@ final class Application
 
         // Pushed hot reloading: the lyn-hmr binary takes the port and runs PHP behind it
         $binary = $hot && !isset($flags['poll']) ? HmrBinary::find() : null;
-        $outdated = $binary !== null && !HmrBinary::namesVisitors($binary) ? $binary : null;
-        $binary = $outdated === null ? $binary : null;
+        $problem = $binary !== null ? HmrBinary::problem($binary) : null;
+        $binary = $problem === null ? $binary : null;
         $reload = !$hot ? '' : ($binary !== null ? ', hot reloading: push' : ', hot reloading: polling');
 
         echo "Lyn dev server running at http://{$host}:{$port} ({$label}"
             . ($rootComponent !== null ? ", root: <{$rootComponent} />" : '') . $reload . ")\n";
         if ($hot && $project !== null && $rootComponent === null) {
-            echo "Lyn Studio UI: http://{$host}:{$port}/_lyn/studio\n";
-            echo "Lyn Admin UI:  http://{$host}:{$port}/_lyn/admin\n";
+            // Both are for this computer: with --host=0.0.0.0 (a phone on the network), open them at localhost
+            $here = in_array($host, ['0.0.0.0', '::', '[::]'], true) ? 'localhost' : $host;
+            echo "Lyn Studio UI: http://{$here}:{$port}/_lyn/studio\n";
+            echo "Lyn Admin UI:  http://{$here}:{$port}/_lyn/admin\n";
         }
-        if ($outdated !== null) {
-            echo "{$outdated} is older than this Lyn and can't tell the visitors of a tunnel from you, so it isn't used:"
-                . " pages poll for changes. Update it with `lyn hmr install`.\n";
+        if ($problem !== null) {
+            echo $problem . "\n";
         } elseif ($hot && $binary === null && !isset($flags['poll'])) {
             echo "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\n";
         }
@@ -674,6 +675,11 @@ PHP,
             $path = HmrBinary::install($release, $flags['to'] ?? null, $flags['os'] ?? null, $flags['arch'] ?? null);
             $version = HmrBinary::version($path);
             echo "Installed {$path}" . ($version !== null ? " ({$version})" : '') . "\n";
+            if ($version !== null && !HmrBinary::namesVisitors($path)) {
+                echo 'That build is older than this Lyn and can\'t tell the visitors of a tunnel from you, so `lyn serve` doesn\'t use it:'
+                    . " pages poll for changes. Install the build of this Lyn's own release (it may still be on its way there).\n";
+                return 1;
+            }
             echo "`lyn serve` now pushes changes to the browser.\n";
             return 0;
         }
@@ -693,6 +699,11 @@ PHP,
             return 1;
         }
         echo "{$binary}\n{$version}\n";
+        $problem = HmrBinary::problem($binary);
+        if ($problem !== null) {
+            echo $problem . "\n";
+            return 1;
+        }
         return 0;
     }
 

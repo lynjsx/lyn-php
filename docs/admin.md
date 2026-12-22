@@ -320,9 +320,13 @@ It asks for no password, so it is only for you, at this computer:
 
 - The address in the browser has to be `localhost`, `*.localhost`, `127.0.0.1` or `[::1]`. A name in `LYN_ADMIN_HOSTS` or `allowedHosts` doesn't count.
 - It is off once `LYN_ADMIN_PASSWORD` (or `_HASH`), `ability`, `guard` or `authenticate` is set: sign in with that instead.
-- Visitors of a tunnel (ngrok, cloudflared, a forwarded port) or a proxy don't get it, though those connect from `127.0.0.1` too: the address they pass on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) isn't this computer's. The same goes for the console in an app without any way to sign in, which is open on localhost only.
+- Visitors of an HTTP tunnel (ngrok, cloudflared) or a proxy don't get it, though those connect from `127.0.0.1` too: the address they pass on (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) isn't this computer's, or `X-Forwarded-Host` names another host than the one they ask for. In an app without `LYN_ADMIN_PASSWORD` or another access rule, the same goes for the whole console.
 
-To show the console to someone through a tunnel, set `LYN_ADMIN_PASSWORD`. A tunnel that passes on none of these headers *and* asks for `localhost` can't be told from you: don't use one with a development server.
+To show the console to someone through a tunnel, set `LYN_ADMIN_PASSWORD`.
+
+**Raw TCP forwards are different.** `ssh -R`, `ngrok tcp` and the like pass on no header, and their visitors can ask for `localhost`, so nothing tells them from you. Never point one at a development server.
+
+A local proxy in front of the app has to keep the name you browse to: `proxy_set_header Host $host` in nginx, `ProxyPreserveHost On` in Apache. Add that name to `LYN_ADMIN_HOSTS`.
 
 ### Production Configuration (Fail-Closed)
 

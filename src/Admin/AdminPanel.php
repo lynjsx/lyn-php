@@ -1470,13 +1470,26 @@ final class AdminPanel
      */
     private function isLocalDevQuickLoginAllowed(Request $request, ?string $rawPeer): bool
     {
-        if (!$this->allowLoopbackDev || $this->hasExplicitAccess() || Env::isProduction()) {
-            return false;
-        }
-        $host = $request->header('host');
-        return LocalVisitor::isLocal($rawPeer ?? $request->ip, $request->headers)
-            // Every browser and tunnel sends Host; a request without one is a local program's
-            && ($host === null || trim($host) === '' || LocalVisitor::isLocalHost($host));
+        return $this->isDeveloper($request, $rawPeer) && self::asksForThisComputer($request);
+    }
+
+    /** The developer, but at a name such as myapp.test: the quick sign-in works for them at localhost. */
+    private function isDeveloperAtAnotherName(Request $request, ?string $rawPeer): bool
+    {
+        return $this->isDeveloper($request, $rawPeer) && !self::asksForThisComputer($request) && $this->hasDbUsersTable();
+    }
+
+    private function isDeveloper(Request $request, ?string $rawPeer): bool
+    {
+        return $this->allowLoopbackDev && !$this->hasExplicitAccess() && !Env::isProduction()
+            && LocalVisitor::isLocal($rawPeer ?? $request->ip, $request->headers);
+    }
+
+    /** Every browser and tunnel sends Host; a request without one is a local program's. */
+    private static function asksForThisComputer(Request $request): bool
+    {
+        $host = trim((string) $request->header('host'));
+        return $host === '' || LocalVisitor::isLocalHost($host);
     }
 
     /** Whether something besides being at this computer decides who gets in. */
@@ -3233,7 +3246,7 @@ function SprintAnalyticsCard(int $projectId): mixed
             <tr><td><code>GET ${esc(schema.prefix)}</code></td><td>Admin Console SPA (or Login page when unauthenticated)</td><td>Host allow-list + Auth/Guard + <code>no-store</code> + <code>X-Frame-Options: DENY</code></td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/login</code></td><td>Standalone Studio-styled Sign-In screen (+ Localhost Admin Picker in dev)</td><td>Host allow-list + Loopback check</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/login</code></td><td>Email/username + password authentication</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Rate Limit (<code>10 / 60s</code> per IP) + Session regeneration</td></tr>
-            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + loopback IP + admin-role verification</td></tr>
+            <tr><td><code>POST ${esc(schema.prefix)}/api/dev-login</code></td><td>One-click localhost sign-in for <code>admin</code>-role accounts</td><td><strong>Strictly disabled in production</strong> + this computer only (also through a proxy) + <code>localhost</code> Host + admin-role verification</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/logout</code></td><td>Clears Admin &amp; <code>Lyn\\Auth</code> session</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin</td></tr>
             <tr><td><code>GET ${esc(schema.prefix)}/api/schema</code></td><td>Returns groups, items, params, and session metadata</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability filter</td></tr>
             <tr><td><code>POST ${esc(schema.prefix)}/api/invoke</code></td><td>Invokes admin-only <code>.lyn</code> functions &amp; <code>Admin::register()</code> callables</td><td><code>X-Lyn-Admin: 1</code> + Same-Origin + Auth/Guard + Per-item ability + target <code>#[Auth]</code>/<code>#[RateLimit]</code>/<code>#[Middleware]</code></td></tr>
@@ -3252,7 +3265,7 @@ function SprintAnalyticsCard(int $projectId): mixed
           </ol>
 
           <div class="doc-callout warn">
-            <strong>Localhost Dev Quick Admin Sign-In:</strong> On <code>127.0.0.1</code> / <code>::1</code> when <code>APP_ENV !== 'production'</code>, the login screen lists database accounts whose <code>role</code> is in <code>['admin', 'super', 'superadmin', 'super_admin', 'owner']</code> for one-click sign-in. Non-admin roles are excluded and rejected with 403, and the endpoint is completely disabled in production.
+            <strong>Localhost Dev Quick Admin Sign-In:</strong> At <code>localhost</code>, <code>127.0.0.1</code> or <code>[::1]</code> on your own computer, when <code>APP_ENV !== 'production'</code> and no password, ability, guard or authenticator is set, the login screen lists database accounts whose <code>role</code> is in <code>['admin', 'super', 'superadmin', 'super_admin', 'owner']</code> for one-click sign-in. Non-admin roles are excluded and rejected with 403, and the endpoint is completely disabled in production.
           </div>
 
           <div class="doc-sub">${svgIcon('shield', 14)}<span>Production Configuration (4 Supported Patterns)</span></div>
@@ -4975,6 +4988,8 @@ HTML;
                 . '<div class="dev-head">' . $shieldSvg . '<span>Localhost Dev — Quick Admin Sign-In</span></div>'
                 . '<div class="dev-list">' . $rows . '</div>'
                 . '</div>';
+        } elseif ($request !== null && $this->isDeveloperAtAnotherName($request, $rawPeer)) {
+            $devPickerHtml = '<div class="dev-box"><p class="sub" style="margin:0">Open this page at <code>localhost</code> to sign in without a password.</p></div>';
         }
 
         $html = <<<'HTML'

@@ -212,10 +212,11 @@ func throughProxy(t *testing.T, host string, headers http.Header) http.Header {
 // X_Forwarded_For as the same header: only the binary's own may reach it.
 func TestProxyDropsUnderscoreForwardingHeaders(t *testing.T) {
 	got := throughProxy(t, "", http.Header{
-		"X_Forwarded_For": {"127.0.0.1"}, "X-Forwarded-For": {"203.0.113.9"}, "X-Forwarded_Proto": {"https"}, "Api_key": {"k"},
+		"X_Forwarded_For": {"127.0.0.1"}, "X.Forwarded.For": {"127.0.0.1"}, "X-Forwarded-For": {"203.0.113.9"},
+		"X-Forwarded_Proto": {"https"}, "Api_key": {"k"},
 	})
 	for name := range got {
-		if strings.Contains(name, "_") && name != "Api_key" {
+		if strings.ContainsAny(name, "_.") && name != "Api_key" {
 			t.Fatalf("%s reached PHP, which reads it as the proxy's own header", name)
 		}
 	}
@@ -245,6 +246,16 @@ func TestProxyNamesTheVisitorOfATunnel(t *testing.T) {
 		{"localhost", http.Header{"X-Forwarded-For": {"127.0.0.1", "2001:db8::7"}}, "2001:db8::7"},
 		{"localhost", http.Header{"Cf-Connecting-Ip": {"203.0.113.7"}}, "203.0.113.7"},
 		{"localhost", http.Header{"X_real_ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X.forwarded.for": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"True-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Cluster-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"Fly-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Forwarded-For": {"127.0.0.1:80 203.0.113.7"}}, "unknown"},
+		// A quote the visitor left open swallows the start of what the proxy added
+		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1:, for="203.0.113.7:4711";host="localhost:8080"`}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`for="[::1], for="[2001:db8::7]:4711"`}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1:, for=203.0.113.7`}}, "203.0.113.7"},
 		{"localhost", http.Header{"Forwarded": {`for=127.0.0.1, For="[2001:db8::7]:4711";proto=https`}}, "2001:db8::7"},
 		{"localhost", http.Header{"Forwarded": {"for=_hidden"}}, "unknown"},
 		{"localhost", http.Header{"X-Forwarded-For": {"unknown"}}, "unknown"},
@@ -252,6 +263,19 @@ func TestProxyNamesTheVisitorOfATunnel(t *testing.T) {
 	} {
 		if got := throughProxy(t, c.host, c.headers).Values("X-Forwarded-For"); len(got) != 1 || got[0] != c.want {
 			t.Errorf("host %q, headers %v: PHP got %q, want %q", c.host, c.headers, got, c.want)
+		}
+	}
+}
+
+// The address counts sign-in attempts: a visitor who adds headers of their own doesn't get another one.
+func TestVisitorIsTheOneTheTunnelNames(t *testing.T) {
+	for i := 0; i < 50; i++ {
+		r := httptest.NewRequest("GET", "http://localhost/", nil)
+		r.RemoteAddr = "127.0.0.1:5000"
+		r.Header = http.Header{"X-Forwarded-For": {"198.51.100.1, 203.0.113.9"}, "X_Forwarded_For": {"9.9.9.1"}, "X-Real-Ip": {"9.9.9.2"},
+			"True-Client-Ip": {"9.9.9.3"}, "X-Client-Ip": {"9.9.9.4"}, "Forwarded": {"for=9.9.9.5"}}
+		if got := visitor(r); got != "203.0.113.9" {
+			t.Fatalf("got %s", got)
 		}
 	}
 }

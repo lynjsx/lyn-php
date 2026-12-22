@@ -117,11 +117,14 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   Under `lyn serve` with pushed hot reloading, PHP runs behind the lyn-hmr binary and every request reaches
   it from `127.0.0.1`; the dev router takes the client's real address from the binary instead, so
   `lyn serve --host=0.0.0.0` (to test from a phone) doesn't open Studio to the network.
-- **Not through a tunnel**: ngrok, cloudflared, a forwarded port and reverse proxies connect from `127.0.0.1` for
-  visitors anywhere. Studio reads whom they connect for (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`,
-  `Forwarded`…) and answers `403` unless that is this computer too, even at a name in `LYN_STUDIO_HOSTS`. To open
-  Studio to others, give it a guard (below). A tunnel that passes on none of these headers and asks for `localhost`
-  can't be told from you: don't use one with a development server.
+- **Not through a tunnel**: ngrok, cloudflared and reverse proxies connect from `127.0.0.1` for visitors anywhere.
+  Studio reads whom they connect for (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `Forwarded`…) and answers
+  `403` unless that is this computer too, even at a name in `LYN_STUDIO_HOSTS`. It does the same when
+  `X-Forwarded-Host` names another host than the one asked for, so a local proxy has to keep the name you browse to:
+  `proxy_set_header Host $host` in nginx, `ProxyPreserveHost On` in Apache.
+- **Never forward raw TCP to a development server**: `ssh -R`, `ngrok tcp` and the like pass on no header, and their
+  visitors can ask for `localhost`, so nothing tells them from you. To use Studio on a remote machine, bring its port
+  to your own computer (`ssh -L 8080:127.0.0.1:8080 …`) and open `http://localhost:8080/_lyn/studio`.
 - **DNS rebinding protection**: a page on another site can re-point its own domain name at `127.0.0.1`, which
   makes its requests look local and same-origin. Studio therefore only answers to the host names `localhost`,
   `*.localhost` and IP addresses (`127.0.0.1`, `[::1]`, a LAN address). To open it at another name, such as
@@ -141,4 +144,6 @@ While **Lyn Studio** (`/_lyn/studio`) is a developer tool for inspecting interna
   $app->studio(guard: fn (Request $req): bool => Auth::can('admin'));
   ```
   Only `true` lets a request in: a guard that returns `null`, a user array or `1` denies.
+  This needs your own entry file (`public/index.php`), with `studio(guard: …)` after `hot()` if you call both: `lyn serve`
+  runs Studio without a guard, for this computer only.
 - **CSRF & cross-site protection**: every mutating Studio API call (`migrations/*`, `db/query`, `env/reveal`, `queue/*`, `impersonation/*`, `ui/*`, `profiler/clear`) requires `POST`, the `X-Lyn-Studio: 1` header, and a same-origin `Sec-Fetch-Site`.

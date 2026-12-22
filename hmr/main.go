@@ -204,9 +204,10 @@ func proxy(target *url.URL) http.Handler {
 			// tunnel that connects from this computer.
 			r.SetXForwarded()
 			r.Out.Header.Set("X-Forwarded-For", visitor(r.In))
-			// PHP reads X_Forwarded_For as the same header, and the client's would win over the one set here
+			// PHP reads X_Forwarded_For and X.Forwarded.For as the same header, and the client's would win over the
+			// one set here
 			for name := range r.Out.Header {
-				if strings.Contains(name, "_") && strings.HasPrefix(strings.ToLower(strings.ReplaceAll(name, "_", "-")), "x-forwarded-") {
+				if !isPlain(name) && strings.HasPrefix(phpName(name), "x-forwarded-") {
 					delete(r.Out.Header, name)
 				}
 			}
