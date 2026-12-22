@@ -46,6 +46,7 @@ final class LocalVisitorTest
         'Forwarded' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1, for="[2001:db8::7]:4711";proto=https'],
         'an address it hides' => ['host' => 'localhost', 'x-forwarded-for' => 'unknown'],
         'only the name' => ['host' => 'localhost', 'x-forwarded-host' => 'abc.example-tunnel.dev'],
+        'only the name, in Forwarded' => ['host' => 'localhost', 'forwarded' => 'proto=https;Host="abc.example-tunnel.dev:443"'],
     ];
 
     private const LOCAL = [
@@ -55,7 +56,7 @@ final class LocalVisitorTest
         'app.localhost' => ['host' => 'app.localhost'],
         'no Host' => [],
         'behind lyn-hmr' => ['host' => 'localhost:8080', 'x-forwarded-for' => '127.0.0.1', 'x-forwarded-host' => 'localhost:8080', 'x-forwarded-proto' => 'http'],
-        'a local proxy' => ['host' => 'localhost', 'forwarded' => 'for="[::1]:4711";proto=http', 'x-real-ip' => '::1'],
+        'a local proxy' => ['host' => 'localhost', 'forwarded' => 'for="[::1]:4711";proto=http;host=localhost:8080', 'x-real-ip' => '::1'],
         'an empty header' => ['host' => 'localhost', 'x-forwarded-for' => ''],
     ];
 
@@ -112,8 +113,17 @@ final class LocalVisitorTest
         foreach (['localhost', 'LOCALHOST:8080', 'a.localhost', '127.0.0.1:80', '[::1]', '[::1]:80', '::1'] as $host) {
             Assert::true(LocalVisitor::isLocalHost($host), "{$host} names this computer");
         }
-        foreach (['', ':80', '[]', '[::1', 'evil.test', 'localhost.evil.test', 'evillocalhost', 'localhost@evil.test', '192.168.1.5', '0.0.0.0', '[2001:db8::1]'] as $host) {
+        $app = $this->app();
+        // The last ones: a browser sends none of these, and what a server in between makes of them isn't known
+        $odd = ['[::1].evil.test', '[::1]evil.test', '[::1]:80x', '[127.0.0.1]', 'localhost:80evil.test', 'localhost:80:80', '127.0.0.1:80@evil.test', 'user:pw@localhost',
+            'localhost:abc', 'localhost/x', 'localhost.', '.localhost', '*.localhost', 'a b.localhost', "localhost\n"];
+        foreach (['', ':80', '[]', '[::1', 'evil.test', 'localhost.evil.test', 'evillocalhost', 'localhost@evil.test', '192.168.1.5', '0.0.0.0', '[2001:db8::1]', ...$odd] as $host) {
             Assert::same(false, LocalVisitor::isLocalHost($host), "{$host} doesn't");
+        }
+        foreach ($odd as $host) {
+            $this->session();
+            Assert::same(403, $this->quickSignIn($app, ['host' => $host])->status, "quick sign-in at {$host}");
+            Assert::same(403, $app->handle('GET', Studio::PREFIX . '/api/overview', ['host' => $host])->status, "Studio at {$host}");
         }
         // Headers never make someone who connects from elsewhere local
         Assert::same(false, LocalVisitor::isLocal('192.168.1.20', ['x-forwarded-for' => '127.0.0.1', 'host' => 'localhost']));
@@ -142,6 +152,7 @@ final class LocalVisitorTest
         Assert::same(null, LocalVisitor::remoteHeader([], ['X-AX-Forwarded-For' => '127.0.0.1']));
         // The name the app is known by, passed on by a local proxy
         Assert::same(null, LocalVisitor::remoteHeader(['host' => 'myapp.test', 'x-forwarded-host' => 'myapp.test:443']));
+        Assert::true(LocalVisitor::remoteHeader(['x-forwarded-host' => 'no name']) !== null, 'nor a name, and no Host to compare it with');
         Assert::same(null, LocalVisitor::remoteHeader(['x-forwarded-for' => ['203.0.113.9'], 'x-forwarded-proto' => 'https']), 'not a value');
         Assert::same('', LocalVisitor::reason([]));
         Assert::contains('gave another host name or hid the address', LocalVisitor::reason(['x-forwarded-for' => 'unknown']), 'as lyn-hmr says it');

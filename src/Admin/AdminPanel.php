@@ -1645,7 +1645,7 @@ final class AdminPanel
         if ($raw === null || trim($raw, " \t") === '') {
             return null;
         }
-        $name = self::hostName($raw);
+        $name = LocalVisitor::hostName($raw);
         if ($name !== null && in_array($name, $allowed, true)) {
             return null;
         }
@@ -1670,7 +1670,7 @@ final class AdminPanel
         }
         $names = [];
         foreach ($all as $host) {
-            $name = is_string($host) && trim($host) !== '' ? self::hostName(trim($host)) : null;
+            $name = is_string($host) && trim($host) !== '' ? LocalVisitor::hostName(trim($host)) : null;
             if ($name !== null) {
                 $names[] = $name;
             }
@@ -1688,23 +1688,6 @@ final class AdminPanel
             'Cross-Origin-Resource-Policy' => 'same-origin',
             'Referrer-Policy' => 'no-referrer',
         ], $response->body);
-    }
-
-    private static function hostName(string $host): ?string
-    {
-        $host = strtolower(trim($host, " \t")); // (not a NUL, which trim() alone drops)
-        if (str_starts_with($host, '[')) {
-            $end = strpos($host, ']');
-            return $end === false || $end === 1 ? null : substr($host, 1, $end - 1);
-        }
-        if (substr_count($host, ':') > 1) {
-            return $host;
-        }
-        $colon = strrpos($host, ':');
-        if ($colon !== false) {
-            $host = substr($host, 0, $colon);
-        }
-        return $host === '' ? null : $host;
     }
 
     private static function hostOf(string $origin): ?string

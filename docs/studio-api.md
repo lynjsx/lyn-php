@@ -73,7 +73,10 @@ from there for people anywhere. A visitor is local only when all of this holds:
 - every address in `X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`, `True-Client-IP`, `X-Client-IP`,
   `X-Cluster-Client-IP`, `Fly-Client-IP` and `Forwarded` (`for=`) is loopback too. Each part is one address with an
   optional port; anything else (`unknown`, a quote left open) counts as remote;
-- `X-Forwarded-Host`, when sent, is a local name or the same as `Host`.
+- `X-Forwarded-Host` and `Forwarded`'s `host=`, when sent, are a local name or the same as `Host`.
+
+A `Host` is a name (or an IPv4 address, or an IPv6 one in brackets) with maybe `:` and a port, and nothing else: read
+all of it, so that `localhost:80@evil.test` and `[::1].evil.test` are no names of this computer.
 
 Compare header names with every character other than letters and digits read as `-`: CGI-style servers give
 `X_Forwarded_For` and `X.Forwarded.For` the name of the real header, so look at the names as they were sent. Headers
@@ -361,8 +364,16 @@ machine, so whoever can push to the repository can run code there. The pages and
 - **A process of its own.** Never compile or run it in the server's process. Start a separate one with an allow-listed
   environment (no `.env`, no keys or tokens), a new temporary folder as its working folder and home, removed afterwards,
   a time limit (10 s) and limits on output and memory; kill the whole process group when it goes over one. Where the
-  language can also restrict files, programs and network, do so (lyn-php: `open_basedir`, `disable_functions`). It is
-  a layer, not a container: keep the click.
+  language can also restrict files, programs and network, do so. It is a layer, not a container: keep the click.
+- **What limits it is a list of what it may use**, not of what is harmful. A demo that can open any connection is out:
+  it calls Studio's own API at `127.0.0.1` with the header and reads every secret. In lyn-php a list of forbidden
+  functions left `SoapClient`, `mysqli` and `socket_addrinfo_connect()`, so now only the extensions a render needs stay,
+  and a PHP that can't drop the others doesn't run it.
+- **It can't write files** once its code runs: a native library it wrote could be loaded, past every limit of the
+  language. (lyn-php: `RLIMIT_FSIZE` 0; its output goes through a pipe. Read it from no place the demo can reach: with a
+  FIFO there, reading it never ends.)
+- **Use the operating system's sandbox where there is one**: on macOS `/usr/bin/sandbox-exec` is always there (no
+  network, no other programs, only its folder and the language's own files).
 - Answers: `200` the HTML page; `400` text without `file` or `demo`; `500` text with what went wrong (it didn't
   compile, it was stopped). The demo is from the commit the component is from.
 

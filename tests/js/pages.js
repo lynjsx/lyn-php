@@ -551,6 +551,37 @@ const cases = {
     }
   },
 
+  // A page's path is a link of Studio's own site or none
+  async pathsAreLinksHere() {
+    const data = one();
+    const like = data.studio.routes.pages[0];
+    data.studio.routes.pages = ['/shop', 'javascript:alert(1)', '//evil.example', '/\\evil.example', '', 5].map(path => ({ ...like, path }));
+    const page = await studio(data);
+    await go(page, 'routes', 'pages');
+    assert.deepEqual(page.all('#studio-main a').map(a => a.getAttribute('href')), ['/shop']);
+    assert.ok(page.text('#studio-main').includes('javascript:alert(1)'), 'it is still shown');
+  },
+
+  // Names that every object has: a group or category of permissions may be called that
+  async namesOfAnObject() {
+    const names = ['constructor', '__proto__', 'toString', 'hasOwnProperty'];
+    const data = one();
+    const like = data.admin.rbac.permissions[0];
+    data.admin.rbac.permissions = names.map(n => ({ ...like, key: 'key.' + n, label: 'Label ' + n, category: n }));
+    const group = data.admin.schema.groups[0];
+    data.admin.schema.groups.push(...names.map(n => ({ ...group, name: n, slug: n })));
+    data.admin.schema.items.push(...names.map(n => ({ ...data.admin.schema.items.find(i => i.title === 'Save a card'), id: n, group: n, groupSlug: n, title: 'Item ' + n })));
+    const page = await admin(data);
+    for (const sub of ['roles', 'permissions']) {
+      await go(page, 'rbac', sub);
+      for (const n of names) assert.ok(page.text('#admin-main').includes('Label ' + n), `${sub}: ${n}: ${page.text('#admin-main').slice(0, 300)}`);
+    }
+    for (const n of names) {
+      await go(page, n);
+      assert.ok(page.text('#admin-main').includes('Item ' + n), n + ': ' + page.text('#admin-main').slice(0, 300));
+    }
+  },
+
   async aDemoRunsSomeonesCode() {
     const frame = page => page.find('#rem-preview iframe');
     // The framework's own library: shown at once, in a frame that can't touch Studio
