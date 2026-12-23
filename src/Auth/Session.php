@@ -175,6 +175,10 @@ final class Session
             return $default;
         }
         $val = $store[self::FLASH_KEY][$key];
+        if (self::canSave()) {
+            self::assertWritable(); // opens a closed session again: removed only here, the message would come again
+            $store = &self::store();
+        }
         unset($store[self::FLASH_KEY][$key]);
         return $val;
     }
@@ -183,6 +187,7 @@ final class Session
     public static function regenerate(): void
     {
         self::ensureStarted();
+        self::assertWritable();
         if (!self::$memoryMode && session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
         }
@@ -271,7 +276,25 @@ final class Session
         }
     }
 
-    /** @throws \RuntimeException when the session started after output was sent, so nothing written would be kept */
+    /**
+     * Whether what is written now is kept: not once output was sent before the session started, or after the app closed
+     * it. For what can wait until the visitor's next request; put() and the others throw then.
+     *
+     * @internal
+     */
+    public static function canSave(): bool
+    {
+        self::ensureStarted();
+        return self::$tooLate === null && (self::$memoryMode || session_status() === PHP_SESSION_ACTIVE || !headers_sent());
+    }
+
+    /**
+     * Before a write: opens the session again if the app closed it (session_write_close(), to let the visitor's other
+     * requests through), as nothing written to a closed one is kept: a sign-in would not last, nor a sign-out.
+     *
+     * @throws \RuntimeException when output was sent before the session started, or since it was closed: PHP can't
+     *                           open one then, so nothing written would be kept
+     */
     private static function assertWritable(): void
     {
         if (self::$tooLate !== null) {
@@ -280,6 +303,16 @@ final class Session
                 . ' Start it earlier, e.g. Session::start() in the bootstrap file'
             );
         }
+        if (self::$memoryMode || session_status() === PHP_SESSION_ACTIVE) {
+            return;
+        }
+        if (headers_sent($file, $line)) {
+            throw new \RuntimeException(
+                'The session can\'t be saved: it was closed, and output was sent since (at '
+                . ($file !== '' ? "{$file}:{$line}" : 'unknown location') . '). Save before that, or close it later'
+            );
+        }
+        self::start();
     }
 
     /** @return array<string, mixed> */
