@@ -149,13 +149,13 @@ final class UiKitAndCrudGeneratorTest
                 Assert::same($expected, array_column($introspect->invoke(null, $table, null)[3], 'required', 'name'), $table);
             }
 
-            // Columns that hold secrets are neither shown, nor asked for, nor sent to the browser
-            Db::statement('CREATE TABLE gen_users (id INTEGER PRIMARY KEY, name TEXT, email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, joined_by TEXT)');
+            // Columns that hold secrets or rights are neither shown, nor asked for, nor sent to the browser
+            Db::statement('CREATE TABLE gen_users (id INTEGER PRIMARY KEY, name TEXT, email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, joined_by TEXT, footprint TEXT, role TEXT NOT NULL DEFAULT \'member\', is_admin INTEGER, otp_code TEXT)');
             Db::table('gen_users')->insert(['name' => 'Ada', 'email' => 'ada@example.com', 'password_hash' => '$2y$12$THEHASH', 'remember_token' => 'REMEMBERME']);
             $users = UiScaffold::generateCrud('gen_users', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project);
-            Assert::same(['name', 'email', 'joined_by'], array_column($users['fields'], 'name'), 'the fields of the page');
+            Assert::same(['name', 'email', 'joined_by', 'footprint'], array_column($users['fields'], 'name'), 'the fields of the page');
             $source = (string) file_get_contents($users['path']);
-            Assert::contains("// Left out, as they hold secrets: password_hash (can't be empty), remember_token.\n", $source);
+            Assert::contains("// Left out, as they hold secrets or rights: password_hash (can't be empty), remember_token, role, is_admin, otp_code.\n", $source);
             Assert::contains('set it in save_gen_user()', $source);
             Assert::same([], $project->check(), 'the page with the comment compiles');
             $page = (new App($project))->handle('GET', '/gen-users');
@@ -165,13 +165,14 @@ final class UiKitAndCrudGeneratorTest
                 (string) json_encode(['fn' => 'KitApp\\Ui\\Pages\\' . $fn, 'args' => $args]))->body;
             $list = $rpc('list_gen_users', ['', 'id', 'ASC', 1, 15]);
             Assert::contains('ada@example.com', $list);
-            $saved = $rpc('save_gen_user', [['id' => 1, 'name' => 'Ada L.', 'email' => 'ada@example.com', 'joined_by' => null, 'password_hash' => 'mine']]);
+            $saved = $rpc('save_gen_user', [['id' => 1, 'name' => 'Ada L.', 'email' => 'ada@example.com', 'joined_by' => null, 'footprint' => 'small', 'password_hash' => 'mine', 'role' => 'admin']]);
             Assert::contains('Ada L.', $saved);
             foreach ([$page->body, $list, $saved] as $answer) {
                 Assert::notContains('THEHASH', $answer, 'the hash stays on the server');
                 Assert::notContains('REMEMBERME', $answer);
             }
-            Assert::same('$2y$12$THEHASH', Db::table('gen_users')->find(1)['password_hash'], 'and nobody sets it from here');
+            $row = Db::table('gen_users')->find(1);
+            Assert::same(['$2y$12$THEHASH', 'member', 'small'], [$row['password_hash'], $row['role'], $row['footprint']], 'and nobody sets it, or a role, from here');
 
             $named = UiScaffold::generateCrud('gen_users', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', fields: UiScaffold::parseFields('email:email,remember_token:string'), overwrite: true, project: $project);
             Assert::same(['email', 'remember_token'], array_column($named['fields'], 'name'), 'what the developer names is on the page');

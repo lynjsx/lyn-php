@@ -25,7 +25,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | `lyn lsp [target]` | Start the built-in stdio Language Server Protocol (LSP 3.17) server for Neovim, Zed, Helix, PhpStorm, and VS Code |
 | `lyn make <Folder/Name> [target] [--island]` | Generate a new `.lyn` component |
 | `lyn make:model <Name> [target] [--migration]` | Generate an ActiveRecord ORM model (and optional migration) |
-| `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList). Columns that hold secrets by their name (`password_hash`, `remember_token`) are left out, unless `--fields` names them |
+| `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList). Columns that hold secrets (`password_hash`, `remember_token`) or decide who may do what (`role`, `is_admin`) are left out, unless `--fields` names them |
 | `lyn make:migration <name> [target]` | Create a timestamped migration file |
 | `lyn ui:list \| ui:add \| ui:export \| ui:install` | Manage built-in & shareable `.lyn` UI components |
 | `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze production cache, or wipe `.lyn-cache` |

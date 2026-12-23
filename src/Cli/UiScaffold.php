@@ -144,7 +144,7 @@ final class UiScaffold
      * @param list<array{name: string, type: string, label: string, required: bool}>|null $explicitFields
      * @return array{0: string, 1: string, 2: string, 3: list<array{name: string, type: string, label: string, required: bool}>, 4: array<string, bool>}
      *         what one row and several are called (StudlyCase), the table, its fields, and the columns left out as they hold
-     *         secrets (true: a new row needs a value for it)
+     *         secrets or rights (true: a new row needs a value for it)
      */
     private static function introspect(string $modelOrName, ?array $explicitFields): array
     {
@@ -177,15 +177,14 @@ final class UiScaffold
         }
         $fields = $explicitFields ?? [];
         $hidden = [];
-        // Columns that hold secrets (a password's hash, a token), by the names Studio masks by: they aren't taken from a
-        // model or table, only from --fields
+        // Columns that hold secrets or decide who may do what aren't taken from a model or table, only from --fields
         $secret = [];
         if ($isModel && $fields === []) {
             $props = (new ReflectionClass($modelOrName))->getDefaultProperties();
             $hidden = is_array($props['hidden'] ?? null) ? $props['hidden'] : [];
             $casts = is_array($props['casts'] ?? null) ? $props['casts'] : [];
             foreach (is_array($props['fillable'] ?? null) ? $props['fillable'] : [] as $col) {
-                if (Profiler::isSensitiveKey((string) $col)) {
+                if (self::keptOff((string) $col)) {
                     $secret[(string) $col] = false;
                 } elseif (!in_array($col, $hidden, true)) {
                     $fields[] = self::field((string) $col, (string) ($casts[$col] ?? 'string'), true);
@@ -198,7 +197,7 @@ final class UiScaffold
                 // A column of the key that the database fills in isn't asked for; any other (tenant_id, a code) is, or no
                 // row could be added
                 $generated = $col['pk'] && ($col['default'] !== null || ($keys === 1 && self::sqlTypeToFieldType($col['type']) === 'int'));
-                if (Profiler::isSensitiveKey($col['name'])) {
+                if (self::keptOff($col['name'])) {
                     $secret[$col['name']] = !$generated && ($col['pk'] || !$col['nullable']) && $col['default'] === null;
                 } elseif (!$generated && $col['name'] !== 'id' && self::usable($col['name'])
                     && !in_array($col['name'], ['created_at', 'updated_at', 'deleted_at', ...$hidden], true)) {
@@ -207,7 +206,7 @@ final class UiScaffold
             }
         }
         if ($fields === [] && $secret !== []) {
-            throw new RuntimeException("The columns of '{$table}' hold secrets by their names (" . implode(', ', array_keys($secret))
+            throw new RuntimeException("The columns of '{$table}' hold secrets or rights by their names (" . implode(', ', array_keys($secret))
                 . '): name the ones the page shows with --fields');
         }
         if ($fields === []) {
@@ -220,6 +219,16 @@ final class UiScaffold
     private static function field(string $name, string $type, bool $required): array
     {
         return ['name' => $name, 'type' => $type, 'label' => ucwords(str_replace('_', ' ', $name)), 'required' => $required];
+    }
+
+    /**
+     * Whether a page made from a table leaves this column out: it holds a secret by its name (a password's hash, a token;
+     * the names Studio masks by), or decides who may do what (role, is_admin), which a form for everybody mustn't change.
+     */
+    private static function keptOff(string $column): bool
+    {
+        return Profiler::isSensitiveKey($column)
+            || preg_match('/(?:^|_)(?:salt|otp)(?:_|\z)|^roles?\z|^is_(?:admin|staff|superuser)\z|^admin\z|permissions?\z/i', $column) === 1;
     }
 
     /** Whether the page's code can name a table or column: its queries take plain names only. */
@@ -324,7 +333,7 @@ final class UiScaffold
 
         // (a name can hold anything, so only what is safe in a comment is written)
         $names = array_map(static fn (string $n, bool $needed): string => preg_replace('/[^\w ]+/', '_', $n) . ($needed ? " (can't be empty)" : ''), array_keys($secret), $secret);
-        $secretNote = $names === [] ? '' : '    // Left out, as they hold secrets: ' . implode(', ', $names) . ".\n"
+        $secretNote = $names === [] ? '' : '    // Left out, as they hold secrets or rights: ' . implode(', ', $names) . ".\n"
             . (in_array(true, $secret, true) ? "    // A new row needs a value for what can't be empty: set it in save_{$slug}().\n" : '');
         $select = implode(', ', array_map(static fn (string $c): string => var_export($c, true), array_unique(['id', ...$colNames])));
 
