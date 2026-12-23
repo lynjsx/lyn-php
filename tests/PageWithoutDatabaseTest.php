@@ -162,7 +162,7 @@ final class PageWithoutDatabaseTest
                 $code = 'require $argv[1]; \Lyn\Autoloader::register(); \Lyn\Http\App::fromConfig($argv[2] . "/lyn.json");'
                     . ' echo json_encode(\Lyn\Db\Db::isConnected()), " ", json_encode(is_file($argv[2] . "/database/app.sqlite"));';
                 $out = [];
-                exec("APP_ENV={$stage} LYN_ENV={$stage} " . implode(' ', array_map(escapeshellarg(...), [PHP_BINARY, '-r', $code, dirname(__DIR__) . '/src/Autoloader.php', $dir])) . ' 2>&1', $out);
+                exec("APP_ENV={$stage} LYN_ENV={$stage} " . implode(' ', array_map(escapeshellarg(...), [Assert::php(), '-r', $code, dirname(__DIR__) . '/src/Autoloader.php', $dir])) . ' 2>&1', $out);
                 Assert::same($expected, implode("\n", $out), "{$preset}, {$stage}");
             }
         }
