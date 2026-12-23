@@ -96,11 +96,11 @@ only with the first change; `Permissions::ensureTables()` in a migration or `app
 because browsers drop the space: `trim()` a target that comes from a form. `Lyn\Auth`'s account lists give `id` from the
 configured id column, also when the table has another column called `id`.
 
-**Prefilled textareas (lyn-php 0.14).** A `<textarea value={$text}>` in markup that the browser re-renders (behind a
+**Prefilled textareas (lyn-php 0.13.2).** A `<textarea value={$text}>` in markup that the browser re-renders (behind a
 condition, in a list row) was empty as soon as the page had loaded. It now keeps its text, also what a visitor typed
 before the page's JavaScript ran, and a form's reset brings the text back. A value that starts with a line break keeps it.
 
-**Text typed before the page has started (lyn-php 0.14).** What a visitor typed or chose in an `<input>` (also a checkbox
+**Text typed before the page has started (lyn-php 0.13.2).** What a visitor typed or chose in an `<input>` (also a checkbox
 or a radio button) or a `<textarea>` before the page's JavaScript ran, or what the browser filled in after a reload, now
 stays in markup that the browser re-renders, when the server wrote the field for the value the state has. The state
 doesn't know it until an event reports it: the first handler that runs gets it from `$ev->target`, and a re-render of that

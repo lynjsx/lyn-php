@@ -107,6 +107,10 @@ Two containers of one app, a web server and a worker, have a host name each, so 
     must give the same `sourceSha256`, or nothing is written: a commit's content never changes, so a
     difference means the download was altered. `RemoteRegistry::verifyLock('lyn-ui.lock.json')` lists the
     installed files that have since been edited or deleted.
+  - **Demos run apart from your app**: a demo is code from a repository, so Studio runs it in a PHP process of its own,
+    without your app's environment, files or database, and shows it in an iframe whose JavaScript can't reach Studio.
+    These limits are no container: read [what a demo can reach](contributing-components.md#live-demo-demodemolyn)
+    before you run one from a repository you don't know.
 - **CRUD Generator**: generate full-stack database CRUD pages from any Model or field list right from the browser.
 - **Export / Install Bundles**: export your own `.lyn` components as portable `lyn-ui/v1` JSON bundles.
 
