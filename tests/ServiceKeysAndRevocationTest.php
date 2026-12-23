@@ -83,6 +83,7 @@ final class ServiceKeysAndRevocationTest
             'revocationStoreIsPluggable',
             'revocationRecordsExpire',
             'aListThatCantBeReadRefuses',
+            'onWindowsNoFolderIsExecutable',
             'defaultStoreOutlivesTheProcessAndIsPerSecret',
         ];
         $failures = [];
@@ -516,6 +517,21 @@ final class ServiceKeysAndRevocationTest
         Auth::revokeUserTokens(4);
         usleep(10);
         Assert::same(true, $good($issue(4)));
+    }
+
+    /** PHP's is_executable() is false for every folder of Windows: one sign-out would have refused everybody's token there */
+    private function onWindowsNoFolderIsExecutable(): void
+    {
+        file_put_contents($script = $this->tempDir() . '/windows.php', '<?php
+            namespace Lyn\Auth { const PHP_OS_FAMILY = "Windows"; function is_executable(string $path): bool { return !is_dir($path); } }
+            namespace {
+                require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register();
+                $list = new \Lyn\Auth\FileTokenRevocations(__DIR__ . "/list");
+                $list->put("jti:gone", 1, time() + 60);
+                echo json_encode([$list->get("jti:gone"), $list->get("jti:good")]);
+            }');
+        exec(implode(' ', array_map(escapeshellarg(...), [Assert::php(), $script, dirname(__DIR__)])) . ' 2>&1', $out);
+        Assert::same('[1,null]', implode("\n", $out));
     }
 
     private function defaultStoreOutlivesTheProcessAndIsPerSecret(): void

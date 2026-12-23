@@ -49,8 +49,8 @@ final class FileTokenRevocations implements TokenRevocations
         clearstatcache(true, $path);
         $until = @filemtime($path);
         if ($until === false) {
-            // (nor can anyone say what is in a folder that this user may not enter)
-            return is_dir($this->dir) && !is_executable($this->dir) ? $this->unreadable($this->dir) : null;
+            // (nor can anyone say what is in a folder that this user may not enter. On Windows no folder is_executable())
+            return PHP_OS_FAMILY !== 'Windows' && is_dir($this->dir) && !is_executable($this->dir) ? $this->unreadable($this->dir) : null;
         }
         if ($until < time()) {
             @unlink($path);
