@@ -51,6 +51,9 @@ foreach ($names as $name) {
         $failed++;
         echo "[FAIL] {$class}: {$e->getMessage()}\n";
     }
+    if (isset($afterSuite)) { // tests/coverage.php
+        $afterSuite();
+    }
 }
 
 echo "\nAssertions: " . Assert::$assertions . "\n";
