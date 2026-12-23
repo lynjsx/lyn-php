@@ -31,6 +31,7 @@ final class RoutingCoverageTest
             $this->testQueryValues();
             $this->testUrlsWhoseDefaultsCannotBeRead();
             $this->testLayoutFileWithoutLayout();
+            $this->testRoutesOfAFrozenCache();
             $this->testEndpointResultThatIsNotJson();
             $this->testIslandsRuntimeFile();
         } finally {
@@ -109,6 +110,36 @@ final class RoutingCoverageTest
         $routes = $project->routes();
         Assert::same('/broken?page=1', $routes->url('Rc\Def\Pages\Broken', ['page' => 1]), 'a page that does not compile');
         Assert::same('/constant?page=1', $routes->url('Rc\Def\Pages\Constant', ['page' => 1]), 'a default made of a missing constant');
+    }
+
+    /** In production the routes come from the cache that `lyn cache` wrote: they are those of the sources, in every part */
+    private function testRoutesOfAFrozenCache(): void
+    {
+        $ns = "<?php\nnamespace Rc\\Frozen\\Pages;\n";
+        $dir = $this->dir([
+            'ui/Pages/Layout.lyn' => "{$ns}function Layout(mixed \$children = null): mixed { return <main>{\$children}</main>; }\n",
+            'ui/Pages/NotFound.lyn' => "{$ns}function NotFound(): mixed { return <p>gone</p>; }\n",
+            'ui/Pages/Index.lyn' => "{$ns}function Index(): mixed { return <p>home</p>; }\n",
+            'ui/Pages/Post.lyn' => "{$ns}function Post(int \$id, string \$tab = 'text'): mixed { return <p>{\$id}{\$tab}</p>; }\n",
+            'ui/api.lyn' => "<?php\nnamespace Rc\\Frozen;\nuse Lyn\\Route;\n#[Route('/api/items/{id}', method: 'POST')]\nfunction save(int \$id, string \$name = 'x'): array { return [\$id, \$name]; }\n#[Route('/api/items/new')]\nfunction blank(): array { return []; }\n",
+        ]);
+        $built = new Project(["{$dir}/ui"], "{$dir}/cache", $dir);
+        Assert::same([], $built->freeze());
+        $frozen = new Project(["{$dir}/ui"], "{$dir}/cache", $dir);
+        Assert::true($frozen->isFrozen());
+        // The sources aren't looked at any more
+        file_put_contents("{$dir}/ui/Pages/Post.lyn", "{$ns}function Post(string \$slug): mixed { return <p>{\$slug}</p>; }\n");
+        $routes = $frozen->routes();
+        Assert::same($built->routes()->toCacheArray(), $routes->toCacheArray());
+        Assert::same([2, 2], [count($routes->all()), count($routes->endpoints())]);
+        Assert::same('/post/7?tab=notes', $routes->url('Rc\Frozen\Pages\Post', ['id' => 7, 'tab' => 'notes']));
+        Assert::same(['Rc\Frozen\Pages\NotFound', ['Rc\Frozen\Pages\Layout']], [$routes->notFound(), $routes->notFoundLayouts()]);
+        $app = new App($frozen);
+        foreach ([['GET', '/', 200, '<main>'], ['GET', '/post/7', 200, '<p>7text</p>'], ['GET', '/post/x', 404, 'gone'], ['GET', '/api/items/new', 200, '[]'], ['POST', '/api/items/5', 200, '[5,"x"]']] as [$method, $path, $status, $text]) {
+            $answer = $app->handle($method, $path, headers: $method === 'POST' ? ['content-type' => 'application/json'] : [], body: $method === 'POST' ? '{}' : '');
+            Assert::same($status, $answer->status, "{$method} {$path}: " . substr($answer->body, 0, 200));
+            Assert::contains($text, $answer->body);
+        }
     }
 
     private function testLayoutFileWithoutLayout(): void
