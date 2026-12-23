@@ -102,6 +102,14 @@ final class ErrorDetailsTest
             return (new ReflectionMethod($cli, 'pagesRouter'))->invoke($cli, $root, $project, null, $hot);
         };
         $one = fn (string $component): string => (new ReflectionMethod($cli, 'componentRouter'))->invoke($cli, $root, var_export("{$this->dir}/one/app.lyn", true), 'EdOne\\' . $component, 'One', true);
+        // Compiled files behind a link, as in a storage folder that releases share, or below macOS's /var: PHP names them by their
+        // real path (the servers behind lyn-hmr have their temp folder behind one too)
+        foreach (['cache-app', 'tmp'] as $link) {
+            mkdir("{$this->dir}/real {$link}", 0700);
+            if (!@symlink("{$this->dir}/real {$link}", "{$this->dir}/{$link}")) {
+                mkdir("{$this->dir}/{$link}", 0700);
+            }
+        }
         $servers = [];
         try {
             foreach (['hot' => $pages(true), 'cold' => $pages(false), 'hot-broken' => $pages(true, 'broken', 'EdBroken\Ui'),
@@ -275,7 +283,7 @@ final class ErrorDetailsTest
         $port = HmrBinary::freePort();
         $log = $router . ($proxied ? '.hmr' : '') . '.log';
         $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']], $pipes, null,
-            [HmrBinary::PROXY_ENV => $proxied ? '1' : '0'] + getenv());
+            [HmrBinary::PROXY_ENV => $proxied ? '1' : '0'] + ($proxied ? ['TMPDIR' => "{$this->dir}/tmp"] : []) + getenv());
         Assert::true(is_resource($server));
         for ($i = 0; $i < 200; $i++) {
             $socket = @fsockopen('127.0.0.1', $port, $no, $error, 0.1);

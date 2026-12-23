@@ -132,8 +132,15 @@ final class Lyn
     {
         $project = Runtime\Loader::source();
         $source = $project instanceof Project ? $project->sourceOfCompiled($file) : null;
-        $alone = array_search($file, self::$loadedFiles, true);
-        return $source ?? ($alone !== false ? (string) $alone : null);
+        if ($source !== null) {
+            return $source;
+        }
+        foreach (self::$loadedFiles as $path => $compiled) {
+            if ($file === $compiled || $file === realpath($compiled)) { // (PHP names a file by its real path)
+                return (string) $path;
+            }
+        }
+        return null;
     }
 
     /**

@@ -1342,7 +1342,9 @@ final class Project implements SymbolSource
     /** The same file's whole path, to read it. */
     public function sourcePathOfCompiled(string $compiledFile): ?string
     {
-        if (!str_starts_with($compiledFile, $this->cacheDir . '/compiled/')) {
+        // (PHP names a file by its real path; the cache's may lead through a link, as /var does on macOS)
+        $dir = dirname($compiledFile);
+        if ($dir !== $this->cacheDir . '/compiled' && (!is_dir($dir) || realpath($dir) !== realpath($this->cacheDir . '/compiled'))) {
             return null;
         }
         $name = basename($compiledFile);
