@@ -290,9 +290,28 @@ final class ProfilerTest
             ['INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u', '?+x ?+y n secret'],
             ['INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)', 'x+secret+? a secret'],
             ['UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?', '?+x n id'],
-            ['SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?', 'a secret token b'],
+            ['SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?', 'a secret token+? b'],
             ['WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1', 'a secret a secret b'],
             ['MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?', '? c'],
+            // The key of a secret in JSON, and a function that says what it takes
+            ["SELECT * FROM t WHERE data->>'secret' = ? AND data->>'a' = ? AND b = 'secret'", "data+'secret' data"],
+            ["UPDATE t SET data = json_set(data, '$.secret', ?), b = ? WHERE kind = 'secret' AND c = ?", "data+'$.secret' b c"],
+            ['SELECT set_secret(?, ?), LOWER(?)', 'set_secret set_secret '],
+            ["SELECT '" . str_repeat('secret', 40) . "' || ?", ''],
+            // Another name for a column
+            ['WITH u AS (SELECT LOWER(secret) AS s, b AS c FROM t AS b) SELECT * FROM u WHERE s = ? AND C = ?', 's+secret C+b'],
+            ['SELECT x AS y, CAST(b AS y) FROM (SELECT secret AS X FROM t) AS u WHERE y = ? AND b = ?', 'y+x+secret b'],
+            ['SELECT ' . implode(', ', array_map(static fn (int $i): string => "c{$i} AS k", range(1, 60))) . ' WHERE k = ?', 'k+' . implode('+', array_map(static fn (int $i): string => "c{$i}", range(1, 49))) . '+?'],
+            // A query of all columns: which one it gives isn't said
+            ['SELECT 1 FROM t WHERE (SELECT * FROM u) = ? AND a = ?', '? a'],
+            ['SELECT 1 FROM t WHERE ? IN (SELECT u.* FROM u) AND ? = (SELECT COUNT(*) FROM u)', '? '],
+            ['SELECT 1 FROM t WHERE ? IN (SELECT a, * FROM u) OR ? IN (SELECT DISTINCT * FROM u) OR ? IN (TABLE u) OR 2 * ? = b', 'a+? ? ?+TABLE+u b'],
+            // SQLite's numbers
+            ['INSERT INTO t (a, secret, b, c) VALUES (?3, ?1, ?, ?1)', 'secret+c ? a b'],
+            ['SELECT 1 WHERE a = ?3', '? ? a'],
+            // What a function makes rows of
+            ['UPDATE t SET secret = u.s FROM unnest(?, ?) AS u (id, s) WHERE t.id = u.id AND b = ?', 'id+s+? id+s+? b'],
+            ['SELECT * FROM login(?, LOWER(?)) WHERE a = ?', '? ? a'],
             // Named ones
             ['INSERT INTO t (a, secret) VALUES (1, :v) ON CONFLICT DO UPDATE SET n = :n::int', ':v=secret :n=n'],
             [')) ] END , ? (', ''],
@@ -310,8 +329,22 @@ final class ProfilerTest
         }
         // Another number of values than placeholders: nothing is said
         Assert::same([['?'], ['?'], ['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns('SELECT 1 WHERE a = ?', 3), 'columns'));
+        // Both can be: a value has the columns of either
+        Assert::same([['b', 'secret'], ['c']], array_column(\Lyn\Dev\SqlPlaceholders::columns("INSERT INTO t (a, secret, b) VALUES ('x\\',\\'', ?, 1) ON CONFLICT DO UPDATE SET c = ?", 2), 'columns'));
+        Assert::same([['v', ['b']], ['v', ['secret']]], array_map(array_values(...), \Lyn\Dev\SqlPlaceholders::columns("INSERT INTO t (a, secret, b) VALUES ('x\\',\\'', :v, 1)")));
+        // Words and brackets where they can't be: the statement is wrong, or was misread, and nothing is said
+        set_error_handler(static fn (int $level, string $message): bool => throw new \ErrorException($message));
+        foreach ([
+            'SELECT CASE a ? THEN 1 SELECT ? ; ELSE 3 END', 'CASE 0 ? ELSE UPDATE THEN USING (THEN', 'SELECT CASE a WHEN 1 THEN ? SELECT ? END', 'SELECT CASE a WHEN ? THEN 1 FROM t', 'CASE [ ? ] THEN INSERT INSERT t (a) THEN',
+            'SELECT 1 WHERE a = ?) OR b = ?', 'SELECT 1 WHERE a = (? ; b = ?', 'INSERT INTO t (a, b) VALUES (?, ?', 'INSERT INTO t (a, b) VALUES (? ; ?)', 'SELECT (CASE WHEN a = ?) FROM t',
+        ] as $sql) {
+            $marks = substr_count($sql, '?');
+            Assert::same(array_fill(0, $marks, ['?']), array_column(\Lyn\Dev\SqlPlaceholders::columns($sql, $marks), 'columns'), $sql);
+        }
+        restore_error_handler();
+        Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns('SELECT 1 WHERE a = ?300000000', 1), 'columns'), 'no list of so many is made');
         // A text that doesn't end: it began somewhere else than it looks
-        foreach (["SELECT 1 # it's\n WHERE a = ?", 'SELECT 1 WHERE $x$ = $y$ AND a = ?'] as $sql) {
+        foreach (["SELECT 1 # it's\n WHERE a = ?", 'SELECT 1 WHERE $x$ = $y$ AND a = ?', 'UPDATE t SET b = "x, a = ?', 'UPDATE t SET `b = 1, a = ?'] as $sql) {
             Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($sql, 1), 'columns'), $sql);
         }
         // Many values, in long statements. (Under tests/coverage.php, phpdbg notes every step it runs: gigabytes for these, so
@@ -379,8 +412,10 @@ final class ProfilerTest
         Assert::same([$mask, 3], $values('SELECT 1', [self::SECRET, 3]), 'values without a placeholder');
         Assert::same([$mask, 'shown'], $values('INSERT INTO t (a, secret) VALUES (?2, ?1)', [self::SECRET, 'shown']), 'by number');
         Assert::same([1 => $mask, 0 => 'shown'], $values('INSERT INTO t (a, secret) VALUES (?, ?)', [1 => self::SECRET, 0 => 'shown']), 'PDO goes by the keys');
+        Assert::same([5 => $mask], $values('SELECT * FROM t WHERE a = ?', [5 => 'Ann']), 'a value for a place that isn\'t there');
         Assert::same([$mask, $mask], $values('INSERT INTO t (a, secret) VALUES (@a, $b)', ['Ann', self::SECRET]), 'names, and values without one');
         Assert::same(['v' => 'Ann'], $values('SELECT :v', ['v' => 'Ann']), 'no column');
+        Assert::same(['v' => $mask], $values('SELECT CASE secret :v THEN 1 SELECT 2 ; ELSE 3 END', ['v' => self::SECRET]), 'a statement that is wrong');
         Assert::same(['v' => $mask], $values("INSERT INTO t (secret, a) VALUES (:v, 'it", ['v' => self::SECRET]), "a statement that can't be read");
         Assert::same([$mask, 'shown'], $values("SELECT * FROM t WHERE COALESCE(token, '') = ? AND b = ?", [self::SECRET, 'shown']));
 

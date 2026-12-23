@@ -26,14 +26,17 @@ final class SqlPlaceholders
     /** Nor are those with more brackets in one another. */
     private const DEEPEST = 500;
 
+    /** A longer text isn't looked at for the name of a secret. */
+    private const LONGEST_NAME = 200;
+
     /** An expression with more columns than this has UNKNOWN for the rest. */
     private const MOST = 50;
 
     private const TOKENS = <<<'REGEX'
         ~(?<skip>\s++|--[^\n]*+|/\*(?:[^*]++|\*(?!/))*+(?:\*/|\z))
         |(?<text>%s|\$(?<tag>(?:[A-Za-z_]\w*+)?)\$.*?\$\k<tag>\$)
-        |(?<open>'|\$(?:[A-Za-z_]\w*+)?\$)
         |(?<quoted>"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[[^]?:',]{1,512}+\])
+        |(?<open>['"`]|\$(?:[A-Za-z_]\w*+)?\$)
         |(?<word>[A-Za-z_\x80-\xff][\w$\#\x80-\xff]*+)
         |(?<named>(?<!:):[A-Za-z_]\w*+)
         |(?<mark>\?(?!\?)\d*+|\?\?(?<other>))
@@ -104,8 +107,14 @@ final class SqlPlaceholders
 
     private int $brackets = 0;
 
+    /** Whether something is where it can't be: a bracket or CASE that ends without a beginning or the other way round, or a query's word in a CASE */
+    private bool $broken = false;
+
     /** @var list<list<string>> the columns that are told after the rows: `(VALUES (?, ?)) AS source (id, token)` */
     private array $later = [];
+
+    /** @var array<string, array<string, int>> the columns that another name stands for: `SELECT token AS t` */
+    private array $aliases = [];
 
     /**
      * The columns of each placeholder, in order. A named one (`:token`) has its name with it.
@@ -116,7 +125,8 @@ final class SqlPlaceholders
      */
     public static function columns(string $sql, ?int $positional = null): array
     {
-        // Whether \' ends a text depends on the server (it doesn't in MySQL)
+        // Whether \' ends a text depends on the server (it doesn't in MySQL): where both can be, each says something
+        $readings = [];
         foreach (["'(?:[^']++|'')*+'", "'(?:[^'\\\\]++|\\\\.|'')*+'"] as $text) {
             $reader = new self();
             try {
@@ -125,10 +135,35 @@ final class SqlPlaceholders
                 break;
             }
             if ($found !== null && ($positional === null || $positional === count(array_filter($found, static fn (array $p): bool => $p['name'] === null)))) {
-                return $found;
+                $readings[] = $found;
+            }
+            if (!str_contains($sql, "\\'")) {
+                break;
             }
         }
+        if ($readings !== []) {
+            return isset($readings[1]) && $readings[0] !== $readings[1] ? self::either(...$readings) : $readings[0];
+        }
         return array_fill(0, $positional ?? 0, ['name' => null, 'columns' => [self::UNKNOWN]]);
+    }
+
+    /**
+     * Two readings in one: the columns that a value has in either.
+     *
+     * @param list<array{name: ?string, columns: list<string>}> $one
+     * @param list<array{name: ?string, columns: list<string>}> $other
+     * @return list<array{name: ?string, columns: list<string>}>
+     */
+    private static function either(array $one, array $other): array
+    {
+        $named = static fn (array $p): bool => $p['name'] !== null;
+        $marks = static fn (array $found): array => array_values(array_filter($found, static fn (array $p): bool => $p['name'] === null));
+        $others = $marks($other);
+        $both = array_values([...array_filter($one, $named), ...array_filter($other, $named)]);
+        foreach ($marks($one) as $i => ['columns' => $columns]) {
+            $both[] = ['name' => null, 'columns' => array_values(array_unique([...$columns, ...$others[$i]['columns'] ?? [self::UNKNOWN]]))];
+        }
+        return $both;
     }
 
     /** @return list<array{name: ?string, columns: list<string>}>|null */
@@ -153,8 +188,8 @@ final class SqlPlaceholders
         for ($i = 0, $count = count($this->types); $i < $count; $i++) {
             $i = $this->token($i);
         }
-        while (count($this->open) > 1) {
-            $this->pop();
+        if ($this->broken || count($this->open) > 1) {
+            return null;
         }
         $this->endOfExpression();
         return $this->result();
@@ -177,15 +212,20 @@ final class SqlPlaceholders
         } elseif ($type === 'quoted' || $type === 'word') {
             return $this->word($i, strtoupper($text), $type === 'quoted');
         } elseif ($type === 'text') {
-            return $i;
+            // The key of a secret in JSON: data->>'token' = ?, json_set(data, '$.token', ?)
+            if (strlen($text) <= self::LONGEST_NAME && Profiler::isSensitiveKey($text)) {
+                self::add($top['names'], $text, 0);
+            }
         } elseif ($text === '(' || $text === '[') {
             $this->push($text);
         } elseif ($text === ')' || ($text === ']' && $top['is'] === '[')) {
+            $this->broken = $this->broken || count($this->open) === 1;
             $this->pop();
         } elseif ($text === ',' && $top['query']) {
             $this->endOfExpression();
             $top['item']++;
         } elseif ($text === ';') {
+            $this->broken = $this->broken || count($this->open) > 1;
             $this->clause('');
             $top['into'] = null;
         } elseif ($text === '*' && ($this->is($i - 1, '.') || $this->is($i - 1, ',') || $this->is($i - 1, 'SELECT') || $this->is($i - 1, 'DISTINCT') || $this->is($i - 1, 'ALL'))) {
@@ -218,8 +258,16 @@ final class SqlPlaceholders
             }
             // (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
             if ($does === null && !$this->is($i + 1, '(') && !$this->is($i + 1, '.') && !$this->is($i - 1, '::')) {
+                if ($top['query'] && $top['tables'] === null && $top['names'] !== [] && $this->is($i - 1, 'AS')) {
+                    $this->aliases[$word] ??= [];
+                    foreach ($top['names'] as $name => $_) {
+                        self::add($this->aliases[$word], (string) $name, 0);
+                    }
+                }
                 self::add($top['names'], $this->texts[$i], 0);
                 $top['fresh'] = false;
+            } elseif ($does === null && $this->is($i + 1, '(') && Profiler::isSensitiveKey($this->texts[$i])) {
+                self::add($top['names'], $this->texts[$i], 0); // set_password(?, ?)
             }
         } elseif ($word === 'AND' && $top['between']) {
             $top['between'] = false; // BETWEEN ? AND ?
@@ -239,6 +287,7 @@ final class SqlPlaceholders
     {
         $this->endOfExpression();
         $top = &$this->open[count($this->open) - 1];
+        $this->broken = $this->broken || $top['is'] === 'CASE';
         $top['query'] = $top['query'] || in_array($word, ['SELECT', 'WITH', 'UPDATE', 'DELETE', 'VALUES'], true);
         $top['gives'] = $word === 'SELECT' || $word === 'VALUES' || !$top['query'];
         $top['list'] = $word === 'SELECT' ? $top['into'] : null;
@@ -326,6 +375,9 @@ final class SqlPlaceholders
         }
         if ($top['places'] !== [] || $top['at'] !== null) {
             $names = $top['names'];
+            if ($top['tables'] !== null && $top['at'] !== null) {
+                $names[self::UNKNOWN] = 0; // FROM unnest(?, ?) AS new (id, t)
+            }
             // A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING calls
             // its values what the table does
             $value = $top['source'] !== null && $top['query'] && ($top['list'] !== null || $top['gives']);
@@ -436,9 +488,17 @@ final class SqlPlaceholders
             if (preg_match('/\A\0(\d+) (\d+)\z/', (string) $name, $m) === 1) {
                 $name = $this->later[(int) $m[1]][(int) $m[2]] ?? self::UNKNOWN;
             }
-            $told[(string) $name] = (string) $name;
+            $told[(string) $name] = 0;
         }
-        return array_values($told);
+        for ($i = 0, $all = array_keys($told); $i < count($all) && $this->aliases !== []; $i++) {
+            foreach ($this->aliases[strtoupper((string) $all[$i])] ?? [] as $name => $_) {
+                if (!isset($told[$name])) {
+                    self::add($told, (string) $name, 0);
+                    $all = array_keys($told);
+                }
+            }
+        }
+        return array_map(strval(...), array_keys($told));
     }
 
     /** INSERT [OR …|IGNORE] INTO table [AS alias] [(columns)], then VALUES (…), (…), or SELECT …, or SET column = … */
@@ -491,6 +551,7 @@ final class SqlPlaceholders
             for ($i++; isset($this->types[$i]) && !($this->is($i, ')') && count($this->open) === $depth + 1); $i++) {
                 $i = $this->token($i);
             }
+            $this->broken = $this->broken || !isset($this->types[$i]);
             $this->pop();
             if (!$this->is($i + 1, ',')) {
                 return $i;

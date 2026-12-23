@@ -476,7 +476,7 @@ final class Profiler
         return get_debug_type($value);
     }
 
-    private static function isSensitiveKey(string $key): bool
+    public static function isSensitiveKey(string $key): bool
     {
         $lower = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '', $key)); // apiKey, api_key, api-key
         foreach (self::REDACT_KEYS as $pat) {
