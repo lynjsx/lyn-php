@@ -269,15 +269,19 @@ final class HardeningBaselineTest
             $res = $go($to);
             Assert::same([302, $to], [$res->status, $res->headers['Location'] ?? null], "{$to} is this site");
         }
-        foreach (['https://evil.test/x', '//evil.test/x', '/\\evil.test/x', '\\\\evil.test', 'HTTPS://EVIL.test', 'javascript:alert(1)', ' //evil.test'] as $to) {
+        foreach (['https://evil.test/x', '//evil.test/x', '/\\evil.test/x', '\\\\evil.test', 'HTTPS://EVIL.test', 'javascript:alert(1)', ' //evil.test', ' /inside', ' https://app.test/abs'] as $to) {
             Assert::throws(static fn () => $go($to), 'another site', json_encode($to) . ' is refused');
         }
         Assert::throws(static fn () => $go("/a\r\nSet-Cookie: s=1"), 'control characters', 'CR/LF would split the header');
-        Assert::throws(static fn () => $go("/a\0b"), 'control characters');
+        foreach (["/a\0b", "\x01//evil.test", "\x01/inside", "/\t/evil.test", "\t/inside", "/inside\x7F"] as $to) {
+            Assert::throws(static fn () => $go($to), 'control characters', (string) json_encode($to));
+            Assert::same('', Redirect::targetHost($to), 'nor does targetHost() take it for this site: ' . json_encode($to));
+        }
         $out = $go('https://pay.test/checkout', 'out');
         Assert::same([302, 'https://pay.test/checkout'], [$out->status, $out->headers['Location'] ?? null], 'external: true');
 
         Assert::same(null, Redirect::targetHost('/a//b'));
+        Assert::same([null, '', ''], [Redirect::targetHost('/a b'), Redirect::targetHost(' /a'), Redirect::targetHost(' //evil.test')]);
         Assert::same('evil.test', Redirect::targetHost('/\\evil.test'));
         Assert::same('', Redirect::targetHost('mailto:a@b.c'));
 

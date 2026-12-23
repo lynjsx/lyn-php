@@ -27,6 +27,7 @@ final class Profiler
 {
     private const MAX_ENTRIES = 80;
     private const MAX_BODY_CHARS = 4096;
+    private const MAX_SQL_CHARS = 100_000;
 
     /** @var list<string> */
     private const REDACT_HEADERS = ['cookie', 'set-cookie', 'authorization', 'x-csrf-token', 'x-api-key', 'proxy-authorization'];
@@ -365,7 +366,11 @@ final class Profiler
     {
         $sql = $query['sql'] ?? null;
         if (is_string($sql)) {
-            $query['sql'] = $this->forget($sql);
+            $kept = Text::start($this->forget($sql), 4 * self::MAX_SQL_CHARS + 4)[0]; // (4 bytes at most for each, and one more: then it is cut here)
+            $query['sql'] = Text::cut($kept, self::MAX_SQL_CHARS);
+            if ($query['sql'] !== $kept) {
+                $query['sql'] .= ' (cut at ' . number_format(self::MAX_SQL_CHARS) . ' characters)';
+            }
         }
         $bindings = $query['bindings'] ?? null;
         if (!is_array($bindings) || $bindings === []) {
@@ -381,10 +386,14 @@ final class Profiler
             }
         }
         $position = 0;
+        $known = []; // (thousands of values can have the same column, with a name of any length)
+        $isSensitive = static function (string $column) use (&$known): bool {
+            return $known[$column] ??= self::isSensitiveKey($column);
+        };
         foreach ($bindings as $k => $value) {
             $name = is_string($k) ? ltrim($k, ':') : null;
             $columns = $name !== null ? [$name, ...$byName[$name] ?? []] : ($byPosition[$position++] ?? []);
-            $sensitive = array_filter($columns, self::isSensitiveKey(...)) !== []
+            $sensitive = array_filter($columns, $isSensitive) !== []
                 // The column isn't known: keep nothing that could be a secret
                 || (is_string($value) && in_array(SqlPlaceholders::UNKNOWN, $columns, true))
                 || (is_scalar($value) && !is_bool($value) && (isset($this->secrets[(string) $value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', (string) $value) === 1));

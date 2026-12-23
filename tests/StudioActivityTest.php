@@ -40,7 +40,7 @@ final class StudioActivityTest
     /** @var list<string> a test each */
     public const CASES = [
         'whoMayAsk', 'fieldsOfTheWrongType', 'channelsAndEvents', 'payloadsAsText', 'sendingAnEvent', 'liveWithoutAnything', 'otherTransports', 'liveOnRedis', 'redisThatIsDown',
-        'tasksAreListed', 'runNow', 'tasksThatEndTheProcess', 'tasksOfTheSameName', 'twiceAtOnce', 'tasksThatTakeLong', 'runNowAndTheScheduler', 'nobodyIsSignedInInATask',
+        'tasksAreListed', 'runNow', 'tasksThatEndTheProcess', 'tasksOfTheSameName', 'twiceAtOnce', 'tasksThatTakeLong', 'anAppThatStartsSlowly', 'aCrashGivesTheLockBack', 'runNowAndTheScheduler', 'nobodyIsSignedInInATask',
         'tasksThatCannotRun', 'aDeadRun', 'mailsAreListed', 'mailsThatFail', 'mailFromAWorker', 'mailFromAPage', 'whatIsKeptOfAMail', 'mailsOfManyMegabytes', 'limitsOfTheList', 'mailIdsAreNoPaths', 'inProduction', 'readsChangeNothing',
         'samples', 'aRealServer',
     ];
@@ -666,6 +666,46 @@ final class StudioActivityTest
         Assert::same(['failed', 'at last'], array_values(array_intersect_key($this->ask('schedules')['tasks'][0]['lastRun'], ['status' => 1, 'error' => 1])), 'and its result is in the list');
     }
 
+    /** Studio says "running" for a task that hasn't begun when it stops waiting: then it must still begin */
+    private function anAppThatStartsSlowly(): void
+    {
+        $this->boot("if (PHP_SAPI === 'cli' && in_array('schedule:run', \$_SERVER['argv'] ?? [], true)) { while (\$waits()) { usleep(5000); } } Schedule::call(fn () => \$note('ran'), 'late');");
+        $running = ['http' => 200, 'ok' => true, 'status' => 'running', 'durationMs' => null, 'error' => null];
+        $files = static fn (): array => glob(PrivateDir::temp('task-runs') . '/*.json') ?: [];
+        $before = $files();
+        $new = static fn (): array => array_filter(array_diff($files(), $before), static fn (string $file): bool => str_contains((string) @file_get_contents($file), '0:late'));
+        foreach ([[0.0, 'x', "php itself hasn't started"], [0.5, "x\nx", 'the app is starting']] as [$wait, $ran, $what]) {
+            $this->wait = $wait;
+            Assert::same($running, $this->ask('schedules/run', ['id' => '0:late']), $what);
+            touch($this->dir . '/go');
+            self::until(fn (): bool => $this->noted('ran') === $ran, "it runs: {$what}");
+            self::until(static fn (): bool => $new() === [], 'and its request is gone');
+            unlink($this->dir . '/go');
+        }
+    }
+
+    /** The lock is the process's: it goes with it, also when a program that the task started goes on, and only its own does */
+    private function aCrashGivesTheLockBack(): void
+    {
+        $this->boot("
+            Schedule::call(function () use (\$note) { \$note('started'); exec('sleep 20 > /dev/null 2>&1 & echo $!', \$out); \$note('pid', \$out[0]); exit(3); }, 'crashes')->withoutOverlapping();
+        ");
+        try {
+            Assert::same('The task ended its process (exit code 3)', $this->ask('schedules/run', ['id' => '0:crashes'])['error']);
+            Assert::same('The task ended its process (exit code 3)', $this->ask('schedules/run', ['id' => '0:crashes'])['error'], 'it can run again');
+            // Another run holds the lock: one that didn't get it doesn't give it back
+            $held = fopen($this->dir . '/locks/' . sha1('crashes') . '.lock', 'c');
+            flock($held, LOCK_EX);
+            Assert::same(['skipped', 'skipped'], [$this->ask('schedules/run', ['id' => '0:crashes'])['status'], $this->ask('schedules/run', ['id' => '0:crashes'])['status']]);
+            fclose($held);
+            Assert::same("x\nx", $this->noted('started'));
+        } finally {
+            foreach (array_filter(explode("\n", $this->noted('pid'))) as $pid) {
+                exec('kill ' . (int) $pid . ' 2>/dev/null');
+            }
+        }
+    }
+
     /** The scheduler and Run now don't take each other's minute, and do keep each other's lock. */
     private function runNowAndTheScheduler(): void
     {
@@ -734,32 +774,32 @@ final class StudioActivityTest
         $file = $this->dir . '/request.json';
         foreach (['', '{}', '{"id":5}', 'x'] as $request) {
             file_put_contents($file, $request);
-            TaskRuns::child($this->project, $file);
+            TaskRuns::child($this->project, $file, TaskRuns::take($file));
             Assert::same('failed', json_decode((string) file_get_contents($file))->status, $request);
         }
         unlink($file);
-        TaskRuns::child($this->project, $file);
+        TaskRuns::child($this->project, $file, TaskRuns::take($file));
         Assert::true(!file_exists($file), 'Studio stopped waiting and deleted it: it isn\'t made again');
         // In this process, as the command does it
         Schedule::call(static fn () => throw new RuntimeException("\xff"), 'bytes');
         Schedule::call(static fn (): int => 1, 'fine')->withoutOverlapping();
         foreach (['1:bytes' => ['failed', '�'], '2:fine' => ['ran', null]] as $id => $expected) {
             file_put_contents($file, json_encode(['id' => $id]));
-            TaskRuns::child($this->project, $file);
+            TaskRuns::child($this->project, $file, TaskRuns::take($file));
             $result = json_decode((string) file_get_contents($file), true);
             Assert::same($expected, [$result['status'], $result['error']], $id);
         }
         $held = fopen($this->dir . '/locks/' . sha1('fine') . '.lock', 'c');
         flock($held, LOCK_EX);
         file_put_contents($file, '{"id":"2:fine"}');
-        TaskRuns::child($this->project, $file);
+        TaskRuns::child($this->project, $file, TaskRuns::take($file));
         Assert::same(['skipped', 'Not run: it is still running'], array_values(array_diff_key(json_decode((string) file_get_contents($file), true), ['durationMs' => 1])));
         fclose($held);
         // Another Run now of it has not ended (its lock is of the project's and the task's name)
         $held = fopen(\Lyn\Runtime\PrivateDir::temp('task-runs') . '/' . sha1($this->project->basePath() . "\n2:fine") . '.lock', 'c');
         flock($held, LOCK_EX);
         file_put_contents($file, '{"id":"2:fine"}');
-        TaskRuns::child($this->project, $file);
+        TaskRuns::child($this->project, $file, TaskRuns::take($file));
         Assert::same(['status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running'], json_decode((string) file_get_contents($file), true));
         fclose($held);
         // As the command it is

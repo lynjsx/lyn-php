@@ -18,6 +18,9 @@ final class Mask
 
     private const CHARACTERS = 1000;
 
+    /** What a shell sets to a path, not to a secret, whatever the name looks like */
+    private const PATHS = ['PWD', 'OLDPWD', 'SSH_AUTH_SOCK'];
+
     /** More of a message than this isn't even looked at */
     private const BYTES = 64 * 1024;
 
@@ -36,13 +39,19 @@ final class Mask
         $message = Text::utf8($message);
         $secrets = [];
         foreach (Env::all() as $key => $value) {
-            if (strlen($value) >= 4 && Env::isSecretKey($key)) { // (a shorter one is in every text)
+            if (strlen($value) >= 4 && Env::isSecretKey($key) && !self::isPath($key, $value)) { // (a shorter one is in every text)
                 $secrets[$value] = $secrets[rawurlencode($value)] = self::TEXT;
             }
         }
         $message = strtr($message, $secrets);
         $message = implode('', array_map(self::address(...), preg_split('/(\s+)/', $message, flags: PREG_SPLIT_DELIM_CAPTURE) ?: []));
         return (string) preg_replace('/\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|\'[^\']*\'?|[^\s;,&)]+)/i', '$1$2' . self::TEXT, $message);
+    }
+
+    /** Whether a setting is a path of the shell's, or a folder: the app's own is in the message of each error in its files. */
+    private static function isPath(string $key, string $value): bool
+    {
+        return in_array($key, self::PATHS, true) || (preg_match('~^(?:/|[a-z]:[/\\\\])~i', $value) === 1 && @is_dir($value));
     }
 
     /**
@@ -60,14 +69,21 @@ final class Mask
         if ($scheme !== false) {
             return substr($before, 0, $scheme + 3) . self::TEXT . substr($word, $at);
         }
-        // The first colon with something behind it; not the one of {"to":"ann@x.example"}
+        // The first colon with something behind it; not one after a closing quote, as in {"id":7,"to":"ann@x.example"}
         for ($colon = strpos($before, ':'); $colon !== false; $colon = strpos($before, ':', $colon + 1)) {
-            if ($colon === $at - 1 || (substr($before, max(0, $colon - 1), 1) === '"' && $before[$colon + 1] === '"')) {
+            if ($colon === $at - 1 || self::quoteEnds(substr($before, max(0, $colon - 8), min(8, $colon)))) {
                 continue;
             }
             $user = strcspn(strrev(substr($before, 0, $colon)), '"\'`(<[{=,;');
             return substr($before, 0, $colon - $user) . self::TEXT . substr($word, $at);
         }
         return $word;
+    }
+
+    /** Whether $text ends with a quote that closes: one at the start, or after a sign (`dsn=':secret@host'`), opens. */
+    private static function quoteEnds(string $text): bool
+    {
+        $name = rtrim($text, '"\'\\'); // (also \", in JSON that is a text of other JSON)
+        return in_array(substr($text, -1), ['"', "'"], true) && $name !== '' && !str_contains('(<[{=,;:`', $name[-1]);
     }
 }

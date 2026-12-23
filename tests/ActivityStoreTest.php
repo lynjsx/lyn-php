@@ -414,6 +414,16 @@ final class ActivityStoreTest
             'jdbc:mysql://u:p@h' => "jdbc:mysql://{$m}@h",
             '{"dsn":"app:S3cr@db","to":"x"}' => "{\"dsn\":\"{$m}@db\",\"to\":\"x\"}",
             '{"to":"ann@x.example"}' => '{"to":"ann@x.example"}',
+            // A colon after a closing quote is JSON's
+            '{"id":7,"to":"ann@x.example"}' => '{"id":7,"to":"ann@x.example"}',
+            '{"id":7,"ok":true,"to":"ann@x.example","cc":"bob@y.example"}' => '{"id":7,"ok":true,"to":"ann@x.example","cc":"bob@y.example"}',
+            '{\\"id\\":7,\\"to\\":\\"ann@x.example\\"}' => '{\\"id\\":7,\\"to\\":\\"ann@x.example\\"}',
+            '{"full name":7,"to":"ann@x.example"}' => '{"full name":7,"to":"ann@x.example"}',
+            '{"url":"app:s3cret@host"}' => "{\"url\":\"{$m}@host\"}",
+            '{"id":7,"url":"app:S3cr/et@1@host"}' => "{\"id\":7,\"url\":\"{$m}@host\"}",
+            '{"id":7,"url":":S3cr@host"}' => "{\"id\":7,\"url\":\"{$m}@host\"}",
+            'app:S3cr/et@1@host' => "{$m}@host",
+            'corp\\:S3cr@host' => "{$m}@host",
             'to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b' => 'to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b',
         ] as $message => $expected) {
             Assert::same($expected, Mask::message((string) $message), (string) $message);
@@ -433,5 +443,14 @@ final class ActivityStoreTest
         file_put_contents($this->dir . '/.env', "MAIL_PASSWORD=\"hunter 2/x\"\nAPI_TOKEN=abc\nSHOP_NAME=Lynx\nEMPTY_SECRET=\n");
         Env::load($this->dir . '/.env');
         Assert::same("535 {$m} or {$m} refused at Lynx, abc", Mask::message('535 hunter 2/x or hunter%202%2Fx refused at Lynx, abc'), 'one of three letters is in every text');
+        // Paths that the shell or the app has under a name like a secret's: every message with a file's name has them
+        $_ENV['SSH_AUTH_SOCK'] = '/tmp/agent.42';
+        $_ENV['AUTH_DIR'] = $this->dir;
+        $_ENV['AUTH_FILE'] = '/no/such/folder';
+        try {
+            Assert::same("{$this->dir}/app/boot.php: /tmp/agent.42 {$m}", Mask::message("{$this->dir}/app/boot.php: /tmp/agent.42 /no/such/folder"));
+        } finally {
+            unset($_ENV['SSH_AUTH_SOCK'], $_ENV['AUTH_DIR'], $_ENV['AUTH_FILE']);
+        }
     }
 }

@@ -8,8 +8,10 @@ use OverflowException;
 
 /**
  * Tells which columns the placeholders of a statement belong to: those a value is stored in or compared with. The
- * profiler hides the values of sensitive ones. It reads the statement's words, not its grammar: where it can't tell,
- * it says so (UNKNOWN), and the value is treated as one that could be a secret.
+ * profiler hides the values of sensitive ones. It reads the statement's words, not its grammar: a value belongs to every
+ * column of its expression, on both sides of the `=` (`COALESCE(token, '') = ?`), and to all those of a comparison of
+ * several (`(token, id) = (?, ?)`). Where it can't tell, it says so (UNKNOWN), and the value is treated as one that could
+ * be a secret.
  *
  * @internal
  */
@@ -24,26 +26,33 @@ final class SqlPlaceholders
     /** Nor are those with more brackets in one another. */
     private const DEEPEST = 500;
 
+    /** An expression with more columns than this has UNKNOWN for the rest. */
+    private const MOST = 50;
+
     private const TOKENS = <<<'REGEX'
         ~(?<skip>\s++|--[^\n]*+|/\*(?:[^*]++|\*(?!/))*+(?:\*/|\z))
         |(?<text>%s|\$(?<tag>(?:[A-Za-z_]\w*+)?)\$.*?\$\k<tag>\$)
+        |(?<open>'|\$(?:[A-Za-z_]\w*+)?\$)
         |(?<quoted>"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[[^]?:',]{1,512}+\])
         |(?<word>[A-Za-z_\x80-\xff][\w$\#\x80-\xff]*+)
         |(?<named>(?<!:):[A-Za-z_]\w*+)
         |(?<mark>\?(?!\?)|\?\?(?<other>))
-        |(?<compare><=>|<>|!=|<=|>=|:=|=|<|>)
         |(?<rest>\d[\w.]*+|::|.)~xsA
         REGEX;
 
-    /** Words that aren't columns. The value says what they do: 'end' an expression, 'compare' as `=` does, or nothing. */
+    /**
+     * Words that aren't columns. Those with a value begin another expression: 'any' anywhere; 'query' only as a part of a
+     * query, not in `EXTRACT(YEAR FROM token)`; 'tables' as that, and what follows is where the rows come from.
+     */
     private const WORDS = [
-        'AND' => 'end', 'OR' => 'end', 'WHERE' => 'end', 'SET' => 'end', 'ON' => 'end', 'HAVING' => 'end', 'SELECT' => 'end', 'FROM' => 'end',
-        'LIMIT' => 'end', 'OFFSET' => 'end', 'FETCH' => 'end', 'BY' => 'end', 'RETURNING' => 'end', 'UNION' => 'end', 'UPDATE' => 'end',
-        'USING' => 'end', 'VALUES' => 'end', 'WHEN' => 'end', 'THEN' => 'end', 'ELSE' => 'end', 'JOIN' => 'end',
-        'LIKE' => 'compare', 'ILIKE' => 'compare', 'IN' => 'compare', 'BETWEEN' => 'compare', 'IS' => 'compare', 'REGEXP' => 'compare',
-        'RLIKE' => 'compare', 'GLOB' => 'compare', 'MATCH' => 'compare', 'SIMILAR' => 'compare',
+        'AND' => 'any', 'OR' => 'any', 'WHERE' => 'any', 'ON' => 'any', 'HAVING' => 'any', 'SELECT' => 'any', 'LIMIT' => 'any', 'OFFSET' => 'any',
+        'FETCH' => 'any', 'ORDER' => 'any', 'GROUP' => 'any', 'PARTITION' => 'any', 'RETURNING' => 'any', 'UNION' => 'any', 'INTERSECT' => 'any',
+        'EXCEPT' => 'any', 'MINUS' => 'any', 'UPDATE' => 'any', 'DELETE' => 'any', 'VALUES' => 'any', 'WHEN' => 'any', 'THEN' => 'any', 'ELSE' => 'any',
+        'SET' => 'query', 'WINDOW' => 'query', 'FROM' => 'tables', 'JOIN' => 'tables', 'USING' => 'tables', 'WITH' => 'tables',
+        'LIKE' => '', 'ILIKE' => '', 'IN' => '', 'BETWEEN' => '', 'IS' => '', 'REGEXP' => '', 'RLIKE' => '', 'GLOB' => '', 'MATCH' => '', 'SIMILAR' => '',
         'NOT' => '', 'NULL' => '', 'ALL' => '', 'ANY' => '', 'SOME' => '', 'DISTINCT' => '', 'AS' => '', 'TO' => '', 'BINARY' => '', 'TRUE' => '',
-        'FALSE' => '', 'DEFAULT' => '', 'ESCAPE' => '', 'COLLATE' => '',
+        'FALSE' => '', 'DEFAULT' => '', 'ESCAPE' => '', 'COLLATE' => '', 'BY' => '', 'FOR' => '', 'ASC' => '', 'DESC' => '', 'ARRAY' => '', 'ROW' => '',
+        'RECURSIVE' => '', 'END' => '',
     ];
 
     /** The words between INSERT and the table. */
@@ -55,23 +64,41 @@ final class SqlPlaceholders
     /** @var list<string> */
     private array $texts = [];
 
-    /** @var list<array{name: ?string, columns: list<string>}> */
-    private array $found = [];
+    /** @var list<?string> the name of each placeholder */
+    private array $names = [];
 
-    /** @var array<string, array{name: ?string, columns: list<string>}> */
+    /** @var array<int, int> the expression each placeholder is in */
+    private array $places = [];
+
+    /**
+     * The expressions that hold a placeholder or a bracket. `names`: its columns, and which bracket in it they are from
+     * (0: none, they are its own; -1: several). `in`: the expression its bracket is a part of. `bracket`: that bracket's
+     * number. `sees`: what it takes over from there, 'all' or the columns from other 'brackets' only.
+     *
+     * @var list<array{names: array<string, int>, in: ?int, bracket: int, sees: string}|null>
+     */
+    private array $expressions = [];
+
+    /** @var array<string, int> the expressions that are alike: a statement may have 65,535 placeholders */
     private array $alike = [];
 
     /**
-     * The open brackets. `outer`: the column that the whole bracket belongs to. `column`: the one its current
-     * expression does. `last`: the last name in it. `waiting`: placeholders of this expression that nothing is known
-     * of yet (`? = token`). `list`: in a row of values, the columns they go to. `is`: what opened it, `(`, `[` or `CASE`.
+     * The open brackets, the statement itself first. Of the bracket: `is` what opened it (`(`, `[`, `CASE`, `VALUES`),
+     * `number`, `in` the expression it is a part of, `source` when it is one of a query's tables (the word before them),
+     * `query` whether it is a query, whose commas end an expression, `given` the columns whose values it stands for,
+     * `into` the columns that the SELECT in it is stored in, `list` and `item` those of a row's values (or their place in $later) and which comes now,
+     * `kept` the expression that the WHENs of `CASE a WHEN …` are compared with.
+     * Of the expression that is read now: `names`, `places`, `at` its number if it has one, `between` whether the next AND
+     * is BETWEEN's, `gives` whether its columns are among `given`, `tables` as `source`, `fresh` when a SELECT can follow.
      *
-     * @var list<array{outer: ?string, column: ?string, last: ?string, waiting: list<int>, between: bool, list: ?list<string>, item: int, query: bool, is: string}>
+     * @var list<array<string, mixed>>
      */
     private array $open = [];
 
-    /** @var array{depth: int, columns: list<string>}|null the INSERT whose SELECT comes, and how many brackets are open there */
-    private ?array $into = null;
+    private int $brackets = 0;
+
+    /** @var list<list<string>> the columns that are told after the rows: `(VALUES (?, ?)) AS source (id, token)` */
+    private array $later = [];
 
     /**
      * The columns of each placeholder, in order. A named one (`:token`) has its name with it.
@@ -83,7 +110,7 @@ final class SqlPlaceholders
     public static function columns(string $sql, ?int $positional = null): array
     {
         // Whether \' ends a text depends on the server (it doesn't in MySQL)
-        foreach (["'(?:[^']++|'')*+'", "'(?:[^'\\\\\\\\]++|\\\\\\\\.|'')*+'"] as $text) {
+        foreach (["'(?:[^']++|'')*+'", "'(?:[^'\\\\]++|\\\\.|'')*+'"] as $text) {
             $reader = new self();
             try {
                 $found = $reader->read($sql, $text);
@@ -105,21 +132,25 @@ final class SqlPlaceholders
         }
         $pattern = sprintf(self::TOKENS, $text);
         for ($at = 0; $at < strlen($sql); $at += strlen($m[0])) { // (all at once would take a lot of memory)
-            if (preg_match($pattern, $sql, $m, PREG_UNMATCHED_AS_NULL, $at) !== 1) {
-                return null; // (more than PCRE can take)
+            if (preg_match($pattern, $sql, $m, PREG_UNMATCHED_AS_NULL, $at) !== 1 || $m['open'] !== null) {
+                return null; // (more than PCRE can take, or a text without an end)
             }
-            foreach (['text', 'quoted', 'word', 'named', 'mark', 'compare', 'rest'] as $type) {
+            foreach (['text', 'quoted', 'word', 'named', 'mark', 'rest'] as $type) {
                 if ($m[$type] !== null) {
                     $this->types[] = $m['other'] !== null ? 'rest' : $type;
                     $this->texts[] = $type === 'quoted' ? self::unquoted($m[$type]) : $m[$type];
                 }
             }
         }
-        $this->push();
+        $this->push('');
         for ($i = 0, $count = count($this->types); $i < $count; $i++) {
             $i = $this->token($i);
         }
-        return $this->found;
+        while (count($this->open) > 1) {
+            $this->pop();
+        }
+        $this->endOfExpression();
+        return $this->result();
     }
 
     /** Reads token $i and returns the last one that was read with it. */
@@ -128,20 +159,24 @@ final class SqlPlaceholders
         [$type, $text] = [$this->types[$i], $this->texts[$i]];
         $top = &$this->open[count($this->open) - 1];
         if ($type === 'named' || $type === 'mark') {
-            $this->placeholder($type === 'named' ? substr($text, 1) : null);
-        } elseif ($type === 'compare') {
-            $top['column'] = $top['last'] ?? $top['column'];
-        } elseif ($text === '(' || $text === '[') {
-            $this->push($top['column'] ?? $top['outer'], is: $text);
-        } elseif ($text === ')' || ($text === ']' && $top['is'] === '[')) {
-            $this->pop();
-        } elseif ($text === ',') {
-            $this->endOfExpression(next: true);
-        } elseif ($text === ';') {
-            $this->endOfExpression();
-            $this->into = null;
+            $top['places'][] = count($this->names);
+            $this->names[] = $type === 'named' ? substr($text, 1) : null;
         } elseif ($type === 'quoted' || $type === 'word') {
             return $this->word($i, strtoupper($text), $type === 'quoted');
+        } elseif ($type === 'text') {
+            return $i;
+        } elseif ($text === '(' || $text === '[') {
+            $this->push($text);
+        } elseif ($text === ')' || ($text === ']' && $top['is'] === '[')) {
+            $this->pop();
+        } elseif ($text === ',' && $top['query']) {
+            $this->endOfExpression();
+            $top['item']++;
+        } elseif ($text === ';') {
+            $this->clause('');
+            $top['into'] = null;
+        } elseif ($text === '*' && $top['list'] !== null && ($this->is($i - 1, '.') || $this->is($i - 1, ',') || $this->is($i - 1, 'SELECT') || $this->is($i - 1, 'DISTINCT') || $this->is($i - 1, 'ALL'))) {
+            $top['list'] = []; // SELECT u.*, ?: how many columns come before it isn't known
         }
         return $i;
     }
@@ -153,76 +188,208 @@ final class SqlPlaceholders
         if (!$quoted && ($word === 'INSERT' || $word === 'REPLACE')) {
             return $this->insert($i);
         }
-        if (!$quoted && $word === 'VALUES' && ($this->is($i + 1, '(') || $this->is($i + 1, 'ROW'))) {
+        if ($does !== null && $word === 'VALUES' && ($this->is($i + 1, '(') || $this->is($i + 1, 'ROW'))) {
             return $this->values($i);
         }
-        if (!$quoted && $word === 'SELECT' && $this->into !== null && $this->into['depth'] === count($this->open)) {
-            return $this->selected($i);
-        }
         if (!$quoted && $word === 'CASE') {
-            $this->push($top['column'] ?? $top['outer'], is: 'CASE');
+            $this->push('CASE');
+            // CASE a WHEN …: what a is compared with is one expression with it
+            $this->open[count($this->open) - 1]['kept'] = $this->is($i + 1, 'WHEN') ? null : [];
         } elseif (!$quoted && $word === 'END' && $top['is'] === 'CASE') {
             $this->pop();
-        } elseif ($does === 'compare') {
-            $top['column'] = $top['last'] ?? $top['column'];
-            $top['between'] = $word === 'BETWEEN';
-        } elseif ($word === 'AND' && $top['between'] && !$quoted) {
-            $top['between'] = false; // BETWEEN ? AND ?
-        } elseif ($does === 'end') {
-            $this->endOfExpression();
-            $top['query'] = $top['query'] || $word === 'SELECT';
-        } elseif ($does === null && !$this->is($i + 1, '(')) { // (a name before a bracket is a function's)
-            $top['last'] = $this->texts[$i];
-            foreach ($top['waiting'] as $at) {
-                $this->found[$at]['columns'][] = $top['last'];
+        } elseif ($does === null || $does === '') {
+            $top['between'] = $top['between'] || $does !== null && $word === 'BETWEEN';
+            // (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
+            if ($does === null && !$this->is($i + 1, '(') && !$this->is($i + 1, '.') && !$this->is($i - 1, '::')) {
+                self::add($top['names'], $this->texts[$i], 0);
+                $top['fresh'] = false;
             }
+        } elseif ($word === 'AND' && $top['between']) {
+            $top['between'] = false; // BETWEEN ? AND ?
+        } elseif ($top['is'] === 'CASE' && ($word === 'WHEN' || $word === 'THEN' || $word === 'ELSE')) {
+            $this->when($word);
+        } elseif ($word === 'AND' || $word === 'OR') {
+            $this->endOfExpression();
+        } elseif (($does === 'any' || $top['query']) && !(($word === 'FROM' || $word === 'ON') && $this->is($i - 1, 'DISTINCT'))
+            && ($word !== 'WITH' || ($top['names'] === [] && $top['places'] === [])) || ($word === 'WITH' && $top['fresh'])) {
+            $this->clause($word);
         }
         return $i;
     }
 
-    private function placeholder(?string $name): void
+    /** What begins with one of a query's words. */
+    private function clause(string $word): void
     {
-        $columns = [];
-        foreach ($this->open as $bracket) {
-            array_push($columns, ...array_filter([$bracket['outer'], $bracket['column']], is_string(...)));
-        }
-        // (one array for all that are alike: a statement may have 65,535)
-        $this->found[] = $this->alike[$name . '?' . implode("\0", $columns)] ??= ['name' => $name, 'columns' => array_values(array_unique($columns))];
-        if ($columns === []) {
-            $this->open[count($this->open) - 1]['waiting'][] = count($this->found) - 1;
-        }
+        $this->endOfExpression();
+        $top = &$this->open[count($this->open) - 1];
+        $top['query'] = $top['query'] || in_array($word, ['SELECT', 'WITH', 'UPDATE', 'DELETE', 'VALUES'], true);
+        $top['gives'] = $word === 'SELECT' || $word === 'VALUES' || !$top['query'];
+        $top['list'] = $word === 'SELECT' ? $top['into'] : null;
+        $top['item'] = 0;
+        $top['tables'] = (self::WORDS[$word] ?? '') === 'tables' ? $word : null;
+        $top['fresh'] = in_array($word, ['UNION', 'INTERSECT', 'EXCEPT', 'MINUS'], true);
     }
 
-    /** @param list<string>|null $list */
-    private function push(?string $outer = null, ?array $list = null, string $is = '('): void
+    /** CASE [a] WHEN … THEN … ELSE …: its value is one after THEN or ELSE, the others are only looked at. */
+    private function when(string $word): void
+    {
+        $top = &$this->open[count($this->open) - 1];
+        $kept = $top['kept'];
+        if ($kept === null) {
+            $this->endOfExpression();
+        } elseif ($word === 'WHEN' && $kept !== []) {
+            $this->endOfExpression();
+            [$top['names'], $top['places'], $top['at']] = $kept;
+            $top['kept'] = [];
+        } elseif ($word !== 'WHEN' && !$top['gives']) {
+            $top['kept'] = [$top['names'], $top['places'], $top['at']];
+            [$top['names'], $top['places'], $top['at']] = [[], [], null];
+        } elseif ($word !== 'WHEN') {
+            $this->endOfExpression();
+        }
+        $top['gives'] = $word !== 'WHEN';
+    }
+
+    /** @param array<string, int> $names */
+    private static function add(array &$names, string $name, int $bracket): void
+    {
+        if (!isset($names[$name]) && count($names) >= self::MOST) {
+            $name = self::UNKNOWN;
+        }
+        $names[$name] = !isset($names[$name]) || $names[$name] === $bracket ? $bracket : -1;
+    }
+
+    /** @param array<int, string>|int|null $list the columns of a row's values, as rows() has them */
+    private function push(string $is, array|int|null $list = null): void
     {
         if (count($this->open) > self::DEEPEST) {
             throw new OverflowException('Too many open brackets');
         }
-        $this->open[] = ['outer' => $list === null ? $outer : $list[0] ?? self::UNKNOWN, 'column' => null, 'last' => null, 'waiting' => [], 'between' => false, 'list' => $list, 'item' => 0, 'query' => false, 'is' => $is];
+        $in = $source = $into = null;
+        if ($this->open !== []) {
+            $top = &$this->open[count($this->open) - 1];
+            $in = $top['at'] ??= array_push($this->expressions, null) - 1;
+            $source = $top['tables'] ?? ($top['query'] && $list === null ? null : $top['source']);
+            $into = $is === '(' && $top['fresh'] ? $top['into'] : null;
+        }
+        $this->open[] = [
+            'is' => $is, 'number' => ++$this->brackets, 'in' => $in, 'source' => $source, 'query' => $is === '' || $list !== null, 'given' => [],
+            'into' => $into, 'list' => $list, 'item' => 0, 'kept' => null,
+            'names' => [], 'places' => [], 'at' => null, 'between' => false, 'gives' => $is === '(' || $is === '[', 'tables' => null, 'fresh' => $is === '(',
+        ];
     }
 
     private function pop(): void
     {
         if (count($this->open) > 1) {
-            $closed = array_pop($this->open);
-            $top = &$this->open[count($this->open) - 1];
-            $top['last'] = $closed['last'] ?? $top['last']; // LOWER(token) = ?
-            if (!$closed['query']) {
-                array_push($top['waiting'], ...$closed['waiting']);
+            $this->endOfExpression();
+            $closed = &$this->open[count($this->open) - 1];
+            if (($closed['kept'] ?? []) !== []) {
+                [$closed['names'], $closed['places'], $closed['at']] = $closed['kept'];
+                $closed['gives'] = false;
+                $this->endOfExpression();
             }
+            ['given' => $given, 'number' => $number] = $closed;
+            unset($closed);
+            array_pop($this->open);
+            foreach ($given as $name => $_) { // LOWER(token) = ?
+                self::add($this->open[count($this->open) - 1]['names'], (string) $name, $number);
+            }
+            $this->open[count($this->open) - 1]['fresh'] = false;
         }
     }
 
-    private function endOfExpression(bool $next = false): void
+    private function endOfExpression(): void
     {
         $top = &$this->open[count($this->open) - 1];
-        $top['column'] = $top['last'] = null;
-        $top['waiting'] = [];
-        $top['between'] = false;
-        if ($next && $top['list'] !== null) {
-            $top['outer'] = $top['list'][++$top['item']] ?? self::UNKNOWN;
+        if ($top['gives']) {
+            foreach ($top['names'] as $name => $_) {
+                self::add($top['given'], (string) $name, 0);
+            }
         }
+        if ($top['places'] !== [] || $top['at'] !== null) {
+            $names = $top['names'];
+            // A value of a query that is one of the tables of another: where that puts it isn't followed. MERGE's USING calls
+            // its values what the table does
+            $value = $top['source'] !== null && $top['query'] && ($top['list'] !== null || $top['gives']);
+            if ($value && ($top['source'] !== 'USING' || $names === [] && $top['list'] === null)) {
+                $names = [self::UNKNOWN => 0] + $names;
+            }
+            if ($top['list'] !== null) {
+                $names = [is_int($top['list']) ? "\0{$top['list']} {$top['item']}" : $top['list'][$top['item']] ?? self::UNKNOWN => 0] + $names;
+            }
+            $in = $top['source'] !== null && $top['query'] && !$value ? null : $top['in'];
+            $expression = ['names' => $names, 'in' => $in, 'bracket' => $top['given'] === [] && $top['is'] !== 'CASE' ? 0 : $top['number'], 'sees' => $value ? 'brackets' : 'all'];
+            if ($top['at'] !== null) {
+                $this->expressions[$top['at']] = $expression;
+            } else {
+                $key = "{$in} {$expression['bracket']} {$expression['sees']}\0" . implode("\0", array_keys($names));
+                $top['at'] = $this->alike[$key] ??= array_push($this->expressions, $expression) - 1;
+            }
+            foreach ($top['places'] as $place) {
+                $this->places[$place] = $top['at'];
+            }
+        }
+        $top['names'] = $top['places'] = [];
+        $top['at'] = null;
+        $top['between'] = $top['fresh'] = false;
+    }
+
+    /** @return list<array{name: ?string, columns: list<string>}> */
+    private function result(): array
+    {
+        $around = $columns = $alike = [];
+        foreach ($this->expressions as $at => ['names' => $names, 'in' => $in, 'bracket' => $bracket, 'sees' => $sees]) {
+            if ($in === null) {
+                $around[$at] = [];
+            } else { // (what a bracket is in has a lower number, so it is known by now)
+                $outer = $this->expressions[$in]['names'];
+                $bracket = in_array($bracket, $outer, true) ? $bracket : 0;
+                $around[$at] = $alike["{$in} {$bracket} {$sees}"] ??= self::around($around[$in], $outer, $bracket, $sees);
+            }
+            $columns[$at] = $this->told(array_keys($around[$at] + $names));
+        }
+        $out = [];
+        foreach ($this->names as $place => $name) {
+            $out[] = $alike["{$name}?{$this->places[$place]}"] ??= ['name' => $name, 'columns' => $columns[$this->places[$place]]];
+        }
+        return $out;
+    }
+
+    /**
+     * The columns that an expression has from those around it: without what they have from its own bracket. In
+     * `(a = ? OR token = ?)` the first value isn't the token.
+     *
+     * @param array<string, int> $around
+     * @param array<string, int> $names
+     * @return array<string, int>
+     */
+    private static function around(array $around, array $names, int $bracket, string $sees): array
+    {
+        foreach ($names as $name => $from) {
+            if (($bracket === 0 || $from !== $bracket) && ($sees === 'all' || $from !== 0)) {
+                self::add($around, (string) $name, 0);
+            }
+        }
+        return $around;
+    }
+
+    /**
+     * The names as texts, and those that came after the rows in their place.
+     *
+     * @param list<int|string> $names
+     * @return list<string>
+     */
+    private function told(array $names): array
+    {
+        $told = [];
+        foreach ($names as $name) {
+            if (preg_match('/\A\0(\d+) (\d+)\z/', (string) $name, $m) === 1) {
+                $name = $this->later[(int) $m[1]][(int) $m[2]] ?? self::UNKNOWN;
+            }
+            $told[(string) $name] = (string) $name;
+        }
+        return array_values($told);
     }
 
     /** INSERT [OR …|IGNORE] INTO table [AS alias] [(columns)], then VALUES (…), (…), or SELECT …, or SET column = … */
@@ -231,73 +398,53 @@ final class SqlPlaceholders
         $i = $at + 1;
         if ($this->is($i, '(')) {
             // Either MERGE's INSERT (columns) VALUES (…), or the function INSERT(…) or REPLACE(…)
-            [$columns, $i] = $this->names($i);
-            return $this->is($i, 'VALUES') ? $this->rows($i + 1, $columns)[0] : $at;
+            [$columns, $i] = $this->names($i) ?? [[], $i];
+            return $this->is($i, 'VALUES') ? $this->rows($i + 1, $columns) : $at;
         }
         while (isset($this->types[$i]) && $this->types[$i] === 'word' && in_array(strtoupper($this->texts[$i]), self::BEFORE_TABLE, true)) {
             $i++;
         }
         for ($i++; $this->is($i, '.'); $i += 2); // schema.table
         $i += $this->is($i, 'AS') ? 2 : 0;
-        $columns = [];
-        if ($this->is($i, '(') && !$this->is($i + 1, 'SELECT') && !$this->is($i + 1, 'WITH')) {
-            [$columns, $i] = $this->names($i);
-        }
-        $this->endOfExpression();
+        [$columns, $i] = $this->names($i) ?? [[], $i];
+        $top = &$this->open[count($this->open) - 1];
+        $top['query'] = true;
+        $top['source'] = $top['in'] = null; // (WITH x AS (INSERT …): the values are stored, whatever x is used for)
         // What may come first: OUTPUT (SQL Server), OVERRIDING … VALUE (PostgreSQL)
         while (isset($this->types[$i]) && !$this->is($i, 'VALUES') && !$this->is($i + 1, '(') && !$this->is($i, 'SELECT') && !$this->is($i, 'SET') && !$this->is($i, 'WITH') && !$this->is($i, '(')) {
             $i++;
         }
         if ($this->is($i, 'VALUES') || $this->is($i, 'VALUE')) { // (MySQL has both)
-            return $this->rows($i + 1, $columns)[0];
+            return $this->rows($i + 1, $columns);
         }
-        $this->into = ['depth' => count($this->open) + ($this->is($i, '(') ? 1 : 0), 'columns' => $columns];
-        return $i - 1;
-    }
-
-    /** The values of INSERT INTO table (columns) SELECT …, … */
-    private function selected(int $i): int
-    {
-        $depth = count($this->open);
-        $this->push(list: $this->into['columns'] ?? []);
-        for ($i++; isset($this->types[$i]); $i++) {
-            if (count($this->open) === $depth + 1 && ($this->is($i, 'FROM') || $this->is($i, 'WHERE') || $this->is($i, 'UNION') || $this->is($i, 'ON') || $this->is($i, ')'))) {
-                break;
-            }
-            $i = $this->token($i);
-        }
-        $this->open = array_slice($this->open, 0, $depth);
-        $this->endOfExpression();
+        $this->clause('');
+        $top['fresh'] = true;
+        $top['into'] = $columns;
         return $i - 1;
     }
 
     /**
      * Rows of values from token $i on.
      *
-     * @param list<string> $columns
-     * @return array{int, list<array{int, int}>} the last token, and which value of its row each placeholder is in
+     * @param array<int, string>|int $columns their columns, or the place in $later where these will be
+     * @return int the last token
      */
-    private function rows(int $i, array $columns): array
+    private function rows(int $i, array|int $columns): int
     {
-        $items = [];
+        $this->clause('VALUES');
         $depth = count($this->open);
         while (true) {
             $i += $this->is($i, 'ROW') ? 1 : 0;
             if (!$this->is($i, '(')) {
-                return [$i - 1, $items];
+                return $i - 1;
             }
-            $this->push(list: $columns);
+            $this->push('VALUES', $columns);
             for ($i++; isset($this->types[$i]) && !($this->is($i, ')') && count($this->open) === $depth + 1); $i++) {
-                $before = count($this->found);
                 $i = $this->token($i);
-                for (; $before < count($this->found); $before++) {
-                    $items[] = [$before, $this->open[$depth]['item']];
-                }
             }
             $this->pop();
-            $this->endOfExpression();
             if (!$this->is($i + 1, ',')) {
-                return [$i, $items];
+                return $i;
             }
             $i += 2;
         }
@@ -309,30 +456,41 @@ final class SqlPlaceholders
         if ($this->is($i + 3, ')') && $this->types[$i + 2] !== 'mark' && $this->types[$i + 2] !== 'named') {
             return $i;
         }
-        [$end, $items] = $this->rows($i + 1, []);
+        $top = $this->open[count($this->open) - 1];
+        if ($top['into'] !== null) {
+            return $this->rows($i + 1, $top['into']);
+        }
+        $number = count($this->later);
+        $this->later[] = [];
+        $end = $this->rows($i + 1, $number);
         $at = $end + 1;
         if ($this->is($at, ')')) {
             $at += $this->is($at + 1, 'AS') ? 3 : 2;
-            if ($this->is($at, '(')) {
-                [$columns] = $this->names($at);
-                foreach ($items as [$placeholder, $item]) {
-                    $known = array_diff($this->found[$placeholder]['columns'], [self::UNKNOWN]);
-                    $this->found[$placeholder]['columns'] = [...$known, $columns[$item] ?? self::UNKNOWN];
-                }
+            $names = $this->names($at);
+            if ($names !== null) {
+                [$this->later[$number], $after] = $names;
+                $this->pop();
+                return $after - 1;
             }
         }
         return $end;
     }
 
-    /** @return array{list<string>, int} the names in the bracket at $i, and what comes after it */
-    private function names(int $i): array
+    /** @return array{array<int, string>, int}|null the names in the bracket at $i, and what comes after it; null when it isn't a list of names */
+    private function names(int $i): ?array
     {
+        if (!$this->is($i, '(')) {
+            return null;
+        }
         $names = [];
         $item = 0;
         for ($i++; isset($this->types[$i]) && !$this->is($i, ')'); $i++) {
-            $item += $this->is($i, ',') ? 1 : 0;
-            if (in_array($this->types[$i], ['word', 'quoted'], true)) {
+            if (in_array($this->types[$i], ['word', 'quoted'], true) && !isset($names[$item])) {
                 $names[$item] = $this->texts[$i];
+            } elseif ($this->is($i, ',')) {
+                $item++;
+            } else {
+                return null;
             }
         }
         return [$names, $i + 1];

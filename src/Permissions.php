@@ -576,10 +576,14 @@ final class Permissions
             $rid = (int) $rp['role_id'];
             $permsByRole[$rid][] = (string) $rp['permission_key'];
         }
+        // Not a group that is gone: a row of an earlier version, or written by hand, can still name it
+        $groups = $grRows !== [] && Schema::hasTable(self::TABLE_GROUPS) ? array_flip(array_map(intval(...), array_column(Db::table(self::TABLE_GROUPS)->get(), 'id'))) : [];
         $groupsByRole = [];
         foreach ($grRows as $gr) {
             $rid = (int) $gr['role_id'];
-            $groupsByRole[$rid][] = (int) $gr['group_id'];
+            if (isset($groups[(int) $gr['group_id']])) {
+                $groupsByRole[$rid][] = (int) $gr['group_id'];
+            }
         }
 
         $out = [];

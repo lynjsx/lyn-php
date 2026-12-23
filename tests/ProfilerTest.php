@@ -252,7 +252,7 @@ final class ProfilerTest
             ['MERGE INTO t USING (SELECT ? AS [a], ? AS [secret]) AS [s] ON (t.a = s.a) WHEN NOT MATCHED THEN INSERT ([a], [secret]) VALUES ([s].[a], ?);', 'a secret secret'],
             ['MERGE INTO t USING (VALUES (1, ?, ?), (?, ?, ?)) AS s (a, secret, b) ON t.a = s.a', 'secret b a secret b'],
             ['SELECT * FROM (VALUES (?, ?)) v', '? ?'],
-            ['SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)', 'a secret'],
+            ['SELECT * FROM (VALUES ROW(?, 1), ROW(2, ?)) AS v (a, secret)', 'a+? secret+?'],
             // Comparisons
             ['SELECT * FROM t WHERE a = 1 AND "t"."secret" = ? OR b <> ? LIMIT ? OFFSET ?', 'secret b  '],
             ['SELECT * FROM t WHERE secret IN (?, ?) AND b NOT IN (?) AND c NOT LIKE ? AND ? < d', 'secret secret b c d'],
@@ -260,10 +260,39 @@ final class ProfilerTest
             ['UPDATE t SET a = a + ?, secret = COALESCE(?, secret), b = CASE WHEN c = ? THEN ? ELSE b END WHERE LOWER(d) = ?', 'a secret b+c b d'],
             ['UPDATE t SET a = REPLACE(a, ?, ?), b = INSERT(b, 1, 2, ?), secret = ?', 'a a b secret'],
             ['SELECT * FROM t WHERE LOWER(?) = secret', 'secret'],
-            ['SELECT * FROM t WHERE CAST(? AS TEXT) = secret', 'TEXT+secret'],
+            ['SELECT * FROM t WHERE CAST(? AS TEXT) = secret', 'secret+TEXT'],
             ['SELECT ?, secret FROM t WHERE x->>\'a\' = ? AND data ?? \'k\' AND e = ?', ' x e'],
             // Texts and comments with question marks in them
             ["SELECT '?', \"a?\", `b?` FROM t WHERE a = \$\$ ? \$\$ AND b = \$x\$ ? \$\$ \$x\$ AND c = ? /* ? */ -- ?", 'c'],
+            // All columns of the expression, on both sides
+            ['SELECT * FROM t WHERE (secret, a) = (?, ?) AND b = ?', 'secret+a secret+a b'],
+            ['SELECT * FROM t WHERE (a, secret) IN ((?, ?), (?, ?))', 'a+secret a+secret a+secret a+secret'],
+            ['UPDATE t SET (secret, a) = ROW(?, ?), b = ?', 'secret+a secret+a b'],
+            ["SELECT * FROM t WHERE COALESCE(secret, '') = ? AND ? = COALESCE(b, secret, 'x')", 'secret b+secret'],
+            ['SELECT * FROM t WHERE ? = LOWER(t.secret) OR ? = b', 'secret b'],
+            ['SELECT * FROM t WHERE secret || a = ? AND ? IN (b, secret)', 'secret+a b+secret'],
+            ['SELECT * FROM t WHERE (a = ? OR secret = ?) AND NOT (secret = 1 AND a = 2) AND b = ?', 'a secret b'],
+            ['SELECT * FROM t WHERE secret IS NOT DISTINCT FROM ? AND SUBSTRING(secret FROM ? FOR 2) = b', 'secret b+secret'],
+            ['SELECT * FROM t WHERE ? = (SELECT secret FROM u WHERE id = ? LIMIT 1) AND a = ?::text', 'secret id a'],
+            ['SELECT ARRAY[?], b FROM t WHERE secret && ARRAY[?] AND ARRAY[?, 1] = a AND secret = ANY(ARRAY[?])', ' secret a secret'],
+            ['UPDATE t SET a = ARRAY[?], secret = ARRAY[b, ?]', 'a secret+b'],
+            ['SELECT * FROM t WHERE CASE secret WHEN ? THEN 1 WHEN ? THEN ? ELSE ? END = b', 'b+secret b+secret b b'],
+            ['SELECT * FROM t WHERE CASE ? WHEN 1 THEN 2 WHEN secret THEN a END = b', 'b+secret'],
+            ['SELECT CASE WHEN secret = ? AND c = ? THEN b WHEN c = ? THEN ? END, CASE a WHEN 1 THEN 2 WHEN ? END FROM t', 'secret c c  a'],
+            ['SELECT 1 WHERE ' . implode(' || ', array_map(static fn (int $i): string => "c{$i}", range(1, 60))) . ' = ?', implode('+', array_map(static fn (int $i): string => "c{$i}", range(1, 50))) . '+?'],
+            // Every SELECT that an INSERT stores
+            ['INSERT INTO t (a, secret) SELECT ?, ? UNION SELECT ?, ? INTERSECT SELECT ?, ?', 'a secret a secret a secret'],
+            ['INSERT INTO t (a, secret) (SELECT ?, ?) UNION ALL ((SELECT ?, ?)) ORDER BY 1 LIMIT ?', 'a secret a secret '],
+            ['INSERT INTO t (a, secret) SELECT u.*, ? FROM u', '?'],
+            ['INSERT INTO t (a, secret) SELECT 1, 2 * ? FROM u ON CONFLICT (a) DO UPDATE SET b = ?', 'secret b'],
+            ['INSERT INTO t (a, secret) (VALUES (?, ?))', 'a secret'],
+            // A table made on the spot: where its values go isn't followed
+            ['INSERT INTO t (a, secret) WITH u AS (SELECT ? AS x, ? AS y WHERE n = ?), v AS (SELECT 1) SELECT x, ? FROM u', '?+x ?+y n secret'],
+            ['INSERT INTO t (a, secret) WITH u (x, secret) AS (VALUES (?, 1)) VALUES (?, ?)', 'x+secret+? a secret'],
+            ['UPDATE t SET secret = v.x FROM (SELECT ? AS x FROM w WHERE n = ?) v WHERE t.id = ?', '?+x n id'],
+            ['SELECT COUNT(*) FROM (SELECT * FROM t WHERE a = ? AND secret = ?) AS s JOIN unnest(?) AS token ON b = ?', 'a secret token b'],
+            ['WITH secrets AS (INSERT INTO t (a, secret) VALUES (?, ?) RETURNING id), d AS (UPDATE t SET a = ?, secret = ? WHERE b = ?) SELECT 1', 'a secret a secret b'],
+            ['MERGE INTO t USING (SELECT 1 AS b, ?) AS s ON (t.a = s.a) WHEN MATCHED THEN UPDATE SET c = ?', '? c'],
             // Named ones
             ['INSERT INTO t (a, secret) VALUES (1, :v) ON CONFLICT DO UPDATE SET n = :n::int', ':v=secret :n=n'],
             [')) ] END , ? (', ''],
@@ -276,8 +305,15 @@ final class ProfilerTest
         // In MySQL \' doesn't end a text, elsewhere it does: the number of values tells which it is
         Assert::same([['b']], array_column(\Lyn\Dev\SqlPlaceholders::columns("INSERT INTO t (a, b) VALUES ('x\\', ?)", 1), 'columns'));
         Assert::same([['secret']], array_column(\Lyn\Dev\SqlPlaceholders::columns("INSERT INTO t (a, b, secret) VALUES ('x\\'?', 2, ?)", 1), 'columns'));
+        foreach ([1, 2, 3] as $times) {
+            Assert::same([['secret']], array_column(\Lyn\Dev\SqlPlaceholders::columns("UPDATE t SET a = '" . str_repeat("it\\'s ?", $times) . "', secret = ?", 1), 'columns'), "{$times} of \\'");
+        }
         // Another number of values than placeholders: nothing is said
         Assert::same([['?'], ['?'], ['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns('SELECT 1 WHERE a = ?', 3), 'columns'));
+        // A text that doesn't end: it began somewhere else than it looks
+        foreach (["SELECT 1 # it's\n WHERE a = ?", 'SELECT 1 WHERE $x$ = $y$ AND a = ?'] as $sql) {
+            Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($sql, 1), 'columns'), $sql);
+        }
         // Many values; and a statement that is too long to be read
         $many = \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . implode(', ', array_fill(0, 5_000, '(?, ?)')) . " -- '" . str_repeat('x', 50_000), 10_000);
         Assert::same([10_000, ['a'], ['secret']], [count($many), $many[9_998]['columns'], $many[9_999]['columns']]);
@@ -293,14 +329,30 @@ final class ProfilerTest
         \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . rtrim(str_repeat('(?,?),', $rows), ','), 2 * $rows);
         $used = memory_get_peak_usage() - $before;
         Assert::true(!$measured || $used < 24 * 1024 * 1024, "{$used} bytes");
-        // Brackets that nobody closes, or closes twice: nothing is known then, and it takes no time
+        // Brackets that nobody closes: nothing is known then
+        $length = $measured ? 190_000 : 5_000;
         foreach (['(' => '(', 'VALUES (' => '(', 'CASE ' => 'CASE ', 'x' => '[x'] as $start => $part) {
-            $since = hrtime(true);
-            Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($start . str_repeat($part, (int) (($measured ? 190_000 : 5_000) / strlen($part))) . ' ?', 1), 'columns'), $part);
-            Assert::true(!$measured || hrtime(true) - $since < 2e9, $part);
+            Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($start . str_repeat($part, intdiv($length, strlen($part))) . ' ?', 1), 'columns'), $part);
         }
+        // Nor do these take long: a request waits for them
+        $names = implode(',', array_map(static fn (int $i): string => "b{$i}=?", range(1, $measured ? 20_000 : 200)));
+        foreach ([
+            '(' => '', 'CASE ' => '', '[x' => '', '? ' => '', '? a ' => '', ':a' => '', 'INSERT(' => '', 'INSERT(a ' => '', 'REPLACE(a,' => '', 'INSERT INTO t OUTPUT a ' => '', '$a ' => '', '(?)' => '',
+            'VALUES (?),' => '', '(VALUES (?)) AS s (a) ' => '', 'CASE a WHEN ? END ' => '', 'UNION SELECT ?, ? ' => 'INSERT INTO t (a, b) SELECT 1, 2 ', '?,' => str_repeat('a = (', 490), 'b' => str_repeat('? ', 40_000),
+        ] as $part => $start) {
+            self::soon($start . str_repeat($part, intdiv($length, strlen($part))), $measured);
+        }
+        self::soon(implode('', array_map(static fn (int $i): string => "a{$i} = (", range(1, 490))) . $names, $measured);
+        self::soon(implode(' ', array_map(static fn (int $i): string => "\$a{$i}\$", range(1, $measured ? 20_000 : 200))), $measured);
         Assert::same([['a'], ['secret']], array_column(\Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES (? END], ?)', 2), 'columns'));
         Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns("UPDATE t SET a = '" . str_repeat('x', 200_000) . "', secret = ?", 1), 'columns'));
+    }
+
+    private static function soon(string $sql, bool $measured): void
+    {
+        $since = hrtime(true);
+        \Lyn\Dev\SqlPlaceholders::columns($sql, substr_count($sql, '?'));
+        Assert::true(!$measured || hrtime(true) - $since < 1e9, substr($sql, 0, 40) . ' took ' . (hrtime(true) - $since) / 1e9 . ' s');
     }
 
     /** The values that Studio gets to see. */
@@ -318,5 +370,20 @@ final class ProfilerTest
         Assert::same([':v' => $mask, ':n' => 'shown'], $values('INSERT INTO t (secret, n) VALUES (:v, :n)', [':v' => self::SECRET, ':n' => 'shown']));
         Assert::same(['v' => $mask, 'n' => 'shown'], $values('UPDATE t SET secret = :v WHERE n = :n', ['v' => self::SECRET, 'n' => 'shown']));
         Assert::same([$mask, 3], $values('SELECT 1', [self::SECRET, 3]), 'values without a placeholder');
+        Assert::same([$mask, 'shown'], $values("SELECT * FROM t WHERE COALESCE(token, '') = ? AND b = ?", [self::SECRET, 'shown']));
+
+        // A long statement is kept in part, and says so; a secret in it is taken out before that
+        $sql = fn (string $sql): string => $this->record('{"password":' . json_encode(self::SECRET) . '}', ['content-type' => 'application/json'],
+            queries: [['connection' => 'default', 'sql' => $sql, 'bindings' => [], 'durationMs' => 0.1, 'rows' => 0, 'time' => 0.0]])['queries'][0]['sql'];
+        $x = static fn (int $times): string => str_repeat('x', $times);
+        $note = '… (cut at 100,000 characters)';
+        foreach ([
+            'as long as it may be' => ['é' . $x(99_999), 'é' . $x(99_999)],
+            'one more' => ['é' . $x(100_000), 'é' . $x(99_999) . $note],
+            'four bytes each' => [str_repeat('😀', 300_000), str_repeat('😀', 100_000) . $note],
+            'a secret at the end' => [$x(99_990) . self::SECRET . "\xFFyz", $x(99_990) . $mask . "\u{FFFD}y{$note}"],
+        ] as $what => [$long, $kept]) {
+            Assert::true($sql($long) === $kept, $what); // (not same(): it would print them)
+        }
     }
 }

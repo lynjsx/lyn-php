@@ -1172,9 +1172,10 @@ TEXT;
     private function handleScheduleRun(array $args): int
     {
         [$positional, $flags] = $this->parseArgs($args);
+        $id = isset($flags['studio']) ? \Lyn\Dev\TaskRuns::take($flags['studio']) : null; // Studio's Run now: one task, and its result in this file
         $project = $this->bootScheduleProject($positional[0] ?? null);
-        if (isset($flags['studio']) && $project !== null) {
-            \Lyn\Dev\TaskRuns::child($project, $flags['studio']); // Studio's Run now: one task, and its result in this file
+        if ($id !== null && $project !== null) {
+            \Lyn\Dev\TaskRuns::child($project, $flags['studio'], $id);
             return 0;
         }
         $results = \Lyn\Schedule\Schedule::runDue();

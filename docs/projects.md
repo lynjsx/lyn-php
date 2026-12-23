@@ -92,6 +92,10 @@ the roles before the groups. Rows that an earlier version stored for such ids no
 removed when a new role gets the id. The Admin Console's Access Control no longer makes its tables when it is opened,
 only with the first change; `Permissions::ensureTables()` in a migration or `app/boot.php` makes them earlier.
 
+**Redirects with a space in front (lyn-php 0.14).** `Page::redirect(' /inside')` now throws like a URL of another host,
+because browsers drop the space: `trim()` a target that comes from a form. `Lyn\Auth`'s account lists give `id` from the
+configured id column, also when the table has another column called `id`.
+
 **While you develop (lyn-php 0.14).** Studio's new **Activity** tab shows sent mail and scheduled tasks, so in
 development the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio`; in production nothing is
 ([what is kept](studio.md#what-is-kept-for-these-pages)). `lyn serve` ends with a message when its port is taken. Two processes that migrate the same folder on one machine no longer run a migration

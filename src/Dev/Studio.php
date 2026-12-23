@@ -369,10 +369,14 @@ final class Studio
         $entries = $this->profiler->entries();
         $errorCount = count(array_filter($entries, static fn (array $e): bool => ($e['status'] ?? 200) >= 500 || !empty($e['error'])));
 
+        // With the database down the rest is still worth showing; what is wrong with it is said where its tables are
         $tables = [];
         $dbConnected = Db::hasConnection();
-        if ($dbConnected) {
-            $tables = Schema::tables();
+        $driver = $dbConnected ? Db::connections()['default'] ?? null : null;
+        try {
+            $tables = $dbConnected ? Schema::tables() : [];
+        } catch (Throwable) {
+            $dbConnected = false;
         }
 
         return Response::json([
@@ -387,7 +391,7 @@ final class Studio
             'endpointsCount' => count($routes->endpoints()),
             'serverFunctionsCount' => count($serverFns),
             'dbConnected' => $dbConnected,
-            'dbDriver' => $dbConnected ? Db::driver() : null,
+            'dbDriver' => $driver,
             'tablesCount' => count($tables),
             'recentRequests' => count($entries),
             'recentErrors' => $errorCount,
@@ -796,7 +800,7 @@ final class Studio
 
         $stats = Queue::stats();
         $masked = static function (array $row): array {
-            foreach (['error', 'error_message', 'trace'] as $key) {
+            foreach (['error', 'error_message', 'trace', 'message'] as $key) {
                 if (is_string($row[$key] ?? null)) {
                     $row[$key] = Mask::secrets($row[$key]);
                 }

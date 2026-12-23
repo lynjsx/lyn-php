@@ -115,14 +115,14 @@ Unknown action: `404 {"error":"Unknown studio endpoint"}`. Studio is off in prod
 | `env/reveal` | mutation | `{key}` | `404` for a key `.env` didn't load |
 | `db/connections` | read | | |
 | `db/tables` | read | query `connection?` | |
-| `db/rows` | read | query `table`, `page` (1), `perPage` (25, max 100), `connection?` | `400` not connected, `404` unknown table |
-| `db/query` | mutation | `{sql, allowWrite?: bool, connection?}` | `400` not connected or no SQL; `403` for anything but a single read-only SELECT without `allowWrite`: `Not run, because <why>. To run it anyway, enable "Allow write queries"` |
+| `db/rows` | read | query `table`, `page` (1), `perPage` (25, max 100), `connection?` | `400` not connected, `404` unknown table, `500` a table that is there but can't be read |
+| `db/query` | mutation | `{sql, allowWrite?: bool, connection?}` | `400` not connected or no SQL; `403` for anything but a single read-only SELECT without `allowWrite`: `Not run, because <why>. To run it anyway, enable "Allow write queries"`; an error of the statement: see [below](#errors-of-the-database) |
 | `migrations` | read | query `connection?` | |
-| `migrations/run` | mutation | `{connection?}` | `400` not connected |
-| `migrations/rollback` | mutation | `{connection?}` (the last batch) | `400` not connected |
+| `migrations/run` | mutation | `{connection?}` | `400` not connected; an error of a migration: see [below](#errors-of-the-database) |
+| `migrations/rollback` | mutation | `{connection?}` (the last batch) | as `migrations/run` |
 | `queue` | read | | |
 | `queue/work` | mutation | `{queue?, maxJobs? (25, max 100)}` | `400` not connected |
-| `queue/retry` | mutation | `{id}` or `{all: true}` | `400` without either, `404` no failed job has this id |
+| `queue/retry` | mutation | `{id}` or `{all: true}` | `400` not connected or without either, `404` no failed job has this id |
 | `queue/forget` | mutation | `{id}` or `{all: true}` | as `queue/retry` |
 | `live` | studio call | | |
 | `live/send` | mutation | `{channel, payload? (JSON text)}` | `400` without channel; `422` when the payload isn't JSON or is longer than 64 KiB, the channel is a pattern, the port's own publish refuses the name, or channels carry no payload here |
@@ -175,9 +175,34 @@ missing, `null` or an empty text; the number `0` is an id.
   `Lyn\Dev\Mask`), of refusals (`4xx`) as well as failures, before the message is cut at 1,000 characters: what is
   between `scheme://` and the last `@` of an address, also of one that can't be parsed (`redis://app:S3cr/et@1@host`);
   the same without a scheme, user and password together (`app:S3cr/et@1@host` → `••••••••@host`; `ann@x.example` has no
-  colon before its `@`, and stays); the values of `password=`, `passwd=` and `pwd=`; the values of the settings the port
-  knows to be secret (`.env`), when they have 4 characters or more. Each becomes `••••••••` (eight U+2022). An address
-  ends at the first white space. The errors of jobs in `queue` are masked too, but not cut.
+  colon before its `@`, and stays; so does `{"id":7,"to":"ann@x.example"}`: a colon after a closing quote separates a name
+  and a value, not a user and a password, but `{"url":"app:s3cret@host"}` is masked); the values of `password=`, `passwd=` and `pwd=`; the values of the settings the port
+  knows to be secret (`.env`), when they have 4 characters or more (not `PWD`,
+  `OLDPWD`, `SSH_AUTH_SOCK`, nor a value that is the absolute path of a folder: the app's own is in every message that
+  names a file). Each becomes `••••••••` (eight U+2022). An address
+  ends at the first white space. The errors of jobs in `queue` and the `message` of
+  their progress are masked too, but not cut.
+
+#### Errors of the database
+
+- **Not connected** is `400 {"error":"Database is not connected"}`: the app registered no database (for `queue*`: the
+  jobs' own store has none). It goes for `db/rows`, `db/query`, `migrations/run`, `migrations/rollback`, `queue/work`,
+  `queue/retry` and `queue/forget`, before the other fields are looked at. A database that is registered but **can't be
+  reached** is another thing: `500` with the masked message, for these and for the reads, except where the shape has a
+  place for it (`overview`, below, and `error`).
+- **An error of the statement itself** (a typing mistake in `db/query`, a migration whose SQL is refused) is `500` with the
+  database's masked message in lyn-php, which doesn't tell the two apart. A port whose driver does may answer `422` for
+  the statement's own error, with the same message. It never answers `422` for a database that can't be reached. The page
+  shows the message of either, so a port's test should accept only the one its port sends.
+- A migration that fails: those that ran before it in the same call stay, and are in the journal.
+- `db/rows` of a table that is listed but can't be read (a view whose table is gone, no permission) is `500` with the
+  message, never `404` and never an empty list. `404` is only for a name that isn't in the list.
+- **`overview` never fails because of the database.** It is the first thing Studio asks for, and with a `500` the page
+  shows nothing at all, not even Diagnostics. When the database can't be reached it is `200` with `dbConnected: false`,
+  `dbDriver` from the settings (no connection is needed for it), `tablesCount: 0`, and everything else as always. `null`
+  is `dbDriver` without a database. The app itself must be able to start: lyn-php's `Db::register()` opens nothing until
+  the first query.
+- What failed to open once is tried again at the next request, also in a server that keeps running.
 
 Texts of the errors of Activity and the connections, the same in every port:
 
@@ -375,6 +400,9 @@ diagnostics = {
 - `impersonation.accounts`: up to 50, each the account without its password. It and `currentUser` (the `user` of a
   profiler entry too) carry `id`, also where the app calls that column something else: the page finds the signed-in account
   in the list by it, and names someone without a name or email `#7`.
+- **Several id columns**: `id` is the value of the column the app finds accounts by (lyn-php: `Auth`'s `idColumn`), also
+  when the table has another column called `id`; `impersonation/start` with that value finds the same account. In
+  `db/query`, of two columns with one name (`SELECT u.*, o.*`) a row has the last one: rename one with `AS`.
 - `db/tables`: a table that can't be read has `rows: null`, no columns and `error`; the others are still listed. Every
   name works: `order-items`, `select`, one with a quote or an emoji.
 - `db/rows`, `db/query`: a binary value is a text that says so; a whole number past 2^53 is a text (JavaScript would
@@ -384,9 +412,19 @@ diagnostics = {
 - `cache`: keys only, never values; at most 200.
 - `profiler`: newest first, at most 50 queries each. Secrets are redacted wherever they are: headers, parameters,
   bodies (also cut off or invalid ones) and the positional arguments of server functions, by the parameter's name.
-  A query's `bindings` are hidden by the column they are stored in or compared with. In an INSERT, count the values
-  of the row, not the placeholders: in `INSERT INTO t (a, secret, b) VALUES (1, ?, ?)` the first `?` is `secret`'s.
-  When the statement doesn't name the column (`INSERT INTO users VALUES (?, ?)`), no text is shown.
+  A query's `bindings` are hidden by the column they are stored in or compared with:
+  - In an INSERT, count the values of the row, not the placeholders: in `INSERT INTO t (a, secret, b) VALUES (1, ?, ?)`
+    the first `?` is `secret`'s. The same for each `SELECT` of `INSERT ... SELECT ?, ? UNION SELECT ?, ?`, also with a
+    `WITH` before it.
+  - A value belongs to **every** column of its comparison, on both sides and inside functions: `COALESCE(secret, '') = ?`,
+    `? = secret`, `secret = ANY(ARRAY[?])`. It is hidden when one of them is secret. `(secret, a) = (?, ?)` goes by
+    position.
+  - **When unsure, hide.** Where no column is named (`INSERT INTO users VALUES (?, ?)`), can't be told
+    (`INSERT INTO t (a, b) SELECT u.*, ?`), or the statement can't be read to its end (an unclosed quote), no text is shown.
+  - Any statement is read in under a second and little memory: thousands of placeholders, brackets in brackets, 200 KB in
+    one text. Past a port's own limit, don't read it and show no text.
+  - `sql` is kept up to 100,000 characters, after secrets were taken out. A longer one ends with
+    `… (cut at 100,000 characters)`: it is in the text, there is no field for it.
 - `diagnostics.checked` has one row for each of the `files`, and one for any other file a problem names (`lyn.json`), most
   errors first, then most warnings, then by file. `file` is the same text as in `problems`, so that the page can compare
   them, and the numbers are those of `problems`. `severity` missing is `error`. A port whose check gives no warnings sends
@@ -545,6 +583,8 @@ not send on (`1e400`, too many levels) is `422` `"payload" isn't valid JSON` as 
 - `problem`: why the scheduler can't run it (its expression can't be read, it is switched off), else `null`. `nextRun`
   is `null` then. One bad task never breaks the list, and Run now still runs it, except one that is switched off:
   `skipped` with that text.
+- The scheduler goes on in the same way: a task of which it can't tell whether it may run (its condition or its lock asks
+  a cache that is down, its expression can't be read) is reported as `failed`, and the other tasks of that minute run.
 - `running`: whether a run is going on now; `null` when the port can't know.
 - `lastRun`: the last run that **ended**, by the scheduler or by Run now. A skip doesn't replace it. `null`: none is
   known. A failed run always has an `error` (`The task failed` where it gave none), one that `ran` never. A run whose
@@ -557,12 +597,17 @@ not send on (`1e400`, too many levels) is `422` `"payload" isn't valid JSON` as 
     `schedulesNote` says so;
   - one of Run now's own for each task, so that a second Run now of the same task is `skipped`. The scheduler doesn't
     look at it.
+- A run that crashes gives back the locks **it** took, and only those: one that was `skipped` leaves the other run's
+  alone. A lock the system frees with the process does this by itself, if programs the task started don't inherit it
+  (close-on-exec). A lock that is a row or a key needs a mark of its run.
 - It runs as from the scheduler: no signed-in user, no session, no request. Leaving the page doesn't cancel it. A
   transaction it left open is rolled back.
 - A server that handles one request at a time, or whose task could end it (`exit`), runs it in **a process of its own**,
   the scheduler's own command with the task's id: same program, environment and folder. A process that ends without a
   result is `failed`, `The task ended its process (exit code 1)`. It must not inherit the server's listening socket,
   whatever its number is: a restarted dev server would find its port taken while the task runs.
+- An app may start more slowly than Studio waits. What tells the process which task to run must stay until the process has
+  read it or has ended: `running` means that the task will run.
 - The answer is `200` in all of these:
   - `ran`: `ok: true`;
   - `failed`: `ok: false`, `error` is its message (`The task failed` where the port has none), never a `500`;
@@ -707,6 +752,12 @@ These hold for both APIs, and lyn-php has a test for each:
   `website`, `imageUrl`, `studioUrl`, the Admin prefix and an item's `path`. Browsers leave tabs and line breaks out of an
   address, so `/<tab>/other.example` is `//other.example`, another site. The pages show such a text, and never make it a
   link, an image or a place to go; without a valid Admin prefix they go to `/` after signing in or out.
+- **An address with a space or a control character in front counts as another site's**, for the framework's own redirects
+  too (lyn-php: `Page::redirect()`), as does one with a control character anywhere: browsers
+  drop them, so ` //other.example`, `\x01//other.example` and `/<tab>/other.example` all go to `other.example`. Don't trim
+  and look again: refuse it, also when what follows is a path (` /inside`), unless the call says that other sites are
+  meant (`external: true`). A control character is refused in every case. In the browser,
+  `new URL()` decides, never a comparison of the text's beginning.
 - **Text is text.** The page escapes every value it shows, whatever its type. Only `text`, `api/docs` and what this
   document calls HTML are inserted as they are: never put data in them.
 - **An answer is always valid JSON.** Bytes that aren't UTF-8 (a table's old data, a file's name) are replaced, not
@@ -1003,6 +1054,8 @@ rbac/inspect = {
 - `users` lists the first 200 accounts. Saving a group sends all its `memberIds`, those that aren't listed too.
 - `rbac/inspect`: `permissions` is everything the user may do; a role's `sources` say where it comes from
   (`direct assignment`, `group: Desk`). `user` has only these fields: the row may hold secrets.
+- A role's `groupIds` name only groups that exist, and `groupCount` counts those: rows that a deleted group left behind
+  aren't sent. The same for `roleIds` of a group.
 
 Permission `sources[].kind`: `jsx_tag`, `jsx_component`, `jsx_flow`, `component_body`, `component_attr`, `custom`.
 
@@ -1092,6 +1145,12 @@ the Access Control tab without `rbac` and the Docs tab, button and sidebar witho
      the fake mailer; with a read-only folder (the mail still goes out);
    - a mail of 12 MB of bytes that aren't UTF-8 in a process with little memory left: sent, kept in part, and the process
      goes on;
+   - the database is down: `overview` is `200` (shape and values as [above](#errors-of-the-database)), and works again when the
+     database is back, without a restart; `db/query` and `migrations/run` are `500`;
+   - an app that takes longer to start than Studio waits (the task still runs, once), a task that crashes while a program
+     it started goes on (it can run again), a condition that throws next to a task that is due (it runs);
+   - `db/query` with a mistake, `db/rows` of a view whose table is gone, `queue/retry` without a database;
+   - the masking examples above, one by one, and the profiler's statements, each with a secret and a plain column;
    - a second connection: its rows and not the default's, no `COUNT` sent, `migrations` leaves it unchanged, a write
      refused there too, and `migrations/run` and `rollback` leave the default's tables, rows and journal as they were,
      also a migration that makes the queue's tables on one connection after the other.

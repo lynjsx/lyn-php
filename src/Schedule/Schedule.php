@@ -68,7 +68,8 @@ final class Schedule
     }
 
     /**
-     * Executes every task due at `$at`, honoring `withoutOverlapping()` locks.
+     * Executes every task due at `$at`, honoring `withoutOverlapping()` locks. A task of which that can't be told (its
+     * condition asks a cache that is down) is `failed`, and the others run.
      *
      * The locks are `flock()` locks on files in `$lockDir` (default: a folder of this user's in the system temp dir), held while the task
      * runs and released by the OS if the process dies, so a crash never leaves a stale lock behind. They only
@@ -79,11 +80,27 @@ final class Schedule
      */
     public static function runDue(?DateTimeInterface $at = null, ?string $lockDir = null): array
     {
-        return array_map(static fn (Task $task): array => self::runTask(
-            $task,
-            $lockDir,
-            static fn (): bool => !$task->oneServer || self::claimMinute($task, $at),
-        ), self::due($at));
+        $results = $due = [];
+        foreach (self::$tasks as $i => $task) { // (all are asked first: a long one must not make the next miss its minute)
+            try {
+                if ($task->isDue($at)) {
+                    $due[$i] = $task;
+                }
+            } catch (Throwable $e) {
+                $results[$i] = self::result($task, 'failed', 0.0, $e->getMessage());
+            }
+        }
+        foreach ($due as $i => $task) {
+            $results[$i] = self::runTask($task, $lockDir, static fn (): bool => !$task->oneServer || self::claimMinute($task, $at));
+        }
+        ksort($results);
+        return array_values($results);
+    }
+
+    /** @return array{name: string, expression: string, status: 'ran'|'skipped_lock'|'skipped_server'|'failed', durationMs: float, error: ?string} */
+    private static function result(Task $task, string $status, float $ms = 0.0, ?string $error = null): array
+    {
+        return ['name' => $task->name, 'expression' => $task->expression, 'status' => $status, 'durationMs' => round($ms, 2), 'error' => $error];
     }
 
     /**
@@ -104,13 +121,7 @@ final class Schedule
      */
     private static function runTask(Task $task, ?string $lockDir, \Closure $claim): array
     {
-        $result = static fn (string $status, float $ms = 0.0, ?string $error = null): array => [
-            'name' => $task->name,
-            'expression' => $task->expression,
-            'status' => $status,
-            'durationMs' => round($ms, 2),
-            'error' => $error,
-        ];
+        $result = static fn (string $status, float $ms = 0.0, ?string $error = null): array => self::result($task, $status, $ms, $error);
         $lock = null;
         if ($task->preventOverlap) {
             try {
@@ -177,7 +188,7 @@ final class Schedule
             @mkdir($dir, 0775, true);
         }
         $file = rtrim($dir, '/\\') . '/' . sha1($name) . '.lock';
-        $fp = @fopen($file, 'c+b');
+        $fp = @fopen($file, 'c+be'); // (e: a program that the task starts doesn't get the lock, and can't keep it when the task crashes)
         if ($fp === false) {
             // Reported as a failure: skipping it as "already running" would hide it on every run
             throw new RuntimeException("Cannot open schedule lock file {$file}");

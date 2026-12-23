@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Tests;
 
 use DateTimeImmutable;
+use Lyn\Cache\Cache;
 use Lyn\Cli\Application;
 use Lyn\Db\Db;
 use Lyn\Queue\Queue;
@@ -19,6 +20,7 @@ final class ScheduleTest
         try {
             $this->testCronExpression();
             $this->testTasksOverlapAndQueueDispatch();
+            $this->testOneTaskDoesNotStopTheOthers();
             $this->testCliScheduleCommands();
         } finally {
             Schedule::reset();
@@ -107,6 +109,40 @@ final class ScheduleTest
                 @unlink($f);
             }
             @rmdir($lockDir);
+        }
+    }
+
+    /** A cache or a lock that can't be asked is one task's problem: the others run, and it is said */
+    private function testOneTaskDoesNotStopTheOthers(): void
+    {
+        Schedule::reset();
+        $dir = sys_get_temp_dir() . '/lyn-no-locks-' . bin2hex(random_bytes(4));
+        file_put_contents($dir, 'a file, so no lock can be made in it');
+        Cache::useRedis('redis://127.0.0.1:1/0');
+        $ran = [];
+        $run = static function (string $name) use (&$ran): \Closure {
+            return static function () use (&$ran, $name): void {
+                $ran[] = $name;
+            };
+        };
+        try {
+            Schedule::call($run('first'), 'first');
+            Schedule::call($run('condition'), 'condition')->when(static fn (): bool => Cache::increment('runs') < 100);
+            Schedule::call($run('server'), 'server')->onOneServer();
+            Schedule::call($run('lock'), 'lock')->withoutOverlapping();
+            Schedule::call($run('typo'), 'typo')->expression = 'not a cron';
+            Schedule::call($run('never'), 'never')->monthlyOn(1)->when(static fn (): bool => throw new RuntimeException('not asked'));
+            Schedule::call($run('last'), 'last');
+            $results = array_column(Schedule::runDue(new DateTimeImmutable('2026-12-16 09:01:00 UTC'), $dir), null, 'name');
+            Assert::same(['first', 'last'], $ran);
+            Assert::same(['first' => 'ran', 'condition' => 'failed', 'server' => 'failed', 'lock' => 'failed', 'typo' => 'failed', 'last' => 'ran'], array_map(static fn (array $r): string => $r['status'], $results), 'in the order of the tasks');
+            foreach (['condition', 'server', 'lock', 'typo'] as $name) {
+                Assert::true((string) $results[$name]['error'] !== '', "{$name} says why");
+            }
+        } finally {
+            unlink($dir);
+            Cache::reset();
+            Schedule::reset();
         }
     }
 

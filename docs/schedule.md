@@ -37,7 +37,7 @@ Expressions follow Vixie cron (the cron in most Linux distributions):
 
 ## Overlap Locks
 
-`withoutOverlapping()` takes an `flock()` lock on a file in this user's own folder in the system temp directory (`/tmp/lyn-<uid>`, or `Schedule::setLockDir()`) for as long as the task runs. If the process dies, the operating system frees the lock, so a crash never blocks the task; the TTL argument is no longer needed and is ignored.
+`withoutOverlapping()` takes an `flock()` lock on a file in this user's own folder in the system temp directory (`/tmp/lyn-<uid>`, or `Schedule::setLockDir()`) for as long as the task runs. If the process dies, the operating system frees the lock, also when a program that the task started goes on, so a crash never blocks the task; the TTL argument is no longer needed and is ignored.
 
 These locks only work between schedulers on the same host.
 
@@ -51,6 +51,10 @@ Schedule::call(fn () => send_daily_digest(), 'daily-digest')
 ```
 
 If the cache can't be reached, the task fails and says so; it doesn't run twice. A task that takes longer than its interval can still overlap with itself on another server: for `withoutOverlapping()` across hosts, point `Schedule::setLockDir()` at a shared filesystem whose `flock()` works across hosts (many NFS setups don't).
+
+## When a Task Fails
+
+One task doesn't stop the others of its minute. That goes for a task that throws, and for one of which it can't be told whether it is due: a `when()` or `skip()` condition that throws (it asks a cache that is down), or an expression that can't be read. `lyn schedule:run` reports it as failed with the message.
 
 ## Trying a Task
 

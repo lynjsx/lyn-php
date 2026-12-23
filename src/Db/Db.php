@@ -238,7 +238,12 @@ final class Db
         if (!isset(self::$connections[$name])) {
             if (isset(self::$configs[$name])) {
                 $cfg = self::$configs[$name];
-                return self::connect($cfg['dsn'], $cfg['username'], $cfg['password'], $cfg['options'], $name, $cfg['wal']);
+                try {
+                    return self::connect($cfg['dsn'], $cfg['username'], $cfg['password'], $cfg['options'], $name, $cfg['wal']);
+                } catch (\Throwable $e) {
+                    self::$configs[$name] = $cfg; // still registered: a worker tries again when the server is back
+                    throw $e;
+                }
             }
             throw new RuntimeException("Database connection '{$name}' is not configured. Call Db::connect() or Db::register() first.");
         }

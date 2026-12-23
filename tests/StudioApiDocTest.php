@@ -548,6 +548,7 @@ final class StudioApiDocTest
                 ['impersonation/start', [], 400], ['impersonation/start', ['id' => 999], 404], ['impersonation/start', ['id' => []], 422],
                 ['env/reveal', ['key' => 'NOT_THERE'], 404], ['env/reveal', ['key' => ['a']], 422],
                 ['db/rows?table=nope', null, 404], ['db/query', ['sql' => ' '], 400], ['db/query', ['sql' => 'DELETE FROM users'], 403],
+                ['db/query', ['sql' => 'SELECT nope FROM users'], 500],
                 ['db/query', ['sql' => 'DELETE FROM users', 'allowWrite' => 'yes'], 422],
                 ['queue/retry', [], 400], ['queue/retry', ['id' => 99999], 404], ['queue/retry', ['id' => 'abc'], 422], ['queue/forget', [], 400], ['queue/forget', ['id' => 99999], 404],
                 ['live/send', [], 400, 'A channel is required'], ['live/send', ['channel' => 'orders', 'payload' => '{oops'], 422, '"payload" isn\'t valid JSON'],
@@ -607,7 +608,7 @@ final class StudioApiDocTest
     private static function theRulesAreThere(): void
     {
         $doc = (string) preg_replace('/\s+/', ' ', self::doc());
-        foreach (['**Numbers are JSON numbers**', '**`website` is an `http:` or `https:` URL or `null`.**', '**Ids are numbers or texts**', 'runs code from a repository', "**Slugs are unique**", 'the kind `admin_rpc`'] as $rule) {
+        foreach (['**Numbers are JSON numbers**', '**`website` is an `http:` or `https:` URL or `null`.**', '**Ids are numbers or texts**', 'runs code from a repository', "**Slugs are unique**", 'the kind `admin_rpc`', '**`overview` never fails because of the database.**', '**When unsure, hide.**', "counts as another site's**"] as $rule) {
             Assert::contains($rule, $doc);
         }
         foreach (['ui/Api', 'bootstrap.php', '"registered",', 'effectivePermissions, check'] as $old) {

@@ -29,8 +29,8 @@ final class StudioActionsTest
 {
     /** @var list<string> a test each */
     public const CASES = [
-        'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'queriesKeepTheirCount',
-        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore',
+        'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'aDatabaseThatIsDown', 'queriesKeepTheirCount',
+        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
         'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents', 'exportByAnotherCase',
         'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites', 'refusalsAreMasked',
     ];
@@ -160,6 +160,9 @@ final class StudioActionsTest
         Assert::same([0, null], [$tables['good']['rows'], $tables['good']['error'] ?? null]);
         Assert::same([null, []], [$tables['broken']['rows'], $tables['broken']['columns']]);
         Assert::contains('nosuchmodule', $tables['broken']['error']);
+        $rows = $this->ask('db/rows', null, ['table' => 'broken']);
+        Assert::same(500, $rows['status'], 'it is there, so it isn\'t a 404');
+        Assert::contains('nosuchmodule', $rows['error']);
     }
 
     private function valuesThatAreNotText(): void
@@ -205,6 +208,28 @@ final class StudioActionsTest
         foreach (['overview', 'routes', 'graph', 'middlewares', 'cache', 'profiler', 'diagnostics', 'ui/catalog', 'services'] as $action) {
             Assert::same(200, $this->ask($action)['status'], $action);
         }
+    }
+
+    /** Studio's first tab shows what it can; what needs the database says what is wrong */
+    private function aDatabaseThatIsDown(): void
+    {
+        Db::reset();
+        Db::register('sqlite:' . $this->dir . '/lyn.json/none.sqlite'); // (in a file, which is no folder)
+        $overview = $this->ask('overview');
+        Assert::same([200, false, 'sqlite', 0], [$overview['status'], $overview['dbConnected'], $overview['dbDriver'], $overview['tablesCount']], (string) json_encode($overview['error'] ?? null));
+        Assert::same([1, 2, 'Lyn PHP'], [$overview['pagesCount'], $overview['componentsCount'], $overview['framework']['name']], 'the rest is there');
+        foreach (['db/tables' => null, 'db/rows' => null, 'migrations' => null, 'queue' => null, 'db/query' => ['sql' => 'SELECT 1'], 'migrations/run' => [], 'migrations/rollback' => [], 'queue/work' => [], 'queue/retry' => ['id' => 1], 'queue/forget' => ['id' => 1]] as $action => $body) {
+            $answer = $this->ask($action, $body, $body === null ? ['table' => 'users'] : []);
+            Assert::same(500, $answer['status'], $action);
+            Assert::true(is_string($answer['error']) && $answer['error'] !== '', $action);
+        }
+        foreach (['routes', 'graph', 'middlewares', 'cache', 'profiler', 'diagnostics', 'services', 'db/connections'] as $action) {
+            Assert::same(200, $this->ask($action)['status'], $action);
+        }
+        // It is asked again: a server that is back is used
+        unlink($this->dir . '/lyn.json');
+        mkdir($this->dir . '/lyn.json');
+        Assert::same([true, 0], [($now = $this->ask('overview'))['dbConnected'], $now['tablesCount']]);
     }
 
     private function queriesKeepTheirCount(): void
@@ -309,6 +334,22 @@ final class StudioActionsTest
         Assert::same('U149', $this->ask('impersonation/start', ['email' => 'u149@example.com'])['currentUser']['name'] ?? null);
     }
 
+    /** The accounts have an "id", and another column says who somebody is: the page gets that one, and sends it back */
+    private function accountsWithTwoIdColumns(): void
+    {
+        Db::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, uid TEXT, name TEXT, password TEXT)');
+        Db::table('users')->insert(['uid' => 'u-1', 'name' => 'Maya', 'password' => 'x']);
+        Db::table('users')->insert(['uid' => 'u-2', 'name' => 'Zoë', 'password' => 'x']);
+        Auth::configure(idColumn: 'uid');
+        $accounts = $this->ask('impersonation')['accounts'];
+        Assert::same([['u-1', 'Maya'], ['u-2', 'Zoë']], array_map(static fn (array $a): array => [$a['id'], $a['name']], $accounts));
+        $answer = $this->ask('impersonation/start', ['id' => $accounts[1]['id']]);
+        Assert::same([200, 'Zoë', 'u-2'], [$answer['status'], $answer['currentUser']['name'] ?? null, $answer['currentUser']['id'] ?? null]);
+        Assert::same(404, $this->ask('impersonation/start', ['id' => 2])['status'], 'the other one is no id here');
+        // Two columns of one name in an answer: the last one is there
+        Assert::same([['id' => 2]], $this->ask('db/query', ['sql' => 'SELECT 1 AS id, 2 AS id'])['rows']);
+    }
+
     private function impersonatorWithEveryStore(): void
     {
         // Accounts of the app's own, with text ids and another id column
@@ -370,11 +411,11 @@ final class StudioActionsTest
         Db::table(Queue::FAILED_TABLE)->where('id', $id)->update(['trace' => "#0 connect('redis://app:S3cr/et@1@cache.internal')"]);
         $job = Queue::dispatch('send');
         Db::table(Queue::JOBS_TABLE)->where('id', $job)->update(['last_error' => $error]);
-        Db::table(Queue::PROGRESS_TABLE)->insert(['job_id' => 5, 'queue' => 'default', 'name' => 'send', 'status' => 'failed', 'progress' => 1, 'error' => $error, 'updated_at' => time(), 'expires_at' => time() + 60]);
+        Db::table(Queue::PROGRESS_TABLE)->insert(['job_id' => 5, 'queue' => 'default', 'name' => 'send', 'status' => 'failed', 'progress' => 1, 'message' => $error, 'error' => $error, 'updated_at' => time(), 'expires_at' => time() + 60]);
         $answer = $this->ask('queue');
         Assert::notContains('S3cr', (string) json_encode($answer));
         $masked = 'redis://••••••••@cache.internal is down' . str_repeat(' again', 300);
-        Assert::same([$masked, $masked, $masked], [$answer['failed'][0]['error_message'], $answer['jobs'][0]['lastError'], $answer['progress'][0]['error']]);
+        Assert::same([$masked, $masked, $masked, $masked], [$answer['failed'][0]['error_message'], $answer['jobs'][0]['lastError'], $answer['progress'][0]['error'], $answer['progress'][0]['message']]);
         Assert::contains('@cache.internal', $answer['failed'][0]['trace']);
         Assert::same('{"to":"a"}', $answer['failed'][0]['payload'], 'the rest is as it is');
     }

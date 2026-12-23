@@ -118,8 +118,7 @@ final class TaskRuns
         while (($status = proc_get_status($process))['running'] && microtime(true) < $until) {
             usleep(10_000);
         }
-        $result = json_decode((string) file_get_contents($file), true);
-        @unlink($file); // and a process that goes on finds out that nobody waits for its result
+        $result = self::collect($file, $status['running']);
         if (is_array($result) && isset($result['status'])) {
             return ['ok' => $result['status'] === 'ran', 'status' => $result['status'], 'durationMs' => $result['durationMs'], 'error' => $result['error']];
         }
@@ -129,11 +128,48 @@ final class TaskRuns
         return self::failed('The task ended its process (' . ($status['signaled'] ? 'signal ' . $status['termsig'] : 'exit code ' . $status['exitcode']) . ')');
     }
 
-    /** What the process of run() does, after the project's bootstrap file has registered the tasks. */
-    public static function child(Project $project, string $file): void
+    /**
+     * What the process of run() said, when Studio stops waiting for it, and the end of the file: a process that goes on
+     * finds out that nobody waits for its result. But one that hasn't read yet which task it is for still has to, on a
+     * busy computer; it deletes the file then.
+     */
+    private static function collect(string $file, bool $running): mixed
     {
-        $request = json_decode((string) @file_get_contents($file), true);
-        $id = is_array($request) && is_string($request['id'] ?? null) ? $request['id'] : '';
+        $handle = fopen($file, 'r+');
+        flock($handle, LOCK_EX);
+        $said = json_decode((string) stream_get_contents($handle), true);
+        $unread = $running && isset($said['id']);
+        if ($unread) {
+            self::write($handle, ['id' => $said['id'], 'alone' => true]);
+        }
+        fclose($handle);
+        $unread || @unlink($file);
+        return $said;
+    }
+
+    /**
+     * The id of the task that the process of run() is for. It is read before the app starts: that can take longer than
+     * Studio waits.
+     */
+    public static function take(string $file): string
+    {
+        $handle = @fopen($file, 'r+');
+        if ($handle === false) {
+            return '';
+        }
+        flock($handle, LOCK_EX);
+        $request = json_decode((string) stream_get_contents($handle), true);
+        ftruncate($handle, 0); // read
+        fclose($handle);
+        if (($request['alone'] ?? null) === true) {
+            @unlink($file);
+        }
+        return is_array($request) && is_string($request['id'] ?? null) ? $request['id'] : '';
+    }
+
+    /** What the process of run() does for the task that take() gave, after the project's bootstrap file has registered it. */
+    public static function child(Project $project, string $file, string $id): void
+    {
         $task = self::find($id);
         if ($task === null) {
             self::answer($file, self::failed('`lyn schedule:run` doesn\'t know this task: register it in the file that "bootstrap" in lyn.json names'));
@@ -159,10 +195,21 @@ final class TaskRuns
     {
         $handle = @fopen($file, 'r+'); // (not made again when Studio has stopped waiting and deleted it)
         if ($handle !== false) {
-            ftruncate($handle, 0);
-            fwrite($handle, (string) json_encode($result, JSON_INVALID_UTF8_SUBSTITUTE));
+            flock($handle, LOCK_EX);
+            self::write($handle, $result);
             fclose($handle);
         }
+    }
+
+    /**
+     * @param resource $handle
+     * @param array<string, mixed> $data what is in the file from now on
+     */
+    private static function write($handle, array $data): void
+    {
+        rewind($handle);
+        ftruncate($handle, 0);
+        fwrite($handle, (string) json_encode($data, JSON_INVALID_UTF8_SUBSTITUTE));
     }
 
     /** @return array{ok: false, status: 'failed', durationMs: null, error: string} */

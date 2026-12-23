@@ -406,6 +406,7 @@ final class AdminAndPermissionsCoverageTest
         Db::table(Permissions::TABLE_GROUP_MEMBERS)->insert(['group_id' => $group['id'] + 1, 'user_id' => '8']);
         Db::table(Permissions::TABLE_GROUP_ROLES)->insert(['group_id' => $group['id'] + 1, 'role_id' => $viewer['id']]);
         Assert::same([$viewer['id']], Permissions::getUserGroup($group['id'])['roleIds'], "a role that doesn't exist isn't listed");
+        Assert::same([[$group['id']], 1], [Permissions::getRole($viewer['id'])['groupIds'], Permissions::getRole($viewer['id'])['groupCount']], "nor a group that doesn't");
         $owner = Permissions::createRole('Owner', permissions: ['*']);
         Assert::same($next, $owner['id']);
         Assert::true(!Permissions::allowed('billing.refund', ['id' => 7]), 'a member of the group');

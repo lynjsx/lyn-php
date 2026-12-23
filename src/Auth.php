@@ -830,7 +830,7 @@ final class Auth
                 return self::account($row);
             }
         }
-        foreach (self::impersonatableAccounts($ownTable ? 200 : PHP_INT_MAX) as $account) {
+        foreach (self::accounts($ownTable ? 200 : PHP_INT_MAX) as $account) {
             $same = $id !== null
                 ? (string) ($account[self::$idColumn] ?? $account['id'] ?? '') === (string) $id
                 : $email !== '' && is_string($account['email'] ?? null) && strcasecmp($account['email'], $email) === 0;
@@ -867,22 +867,30 @@ final class Auth
     }
 
     /**
-     * user() for Studio, which names someone without a name or email by the "id".
+     * user() for Studio, which names someone without a name or email by the "id", and finds them by it in the list of
+     * accounts: the value of the id column, also when there is another column that is called "id".
      *
      * @internal
      */
     public static function userWithId(): mixed
     {
         $user = self::user();
-        return is_array($user) && $user !== [] ? $user + ['id' => $user[self::$idColumn] ?? '?'] : $user;
+        return is_array($user) && $user !== [] ? ['id' => $user[self::$idColumn] ?? $user['id'] ?? '?'] + $user : $user;
     }
 
     /**
-     * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped).
+     * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped). "id" is what
+     * findAccount() takes, as in userWithId().
      *
      * @return list<array<string, mixed>>
      */
     public static function impersonatableAccounts(int $limit = 50): array
+    {
+        return array_map(static fn (array $account): array => ['id' => $account[self::$idColumn] ?? $account['id']] + $account, self::accounts($limit));
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function accounts(int $limit): array
     {
         if (self::$accountsResolver !== null) {
             $list = array_slice(array_values(array_filter((self::$accountsResolver)(), is_array(...))), 0, $limit);

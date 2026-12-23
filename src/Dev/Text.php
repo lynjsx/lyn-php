@@ -42,7 +42,9 @@ final class Text
         if (strlen($text) <= $characters) {
             return $text;
         }
-        return preg_match('/\A.{' . $characters . '}(?=.)/us', $text, $start) === 1 ? $start[0] . '…' : $text;
+        // (in two steps: PCRE counts to 65,535)
+        $all = '/\A(?:.{1000}){' . intdiv($characters, 1000) . '}.{' . $characters % 1000 . '}(?=.)/us';
+        return preg_match($all, $text, $start) === 1 ? $start[0] . '…' : $text;
     }
 
     /** At most $bytes of a UTF-8 text, then … when there was more */
