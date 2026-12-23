@@ -703,7 +703,9 @@ already are.
 - **Nothing in production**, also where Studio was turned on there: the mails hold sign-in and reset links and people's
   addresses, and a second copy of them on a server is something to steal. `activity.mail` isn't listed then, and
   `schedules` has only what the port's scheduler keeps by itself.
-- **In files**: folder `0700`, files `0600` from the first byte, also locks and marks that hold nothing. One file for
+- **In files**: folder `0700`, files `0600` from the first byte, also locks and marks that hold nothing. (Windows has no
+  such modes: there a file has the rights of the folder it is in, and a project in the user's own folder is closed to
+  other accounts, but one in `C:\projects` is not.) One file for
   each mail (`studio/mail/<time>-<8 random hex>.json`), written under another name and renamed: several workers need no
   lock, and a file that can't be read is passed over. Last runs: `studio/schedule.json`, changed under a lock, tasks
   that are gone dropped. A run that is going on is a file of its own that its process holds locked: the system gives the
@@ -1148,7 +1150,7 @@ the Access Control tab without `rbac` and the Docs tab, button and sidebar witho
    - a mail and a last run are still there after a restart of the dev server;
    - the database's schema is the same before and after all the reads, on every connection;
    - a mail that fails, 60 mails, 300 KiB of HTML, an attachment (no content anywhere in the answer), a mail sent by a
-     worker process, `id=../../.env`, file modes `0600`/`0700`, and **nothing kept**: in production; without `APP_ENV`
+     worker process, `id=../../.env`, file modes `0600`/`0700` (not on Windows), and **nothing kept**: in production; without `APP_ENV`
      and with a folder copied from another machine; when `until` is over (what was there is deleted); in a test run with
      the fake mailer; with a read-only folder (the mail still goes out);
    - a mail of 12 MB of bytes that aren't UTF-8 in a process with little memory left: sent, kept in part, and the process

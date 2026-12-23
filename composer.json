@@ -58,6 +58,7 @@
     },
     "suggest": {
         "ext-pdo": "Use Lyn\\Db (Query Builder, Schema, Migrator, and Model ORM)",
+        "ext-fileinfo": "The type of an uploaded file is read from its bytes (on by default, except in PHP for Windows)",
         "ext-mbstring": "Accurate UTF-8 length validation in Lyn\\Validation\\Validator",
         "laravel/framework": "Use Lyn components in Blade views, with server functions behind Laravel's middleware (^11.0 or ^12.0)"
     },
