@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Cli;
 
 use Lyn\Compiler\CompileError;
+use Lyn\Compiler\SourceFile;
 use Lyn\Dev\Hmr;
 use Lyn\Dev\HmrBinary;
 use Lyn\Lyn;
@@ -219,7 +220,7 @@ final class Application
         [$project] = $this->open($positional[1] ?? null, preferProject: true, requireProject: true);
         $sources = $project->sources();
         $dir = array_key_first($sources);
-        $path = Scaffold::component($name, $dir, $sources[$dir], isset($flags['island']));
+        $path = Scaffold::component($name, $dir, $sources[$dir], isset($flags['island']), $project->extension());
         echo 'Created ' . $project->display($path) . "\n";
         return 0;
     }
@@ -667,8 +668,8 @@ PHP,
             $path = HmrBinary::install($release, $flags['to'] ?? null, $flags['os'] ?? null, $flags['arch'] ?? null);
             $version = HmrBinary::version($path);
             echo "Installed {$path}" . ($version !== null ? " ({$version})" : '') . "\n";
-            if ($version !== null && !HmrBinary::namesVisitors($path)) {
-                echo 'That build is older than this Lyn and can\'t tell the visitors of a tunnel from you, so `lyn serve` doesn\'t use it:'
+            if ($version !== null && !HmrBinary::isCurrent($path)) {
+                echo 'That build is older than this Lyn: it doesn\'t watch .lphp files, or can\'t tell the visitors of a tunnel from you. So `lyn serve` doesn\'t use it:'
                     . " pages poll for changes. Install the build of this Lyn's own release (it may still be on its way there).\n";
                 return 1;
             }
@@ -709,7 +710,7 @@ PHP,
         [$positional, $flags] = $this->parseArgs($args);
         $dir = $positional[0] ?? null;
         if ($dir === null) {
-            fwrite(STDERR, "Usage: lyn new <directory> [--minimal|--api|--saas|--preset=default|minimal|api|saas]\n");
+            fwrite(STDERR, "Usage: lyn new <directory> [--minimal|--api|--saas|--preset=default|minimal|api|saas] [--ext=lyn|lphp]\n");
             return 1;
         }
         $preset = 'default';
@@ -723,7 +724,7 @@ PHP,
             $preset = $flags['preset'];
         }
 
-        $created = AppScaffold::createApp($dir, $preset);
+        $created = AppScaffold::createApp($dir, $preset, $flags['ext'] ?? SourceFile::EXTENSIONS[0]);
         echo "Created Lyn app ({$preset} preset) in {$dir}/:\n";
         foreach ($created as $rel) {
             echo "  + {$rel}\n";
@@ -812,8 +813,8 @@ PHP,
             fwrite(STDERR, "Usage: lyn ui:add <Component> [target] [--force]\n");
             return 1;
         }
-        [$destDir, $namespace] = $this->componentsTarget($positional[1] ?? null);
-        $path = \Lyn\Ui\UiKit::add($name, $destDir, $namespace, overwrite: isset($flags['force']));
+        [$destDir, $namespace, $project] = $this->componentsTarget($positional[1] ?? null);
+        $path = \Lyn\Ui\UiKit::add($name, $destDir, $namespace, overwrite: isset($flags['force']), extension: $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         echo "Added UI component: {$path} (namespace {$namespace})\n";
         return 0;
     }
@@ -826,7 +827,7 @@ PHP,
             fwrite(STDERR, "Usage: lyn ui:export <file.lyn> [--out=path.lyn-ui.json] [--version=1.0.0] [--author=...] [--description=...]\n");
             return 1;
         }
-        $name = $flags['name'] ?? basename($file, '.lyn');
+        $name = $flags['name'] ?? SourceFile::name($file);
         $out = $flags['out'] ?? ((getcwd() ?: '.') . '/dist/ui/' . $name . '.lyn-ui.json');
         $meta = array_filter([
             'name' => $name,
@@ -1026,7 +1027,7 @@ PHP,
         echo <<<TEXT
 Lyn - PHP components with JSX, rendered on the server and updated in the browser
 
-A project is a directory of .lyn files (or a lyn.json listing them). Commands that take [target]
+A project is a directory of .lyn or .lphp files (or a lyn.json listing them). Commands that take [target]
 use the lyn.json in the current directory when no target is given.
 
 Usage:
@@ -1067,7 +1068,7 @@ Usage:
   lyn clear [target]
       Delete the compiled cache.
 
-  lyn new <directory> [--minimal|--api|--saas]
+  lyn new <directory> [--minimal|--api|--saas] [--ext=lyn|lphp]
       Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, and Lyn Studio);
       --minimal: a static/interactive site without a database, --api: a JSON API (health check,
       rate limits, auth, CRUD endpoints), --saas: layouts, auth guards, billing and settings pages.

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Compiler\SourceFile;
 use Lyn\Db\Db;
 use Lyn\Db\Model;
 use Lyn\Db\Schema;
@@ -52,7 +53,7 @@ final class UiScaffold
         $slug = self::snake($singular);
         $pluralSlug = self::snake($plural);
 
-        $path = rtrim($pagesDir, '/\\') . DIRECTORY_SEPARATOR . $component . '.lyn';
+        $path = SourceFile::target($pagesDir, $component, $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         if (is_file($path) && !$overwrite) {
             throw new RuntimeException("CRUD page already exists: {$path} (pass --force to overwrite)");
         }

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace Lyn\Dev;
 
+use Lyn\Compiler\SourceFile;
 use Lyn\Config\Env;
 use Lyn\Lsp\Server;
+use Lyn\Project;
 use Lyn\Ui\RemoteRegistry;
 
 /**
@@ -50,14 +52,14 @@ final class PortInfo
      * @return array{name: string, id: string, lang: string, version: string, fileExt: string, runtime: string,
      *     runtimeVersion: string, componentsRepo: string, keywords: list<string>}
      */
-    public static function framework(): array
+    public static function framework(?Project $project = null): array
     {
         return [
             'name' => 'Lyn PHP',
             'id' => 'lyn-php',
             'lang' => 'php',
             'version' => Server::VERSION,
-            'fileExt' => '.lyn',
+            'fileExt' => '.' . ($project?->extension() ?? SourceFile::EXTENSIONS[0]),
             'runtime' => 'PHP',
             'runtimeVersion' => PHP_VERSION,
             'componentsRepo' => RemoteRegistry::DEFAULT_REPO,

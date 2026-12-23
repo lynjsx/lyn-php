@@ -19,7 +19,7 @@ var skipDirs = map[string]bool{"node_modules": true, "vendor": true, ".git": tru
 // maxFiles bounds a scan, the way the PHP endpoint does.
 const maxFiles = 5000
 
-// Watch says what to look at. A path in Code may be a directory (its .lyn files) or a single file;
+// Watch says what to look at. A path in Code may be a directory (its .lyn and .lphp files) or a single file;
 // Views are template directories (.php, Blade included); CSS are public directories (.css).
 type Watch struct {
 	Code  []string
@@ -87,7 +87,7 @@ func (w *Watch) Scan() Snapshot {
 	files := map[string]string{}
 	var code, css []string
 	for _, p := range w.Code {
-		w.scanPath(p, []string{".lyn"}, files, &code)
+		w.scanPath(p, []string{".lyn", ".lphp"}, files, &code)
 	}
 	for _, p := range w.Views {
 		w.scanPath(p, []string{".php"}, files, &code)

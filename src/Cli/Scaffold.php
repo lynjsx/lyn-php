@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Compiler\SourceFile;
 use Lyn\Ui\UiKit;
 use RuntimeException;
 
@@ -22,7 +23,7 @@ final class Scaffold
      * @param string|null $namespace the namespace that directory maps to (null: none)
      * @return string the created file's path
      */
-    public static function component(string $name, string $dir, ?string $namespace, bool $interactive): string
+    public static function component(string $name, string $dir, ?string $namespace, bool $interactive, string $extension = SourceFile::EXTENSIONS[0]): string
     {
         $parts = array_values(array_filter(preg_split('~[/\\\\]+~', trim($name)) ?: [], static fn (string $p): bool => $p !== ''));
         if ($parts === []) {
@@ -43,7 +44,7 @@ final class Scaffold
             $parts[$depth] = self::folderName($folder, $part, $depth === 0);
             $folder .= '/' . $parts[$depth];
         }
-        $path = "{$folder}/{$component}.lyn";
+        $path = SourceFile::target($folder, $component, $extension);
         if (file_exists($path)) {
             throw new RuntimeException("{$path} already exists");
         }

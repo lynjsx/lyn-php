@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Dev;
 
 use FilesystemIterator;
+use Lyn\Compiler\SourceFile;
 use Lyn\Http\Response;
 use Lyn\Project;
 use RecursiveDirectoryIterator;
@@ -65,7 +66,7 @@ final class Hmr
         $code = [];
         if ($this->source instanceof Project) {
             foreach (array_keys($this->source->sources()) as $root) {
-                is_dir($root) ? $this->scan($root, ['lyn'], $code) : $this->stat($root, $code);
+                is_dir($root) ? $this->scan($root, SourceFile::EXTENSIONS, $code) : $this->stat($root, $code);
             }
         } else {
             $this->stat($this->source, $code);

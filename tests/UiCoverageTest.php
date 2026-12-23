@@ -170,7 +170,7 @@ final class UiCoverageTest
         $dest = $this->tempDir();
         Assert::throws(
             static fn () => RemoteRegistry::installPinned('readme.txt', $dest, 'UiCov\\Rem', 'acme/ui', 'main', commit: $sha),
-            'Only .lyn or .lyn-ui.json component files',
+            'Only .lyn, .lphp or .lyn-ui.json component files',
         );
         Assert::throws(
             static fn () => RemoteRegistry::installPinned('widgets/Badge.lyn', $dest, 'UiCov\\Rem', 'acme/ui', 'main', commit: 'not-a-sha'),

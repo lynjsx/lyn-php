@@ -15,6 +15,7 @@ use Lyn\Compiler\Project\LookupLog;
 use Lyn\Compiler\Project\SourceUnit;
 use Lyn\Compiler\Project\Symbol;
 use Lyn\Compiler\Project\SymbolTable;
+use Lyn\Compiler\SourceFile;
 use Lyn\Runtime\ComponentRegistry;
 use Lyn\Routing\RouteTable;
 use Lyn\Runtime\Loader;
@@ -179,6 +180,7 @@ final class Project implements SymbolSource
         $navigation = $read('navigation', '"spa" or "mpa"', static fn (mixed $v): bool => in_array($v, ['spa', 'mpa', 'ssr'], true)) ?? 'spa';
         $settings = [
             'name' => $read('name', 'the app\'s name, a string', static fn (mixed $v): bool => is_string($v) && trim($v) !== ''),
+            'extension' => $read('extension', '"' . implode('" or "', SourceFile::EXTENSIONS) . '"', static fn (mixed $v): bool => in_array($v, SourceFile::EXTENSIONS, true)),
             'port' => $read('port', 'a port number (1-65535)', static fn (mixed $v): bool => (is_int($v) || (is_string($v) && ctype_digit($v))) && (int) $v >= 1 && (int) $v <= 65535),
         ];
         foreach (['components' => 'folder', 'public' => 'folder', 'database' => 'SQLite file', 'migrations' => 'folder'] as $key => $what) {
@@ -1107,7 +1109,7 @@ final class Project implements SymbolSource
                 ),
             );
             foreach ($iterator as $file) {
-                if ($file->isFile() && str_ends_with($file->getFilename(), '.lyn')) {
+                if ($file->isFile() && SourceFile::is($file->getFilename())) {
                     $files[] = $file->getPathname();
                 }
             }
@@ -1192,6 +1194,12 @@ final class Project implements SymbolSource
     public function name(): ?string
     {
         return $this->settings['name'] ?? null;
+    }
+
+    /** The extension of the source files the generators write ("extension" in lyn.json): "lyn" or "lphp". Both are read. */
+    public function extension(): string
+    {
+        return $this->settings['extension'] ?? SourceFile::EXTENSIONS[0];
     }
 
     /**
@@ -1625,7 +1633,7 @@ final class Project implements SymbolSource
                     $d = $item->getPathname();
                     clearstatcache(true, $d);
                     $dirMtimes[$d] = (int) @filemtime($d);
-                } elseif ($item->isFile() && str_ends_with($item->getFilename(), '.lyn')) {
+                } elseif ($item->isFile() && SourceFile::is($item->getFilename())) {
                     $files[] = $item->getPathname();
                 }
             }
@@ -1894,7 +1902,7 @@ final class Project implements SymbolSource
 
     private static function compiledName(string $displayPath, string $path): string
     {
-        $slug = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', preg_replace('/\.lyn$/', '', $displayPath)), '_');
+        $slug = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', dirname($displayPath) . '/' . SourceFile::name($displayPath)), '_');
         return substr($slug, -80) . '.' . substr(sha1($path), 0, 10) . '.php';
     }
 

@@ -475,7 +475,7 @@ final class CliTest
         $fake = "{$bin}/lyn-hmr";
         file_put_contents($fake, <<<'SH'
             #!/bin/sh
-            if [ "$1" = "-version" ]; then echo "lyn-hmr v0.0.0-test (protocol 2)"; exit 0; fi
+            if [ "$1" = "-version" ]; then echo "lyn-hmr v0.0.0-test (protocol 3)"; exit 0; fi
             printf '%s\n' "$@" > "$0.args"
             for a in "$@"; do last="$a"; done
             cp "$last" "$0.router"
@@ -626,7 +626,7 @@ final class CliTest
         Assert::same([1, "{$bin}/other-machine doesn't run on this machine. Run `lyn hmr install` for this machine's build.\n", ''], self::lyn('hmr', 'status'));
 
         // Installed from a mirror laid out like GitHub releases
-        $binary = "#!/bin/sh\necho 'lyn-hmr v9.9.9 (protocol 2)'\n";
+        $binary = "#!/bin/sh\necho 'lyn-hmr v9.9.9 (protocol 3)'\n";
         $older = "#!/bin/sh\necho 'lyn-hmr v0.13.0 (protocol 1)'\n";
         $mirror = "{$bin}/mirror/latest/download";
         mkdir($mirror, 0777, true);
@@ -644,7 +644,7 @@ final class CliTest
             [$code, $out, $err] = self::lyn('hmr', 'install', "--to={$bin}/installed", '--os=linux', '--arch=arm64');
             Assert::same(0, $code, $err);
             Assert::same('Downloading lyn-hmr-linux-arm64 from ' . HmrBinary::RELEASES . " (latest)...\n"
-                . "Installed {$bin}/installed/lyn-hmr-linux-arm64 (lyn-hmr v9.9.9 (protocol 2))\n`lyn serve` now pushes changes to the browser.\n", $out);
+                . "Installed {$bin}/installed/lyn-hmr-linux-arm64 (lyn-hmr v9.9.9 (protocol 3))\n`lyn serve` now pushes changes to the browser.\n", $out);
             putenv("LYN_HMR_BIN={$bin}/other-machine");
             [$code, $out] = self::lyn('hmr', 'install', "--to={$bin}/installed", '--os=linux', '--arch=arm64');
             Assert::same(0, $code);
@@ -665,7 +665,7 @@ final class CliTest
         }
 
         putenv("LYN_HMR_BIN={$bin}/installed/lyn-hmr-linux-arm64");
-        Assert::same([0, "{$bin}/installed/lyn-hmr-linux-arm64\nlyn-hmr v9.9.9 (protocol 2)\n", ''], self::lyn('hmr'));
+        Assert::same([0, "{$bin}/installed/lyn-hmr-linux-arm64\nlyn-hmr v9.9.9 (protocol 3)\n", ''], self::lyn('hmr'));
         putenv("LYN_HMR_BIN={$bin}/older/lyn-hmr-linux-arm64");
         [$code, $out] = self::lyn('hmr');
         Assert::same(1, $code);

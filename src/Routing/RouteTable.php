@@ -8,6 +8,7 @@ use Closure;
 use Lyn\Compiler\CompileError;
 use Lyn\Compiler\Project\Symbol;
 use Lyn\Compiler\Project\SymbolTable;
+use Lyn\Compiler\SourceFile;
 
 /**
  * The pages of a project and their URLs.
@@ -66,11 +67,11 @@ final class RouteTable
             if (!$inPages($path)) {
                 continue;
             }
-            $base = basename($path, '.lyn');
+            $base = SourceFile::name($path);
             if ($base === 'Layout') {
                 $layout = $byName['layout'] ?? null;
                 if ($layout === null) {
-                    $self->problem('Layout.lyn in the pages folder must declare the component Layout', $path, 0, $displayPath);
+                    $self->problem(basename($path) . ' in the pages folder must declare the component Layout', $path, 0, $displayPath);
                     continue;
                 }
                 if (!in_array('children', array_column($layout->params, 'name'), true)) {
@@ -85,7 +86,7 @@ final class RouteTable
             } elseif ($base === 'NotFound' && dirname($path) === $pagesDir && isset($byName['notfound'])) {
                 $self->notFound = $byName['notfound']->fqn;
             } elseif (preg_match('/^[A-Z][A-Za-z0-9]*$/', $base) && !isset($byName[strtolower($base)])) {
-                $self->problem("{$base}.lyn is in the pages folder, so it should declare the page component {$base}", $path, 0, $displayPath);
+                $self->problem(basename($path) . " is in the pages folder, so it should declare the page component {$base}", $path, 0, $displayPath);
             }
         }
 
@@ -119,7 +120,7 @@ final class RouteTable
             $explicit = $symbol->route !== null;
             if ($explicit) {
                 $path = $symbol->route;
-            } elseif ($inPages($symbol->path) && basename($symbol->path, '.lyn') === $symbol->shortName()
+            } elseif ($inPages($symbol->path) && SourceFile::name($symbol->path) === $symbol->shortName()
                 && !in_array($symbol->shortName(), ['Layout', 'NotFound'], true)) {
                 $path = self::autoPath($symbol, $pagesDir);
             } else {

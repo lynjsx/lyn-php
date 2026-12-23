@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Compiler\SourceFile;
 use Lyn\Ui\UiKit;
 use RuntimeException;
 
@@ -36,11 +37,15 @@ final class AppScaffold
      *
      * @return list<string> created relative file paths
      */
-    public static function createApp(string $targetDir, string $preset = 'default'): array
+    public static function createApp(string $targetDir, string $preset = 'default', string $extension = SourceFile::EXTENSIONS[0]): array
     {
         $preset = strtolower(trim($preset));
         if (!in_array($preset, self::PRESETS, true)) {
             throw new RuntimeException("Unknown starter preset '{$preset}'. Valid presets: " . implode(', ', self::PRESETS));
+        }
+
+        if (!in_array($extension, SourceFile::EXTENSIONS, true)) {
+            throw new RuntimeException("Unknown extension '{$extension}': Lyn's source files end in ." . implode(' or .', SourceFile::EXTENSIONS));
         }
 
         $targetDir = rtrim($targetDir, '/\\');
@@ -56,12 +61,12 @@ final class AppScaffold
         }
 
         $name = self::appName($targetDir, $preset === 'api' ? 'Lyn API' : 'Lyn App');
-        $files = self::standardFiles($name);
+        $files = self::standardFiles($name, $extension);
         if ($preset === 'minimal') {
-            return self::writeFiles($targetDir, array_merge($files, self::minimalFiles()));
+            return self::writeFiles($targetDir, $extension, array_merge($files, self::minimalFiles()));
         }
         if ($preset === 'api') {
-            return self::writeFiles($targetDir, array_merge($files, self::apiFiles()));
+            return self::writeFiles($targetDir, $extension, array_merge($files, self::apiFiles()));
         }
 
         $files = array_merge($files, [
@@ -280,14 +285,14 @@ PHP,
             $files = array_merge($files, self::saasOverlayFiles());
         }
 
-        return self::writeFiles($targetDir, $files);
+        return self::writeFiles($targetDir, $extension, $files);
     }
 
     /**
      * @param array<string, string> $files
      * @return list<string>
      */
-    private static function writeFiles(string $targetDir, array $files): array
+    private static function writeFiles(string $targetDir, string $extension, array $files): array
     {
         $created = [];
         $files = ['composer.json' => self::composerJson($targetDir)] + $files;
@@ -305,6 +310,7 @@ PHP,
             }
         }
         foreach ($files as $rel => $content) {
+            $rel = SourceFile::is($rel) ? dirname($rel) . '/' . SourceFile::name($rel) . '.' . $extension : $rel;
             $full = $targetDir . DIRECTORY_SEPARATOR . $rel;
             if ($rel === '.gitignore' && is_file($full)) {
                 // .env holds the app's key: it must be ignored in a repository that was there first, too
@@ -329,11 +335,11 @@ PHP,
      *
      * @return array<string, string>
      */
-    private static function standardFiles(string $name): array
+    private static function standardFiles(string $name, string $extension): array
     {
         $appKey = bin2hex(random_bytes(32));
         return [
-            'lyn.json' => self::lynJson($name),
+            'lyn.json' => self::lynJson($name, $extension),
             '.env' => 'APP_NAME=' . json_encode($name, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_KEY={$appKey}\n"
                 . "DB_DSN=sqlite:database/app.sqlite\n",
             '.gitignore' => ".lyn-cache/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\n.env\nvendor/\n",
@@ -341,13 +347,14 @@ PHP,
     }
 
     /** The standard lyn.json (docs/project-structure.md), every key written out so it is easy to change. */
-    public static function lynJson(string $name): string
+    public static function lynJson(string $name, string $extension = SourceFile::EXTENSIONS[0]): string
     {
         return json_encode([
             'name' => $name,
             'sources' => ['ui' => 'App\\Ui'],
             'pages' => 'ui/pages',
             'components' => 'ui/components',
+            'extension' => $extension,
             'public' => 'public',
             'cache' => '.lyn-cache',
             'navigation' => 'spa',

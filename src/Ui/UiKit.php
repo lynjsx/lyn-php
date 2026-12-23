@@ -6,6 +6,7 @@ namespace Lyn\Ui;
 
 use JsonException;
 use Lyn\Compiler\CompileError;
+use Lyn\Compiler\SourceFile;
 use Lyn\Lyn;
 use Lyn\Project;
 use RuntimeException;
@@ -71,7 +72,7 @@ final class UiKit
     /**
      * Copies a built-in UI component into $destDir, rewriting its PHP namespace to $namespace.
      */
-    public static function add(string $component, string $destDir, string $namespace = 'App\\Ui\\Components', bool $overwrite = false): string
+    public static function add(string $component, string $destDir, string $namespace = 'App\\Ui\\Components', bool $overwrite = false, string $extension = SourceFile::EXTENSIONS[0]): string
     {
         $catalog = self::catalog();
         $found = null;
@@ -85,7 +86,7 @@ final class UiKit
             throw new RuntimeException("Unknown UI component '{$component}'. Available: " . implode(', ', array_keys($catalog)));
         }
         $source = (string) file_get_contents($found['file']);
-        return self::writeComponent($found['name'], $source, $destDir, $namespace, $overwrite);
+        return self::writeComponent($found['name'], $source, $destDir, $namespace, $overwrite, $extension);
     }
 
     /**
@@ -118,7 +119,7 @@ final class UiKit
             throw new RuntimeException("No Lyn components found in {$lynFile}");
         }
 
-        $name = self::sanitizeName($meta['name'] ?? basename($lynFile, '.lyn'));
+        $name = self::sanitizeName($meta['name'] ?? SourceFile::name($lynFile));
         $bundle = [
             'schema' => self::SCHEMA,
             'name' => $name,
@@ -176,7 +177,7 @@ final class UiKit
         // Validate that the component compiles cleanly before installing
         self::check($rewritten, $name, $destDir, $project, array_filter((array) ($bundle['requires'] ?? []), is_string(...)));
 
-        return self::writeComponent($name, $rewritten, $destDir, $namespace, $overwrite, alreadyRewritten: true);
+        return self::writeComponent($name, $rewritten, $destDir, $namespace, $overwrite, $project?->extension() ?? SourceFile::EXTENSIONS[0], alreadyRewritten: true);
     }
 
     /**
@@ -198,7 +199,7 @@ final class UiKit
             }
             $project->refresh();
             $dir = rtrim(realpath($destDir) ?: $destDir, '/\\');
-            $project->compileFile($dir . DIRECTORY_SEPARATOR . "{$name}.lyn", $source);
+            $project->compileFile(SourceFile::target($dir, $name, $project->extension()), $source);
         } catch (CompileError $e) {
             $have = array_map(strtolower(...), array_keys(($project?->components() ?? []) + ($project?->functions() ?? [])));
             $missing = array_filter($requires, static fn (string $fqn): bool => !in_array(strtolower(ltrim($fqn, '\\')), $have, true));
@@ -215,10 +216,11 @@ final class UiKit
         string $destDir,
         string $namespace,
         bool $overwrite,
+        string $extension,
         bool $alreadyRewritten = false,
     ): string {
         $safe = self::sanitizeName($name);
-        $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $safe . '.lyn';
+        $path = SourceFile::target($destDir, $safe, $extension);
         $final = $alreadyRewritten ? $source : self::rewriteNamespace($source, $namespace);
         self::writeNew($path, $final, $overwrite, 'pass --force to overwrite');
         return $path;

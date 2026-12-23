@@ -15,6 +15,9 @@ return [
         resource_path('lyn') => 'App\\Ui',
     ],
 
+    // The files `php artisan make:lyn` and the other generators write: 'lyn' or 'lphp'. Both are read, side by side.
+    'extension' => 'lyn',
+
     // Compiled PHP and the manifest. `php artisan lyn:clear` empties it.
     'cache' => storage_path('framework/lyn'),
 

@@ -426,10 +426,10 @@ final class LocalVisitorTest
         }
         $dir = $this->dir();
         $binary = "{$dir}/lyn-hmr.sh";
-        foreach (['v0.13.0 (protocol 1)' => false, 'v0.13.1 (protocol 2)' => true, 'v9 (protocol 10)' => true, 'something else' => false] as $version => $names) {
+        foreach (['v0.13.0 (protocol 1)' => false, 'v0.13.1 (protocol 2)' => false, 'v0.14.0 (protocol 3)' => true, 'v9 (protocol 10)' => true, 'something else' => false] as $version => $names) {
             file_put_contents($binary, "#!/bin/sh\necho 'lyn-hmr {$version}'\n");
             chmod($binary, 0755);
-            Assert::same($names, HmrBinary::namesVisitors($binary), $version);
+            Assert::same($names, HmrBinary::isCurrent($binary), $version);
         }
         file_put_contents($binary, "#!/bin/sh\nexit 126\n");
         putenv('LYN_HMR_BIN');

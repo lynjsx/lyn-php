@@ -32,9 +32,10 @@ import (
 
 var version = "dev"
 
-// protocol 2: X-Forwarded-For names a tunnel's visitor (visitor.go). `lyn serve` doesn't run an older binary, behind
-// which it couldn't tell them from the developer.
-const protocol = 2
+// protocol 2: X-Forwarded-For names a tunnel's visitor (visitor.go). Protocol 3: .lphp files are watched too.
+// `lyn serve` doesn't run an older binary: behind it, it couldn't tell a visitor from the developer, or a save would
+// go unseen.
+const protocol = 3
 
 type list []string
 
@@ -56,7 +57,7 @@ func run(args []string) int {
 	var origins list
 	fs.Var(&origins, "origin", "an origin (https://app.example) whose pages may read the stream from elsewhere; repeatable")
 	var watch Watch
-	fs.Var((*list)(&watch.Code), "code", "a source directory (its .lyn files) or a file; repeatable")
+	fs.Var((*list)(&watch.Code), "code", "a source directory (its .lyn and .lphp files) or a file; repeatable")
 	fs.Var((*list)(&watch.Views), "views", "a template directory (.php files); repeatable")
 	fs.Var((*list)(&watch.CSS), "css", "a directory of stylesheets (.css files); repeatable")
 	fs.Usage = func() {

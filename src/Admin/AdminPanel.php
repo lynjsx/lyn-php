@@ -1010,7 +1010,7 @@ final class AdminPanel
             'ok' => true,
             'title' => $this->title,
             'prefix' => $this->prefix,
-            'framework' => PortInfo::framework(),
+            'framework' => PortInfo::framework($this->project),
             'features' => PortInfo::ADMIN_FEATURES,
             'text' => PortInfo::adminText(),
             'phpVersion' => PHP_VERSION,

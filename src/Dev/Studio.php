@@ -9,6 +9,7 @@ use Lyn\Auth;
 use Lyn\Cache\Cache;
 use Lyn\Cache\Listing;
 use Lyn\Cli\UiScaffold;
+use Lyn\Compiler\SourceFile;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Db\Migrator;
@@ -398,7 +399,7 @@ final class Studio
             'lastCompile' => $this->profiler->lastCompile(),
             'refreshMs' => $refreshMs,
             'env' => Env::partlyMasked(),
-            'framework' => PortInfo::framework(),
+            'framework' => PortInfo::framework($this->project),
             'features' => PortInfo::studioFeatures(),
             'text' => PortInfo::studioText(),
         ]);
@@ -1061,7 +1062,7 @@ final class Studio
         [$compDir, $compNs] = $this->project->componentsTarget();
         $catalog = [];
         foreach (UiKit::catalog() as $item) {
-            $installed = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
+            $installed = is_file(SourceFile::target($compDir, $item['name']));
             $catalog[] = [
                 'name' => $item['name'],
                 'version' => $item['version'],
@@ -1104,7 +1105,7 @@ final class Studio
         $data = RemoteRegistry::list($repo, $branch, $this->project->cacheDir(), $refresh);
         [$compDir, $compNs] = $this->project->componentsTarget();
         foreach ($data['items'] as &$item) {
-            $item['installed'] = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
+            $item['installed'] = is_file(SourceFile::target($compDir, $item['name']));
         }
         unset($item);
         $data['componentsDir'] = ltrim(str_replace($this->project->basePath(), '', $compDir), '/\\');
@@ -1138,7 +1139,7 @@ final class Studio
         }
         try {
             $component = RemoteRegistry::preview($file, $repo, $branch);
-            $html = $this->remoteDemo->render($component['source'], RemoteRegistry::preview($demo, $repo, $component['commit'])['source'], basename($file, '.lyn') . ' Demo');
+            $html = $this->remoteDemo->render($component['source'], RemoteRegistry::preview($demo, $repo, $component['commit'])['source'], SourceFile::name($file) . ' Demo');
         } catch (Throwable $e) {
             return Response::text(Mask::message($e->getMessage()), 500, RemoteDemo::HEADERS);
         }
@@ -1198,7 +1199,7 @@ final class Studio
             return Response::json(['error' => 'Component name is required'], 400);
         }
         [$compDir, $compNs] = $this->project->componentsTarget();
-        $path = UiKit::add($name, $compDir, $compNs, overwrite: $force);
+        $path = UiKit::add($name, $compDir, $compNs, overwrite: $force, extension: $this->project->extension());
         $this->project->refresh();
         return Response::json([
             'ok' => true,
@@ -1258,7 +1259,7 @@ final class Studio
         if (
             $realBase === false
             || $realFile === false
-            || !str_ends_with($realFile, '.lyn')
+            || !SourceFile::is($realFile)
             || !str_starts_with($realFile, $realBase . DIRECTORY_SEPARATOR)
             || !in_array($realFile, $knownFiles, true)
         ) {

@@ -68,6 +68,7 @@ vendor/bin/lyn serve
 ### Frontend & Reactivity
 - **Reactive `.lyn` Components & Zero `async`/`await`**: `state()`, shared `context()` across islands (with `serverOnly`/`allow`/`guard`/`strict` policies), local handler functions (`function inc(): void`), HTML5 Drag-and-Drop events, and ~80 PHP built-ins compiled to JS.
 - **Reactive `call()` Wrapper**: `[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call(...)` for external REST APIs, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions — with a failed call's data (`$errorData`), the last response's HTTP status (`$code`), race protection and automatic abort on unmount.
+- **Two File Extensions**: name source files `.lyn` or `.lphp`, or mix both in one project (`lyn new app --ext=lphp`).
 - **File-Based Pages & SPA Navigation**: `Pages/Products/Show.lyn` → `/products/show/{slug}`, nested `Layout.lyn`, `NotFound.lyn`, `#[Route]`, reactive `Lyn\Page::title()` / `Page::meta()` / `Page::path()`, shallow URL updates with full Back/Forward history (`lyn:popstate`), and seamless SPA swaps.
 - **Z-Index Layer Manager**: semantic stacking layers (`z_index()`, `z_index_next()`, `z_index_release()`) with SSR + browser parity.
 - **Hot Reloading & Built-in LSP 3.17 (`lyn lsp`)**: saved files update open pages in place (~90 ms) while preserving state, with full diagnostics, hover, completions, document symbols, and go-to-definition across VS Code, Neovim, Zed, Helix, and PhpStorm.

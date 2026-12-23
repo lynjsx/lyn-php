@@ -7,6 +7,7 @@ namespace Lyn;
 use Lyn\Compiler\CompiledFile;
 use Lyn\Compiler\CompileError;
 use Lyn\Compiler\FileCompiler;
+use Lyn\Compiler\SourceFile;
 use Lyn\Runtime\ComponentRegistry;
 use Lyn\Runtime\PageRenderer;
 use Lyn\Runtime\RawHtml;
@@ -67,7 +68,7 @@ final class Lyn
         $real = realpath($sourcePath) ?: $sourcePath;
         clearstatcache(true, $real);
         $hash = sha1($real . ':' . filemtime($real) . ':' . filesize($real) . ':' . self::compilerSignature());
-        $compiledPath = $cacheDir . '/' . basename($sourcePath, '.lyn') . '.' . $hash . '.php';
+        $compiledPath = $cacheDir . '/' . SourceFile::name($sourcePath) . '.' . $hash . '.php';
 
         if (!is_file($compiledPath)) {
             $source = file_get_contents($real);

@@ -12,7 +12,8 @@ says where they are:
 
 Other keys: `"name"`, `"pages"` (the pages folder, or `false`), `"components"`, `"public"`, `"navigation"`
 (`"spa"` or `"mpa"`, see [Pages](pages.md)), `"bootstrap"` (a PHP file every entry point runs before
-handling a request, see [Context](context.md)), `"database"`, `"migrations"` and `"port"`. They are the same
+handling a request, see [Context](context.md)), `"database"`, `"migrations"`, `"port"` and `"extension"` (what the generators name source
+files: `"lyn"` or `"lphp"`, which mean the same, see [File extensions](project-structure.md#file-extensions)). They are the same
 in every Lyn port: [Project structure and lyn.json](project-structure.md) lists them with their defaults.
 
 Files use PHP's own namespaces and `use function`, and the namespace follows the folder, the way PSR-4 works
@@ -61,6 +62,10 @@ the source files aren't even checked for changes.
 [Lyn for large teams](teams.md) covers folder conventions, reviewing server functions, and CI.
 
 ## Upgrading
+
+**A second file extension (lyn-php 0.14).** Source files may end in `.lphp` as well as `.lyn`; nothing changes for a
+project that uses `.lyn`. See [File extensions](project-structure.md#file-extensions). `lyn serve` needs the
+`lyn-hmr` program of this version: run `lyn hmr install` again (until then, pages poll for changes).
 
 **To the standard project format (lyn-php 0.14).** Every Lyn port now shares one layout (`ui/pages`,
 `ui/components`, `public/`, `database/migrations/`, `app/`) and one set of `lyn.json` keys; see

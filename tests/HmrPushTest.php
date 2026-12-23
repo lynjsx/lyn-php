@@ -191,7 +191,7 @@ final class HmrPushTest
             Assert::contains('<h1>First</h1>', $page);
             Assert::contains('<meta name="lyn-hmr" content="/_lyn/hmr">', $page);
             Assert::same([200, 'h1 { color: black; }'], self::get($front, '/site.css'), 'so do static files');
-            if (HmrBinary::namesVisitors($binary)) { // (an older one, installed here, isn't used by lyn serve)
+            if (HmrBinary::isCurrent($binary)) { // (an older one, installed here, isn't used by lyn serve)
                 Assert::same('127.0.0.1 local', self::get($front, '/who')[1], "the developer's browser");
                 foreach (['X-Forwarded-For: 203.0.113.9', 'Forwarded: for=203.0.113.9', 'CF-Connecting-IP: 203.0.113.9', "X_Forwarded_For: 127.0.0.1\r\nX-Real-IP: 203.0.113.9"] as $header) {
                     Assert::same('203.0.113.9 remote', self::get($front, '/who', explode("\r\n", $header))[1], "a visitor of a tunnel on this machine: {$header}");

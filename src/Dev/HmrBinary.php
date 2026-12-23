@@ -116,12 +116,12 @@ final class HmrBinary
      */
     public static function problem(string $binary): ?string
     {
-        if (self::namesVisitors($binary)) {
+        if (self::isCurrent($binary)) {
             return null;
         }
         $why = self::version($binary) === null
             ? "{$binary} doesn't run on this machine"
-            : "{$binary} is older than this Lyn and can't tell the visitors of a tunnel from you";
+            : "{$binary} is older than this Lyn: it doesn't watch .lphp files, or can't tell the visitors of a tunnel from you";
         return $why . ', so it isn\'t used: pages poll for changes. '
             . (getenv('LYN_HMR_BIN') === $binary
                 ? 'LYN_HMR_BIN names it: replace that file, or unset LYN_HMR_BIN and run `lyn hmr install`.'
@@ -137,12 +137,13 @@ final class HmrBinary
     }
 
     /**
-     * Whether the binary tells PHP who a tunnel (ngrok, cloudflared) connects for. Behind an older one, visitors
-     * of a tunnel that asks for localhost look like the developer, to whom Lyn Studio is open.
+     * Whether the binary is new enough for this Lyn: it watches .lphp files too, and tells PHP who a tunnel (ngrok,
+     * cloudflared) connects for. Behind an older one, visitors of a tunnel that asks for localhost look like the
+     * developer, to whom Lyn Studio is open.
      */
-    public static function namesVisitors(string $binary): bool
+    public static function isCurrent(string $binary): bool
     {
-        return preg_match('/\(protocol (\d+)\)/', self::version($binary) ?? '', $m) === 1 && (int) $m[1] >= 2;
+        return preg_match('/\(protocol (\d+)\)/', self::version($binary) ?? '', $m) === 1 && (int) $m[1] >= 3;
     }
 
     /**

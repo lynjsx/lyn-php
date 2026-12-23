@@ -12,7 +12,7 @@ vendor/bin/lyn check       # every problem with file:line:column
 vendor/bin/lyn serve       # dev server with hot reloading, http://127.0.0.1:8080
 ```
 
-A project has a `lyn.json`: `{"sources": {"ui": "App\\Ui"}, "cache": ".lyn-cache"}`. Optional keys: `"pages"` (folder or `false`), `"navigation"` (`"spa"` or `"ssr"`), `"bootstrap"` (a PHP file every entry point runs first, for `Context::define()` and `ServerRegistry::configure()`). The namespace follows the folder, like PSR-4.
+A project has a `lyn.json`: `{"sources": {"ui": "App\\Ui"}, "cache": ".lyn-cache"}`. Optional keys: `"pages"` (folder or `false`), `"navigation"` (`"spa"` or `"ssr"`), `"bootstrap"` (a PHP file every entry point runs first, for `Context::define()` and `ServerRegistry::configure()`), `"extension"` (`"lyn"` or `"lphp"`: what generators name source files; `Card.lyn` and `Card.lphp` mean the same and may be mixed; `lyn new app --ext=lphp`). The namespace follows the folder, like PSR-4.
 
 ```php
 <?php

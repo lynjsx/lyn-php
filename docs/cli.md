@@ -6,7 +6,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 
 | Command | Description |
 | --- | --- |
-| `lyn new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn application with chosen starter preset |
+| `lyn new <dir> [--minimal\|--api\|--saas] [--ext=lphp]` | Scaffold a new Lyn application with chosen starter preset; `--ext=lphp` names its source files `.lphp` instead of `.lyn` |
 | `lyn serve [target] [--port 8080] [--split] [--replicas N] [--worker-ports 4610-4619] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
 | `lyn check [target] [--format=text\|github\|json]` | Static-check every `.lyn` file for compile, type, and route problems (CI-ready) |
 | `lyn list [target] [--json]` | List pages, JSON endpoints, components, and server functions (with why a function runs on the server, when markup calls it) |
