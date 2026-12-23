@@ -48,6 +48,30 @@ jobs:
       - name: Tests
         run: php tests/run.php
 
+  # Faults that only Windows has (paths, permissions, processes) don't show anywhere else
+  windows:
+    name: PHP 8.4 / Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3
+          coverage: none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: hmr/go.mod
+      - name: Node packages
+        run: npm ci --ignore-scripts
+      - name: Tests
+        run: php tests/run.php
+
   # APCu on, as under PHP-FPM: Live's cursor cache and since() fast path are live paths there, and the cache
   # outlives a suite's database within one process. apc.enable_cli turns it on for the command line
   apcu:
