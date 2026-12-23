@@ -315,6 +315,8 @@ Credentials are verified automatically in this priority order:
 2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `admin`). Make a hash with `php -r "echo password_hash('your password', PASSWORD_DEFAULT);"` (bcrypt; Argon2id works too) and put it between single quotes in `.env`, because it contains `$`: `LYN_ADMIN_PASSWORD_HASH='$2y$12$...'`
 3. **Database `users` table (`Lyn\Auth`)**: verifies email/username against `Auth::tableName()` and `Auth::passwordColumn()` with constant-time dummy-hash protection
 
+While the `users` table decides who gets in and the database can't be reached, the console stays closed for everybody, you included: pages answer `403`, the API `503`, and the terminal or the log has the error. Start the database, or set `LYN_ADMIN_PASSWORD` to get in without it.
+
 ### Localhost Quick Admin Sign-In (Development Only)
 
 While you develop on your own machine, the login screen shows a **Localhost Dev — Quick Admin Sign-In** selector listing accounts whose `role` is in `['admin', 'super', 'superadmin', 'super_admin', 'owner']` for one-click sign-in via `POST /_lyn/admin/api/dev-login`. Other accounts are left out and refused. It signs in without a password, so it is there only while **all** of this holds (otherwise the list is empty and the endpoint answers `403`):

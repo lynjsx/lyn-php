@@ -1002,9 +1002,15 @@ final class AdminPanel
         $userSummary = $this->activeAdminUser();
         $loggedIn = $userSummary !== null;
 
-        $permObjects = Permissions::discoverInProject($this->project);
-        $rolesCount = Db::hasConnection() && Permissions::hasTables() ? count(Permissions::listRoles()) : 0;
-        $userGroupsCount = Db::hasConnection() && Schema::hasTable(Permissions::TABLE_GROUPS) ? count(Permissions::listUserGroups()) : 0;
+        $permObjects = [];
+        $rolesCount = $userGroupsCount = 0;
+        try {
+            $permObjects = Permissions::discoverInProject($this->project);
+            $rolesCount = Db::hasConnection() && Permissions::hasTables() ? count(Permissions::listRoles()) : 0;
+            $userGroupsCount = Db::hasConnection() && Schema::hasTable(Permissions::TABLE_GROUPS) ? count(Permissions::listUserGroups()) : 0;
+        } catch (Throwable $e) { // (the actions of the console are of use while the database is down, too)
+            ServerRegistry::report($e, 'AdminPanel::schema');
+        }
 
         return Response::json([
             'ok' => true,
@@ -1175,7 +1181,11 @@ final class AdminPanel
         $this->project->boot();
         Auth::clearCache();
 
-        $needsLogin = $this->shouldRequireLogin();
+        try {
+            $needsLogin = $this->shouldRequireLogin();
+        } catch (Throwable $e) {
+            return $this->accountsUnreachable($e, $isApi);
+        }
         $adminSession = $this->adminSessionUser();
         $authUser = $this->normalizeUser(Auth::user());
 
@@ -1228,14 +1238,24 @@ final class AdminPanel
         if ($this->ability !== null || $this->authenticate !== null || self::hasEnvCredentials()) {
             return true;
         }
-        return $this->hasDbUsersTable();
+        return self::hasUsersTable(); // (throws while the database can't be reached: "no accounts" would open the console)
+    }
+
+    /** Whether the app has accounts can't be told, so nobody gets in until its database answers. */
+    private function accountsUnreachable(Throwable $e, bool $isApi): Response
+    {
+        ServerRegistry::report($e, 'AdminPanel::access');
+        $reason = "The database can't be reached, so Lyn can't check whether this console asks for a sign-in. The server's terminal or log has the details.";
+        return $isApi
+            ? Response::json(['ok' => false, 'error' => $reason], 503)
+            : new Response(403, ['Content-Type' => 'text/html; charset=utf-8'], $this->renderForbiddenHtml($reason));
     }
 
     /** Signing in with the users table alone, without an ability: any of the app's users would do, so ask for a role. */
     private function needsAdministrator(): bool
     {
         return $this->guard === null && $this->ability === null && $this->authenticate === null
-            && !self::hasEnvCredentials() && $this->hasDbUsersTable();
+            && !self::hasEnvCredentials() && self::hasUsersTable();
     }
 
     private function hasAuthBackend(): bool
@@ -1394,6 +1414,13 @@ final class AdminPanel
 
         $this->project->boot();
         $user = null;
+        if ($this->authenticate === null && !self::hasEnvCredentials()) {
+            try {
+                self::hasUsersTable();
+            } catch (Throwable $e) {
+                return $this->accountsUnreachable($e, true);
+            }
+        }
 
         // 1. Custom authenticate callback
         if ($this->authenticate !== null) {
