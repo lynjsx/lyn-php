@@ -640,8 +640,8 @@ final class Queue
      * Returns live progress & status for a job ID, or `null` if unknown/expired.
      * Works even before the worker starts (falls back to `_lyn_jobs` for `'pending'` / `'running'`).
      *
-     * Pages show this, so outside debug mode `error` is "The job failed" unless the job threw an RpcError, whose
-     * message is written for visitors. The exception itself is in Queue::failed() and Queue::recentProgress().
+     * Pages show this, so `error` is "The job failed" unless the job threw an RpcError, whose message is written for
+     * visitors. The exception itself is in Studio, Queue::failed() and Queue::recentProgress().
      *
      * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}|null
      */
@@ -740,14 +740,14 @@ final class Queue
         };
     }
 
-    /** A stored "Class: message", or what visitors may see of it. */
+    /** What visitors may see of a stored "Class: message", in development too: who asks isn't known here, and live events go to everybody. */
     private static function publicError(mixed $error): ?string
     {
-        if (!is_string($error) || \Lyn\Runtime\ServerRegistry::isDebug()) {
-            return $error === null ? null : \Lyn\Dev\Mask::secrets((string) $error);
+        if (!is_string($error)) {
+            return null;
         }
         $class = explode(': ', $error, 2)[0];
-        return is_a($class, \Lyn\Runtime\RpcError::class, true) ? $error : 'The job failed';
+        return is_a($class, \Lyn\Runtime\RpcError::class, true) ? \Lyn\Dev\Mask::secrets($error) : 'The job failed';
     }
 
     /** Resets in-memory handler registry & ensured-table cache (for tests). */

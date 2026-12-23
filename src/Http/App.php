@@ -249,7 +249,8 @@ final class App
     private static function refuseInProduction(string $what): void
     {
         if (\Lyn\Config\Env::isProduction()) {
-            throw new \LogicException("{$what} is for development, and APP_ENV is production (or LYN_ENV)."
+            $why = \Lyn\Config\Env::unknownStage() ?? 'APP_ENV is production (or LYN_ENV)';
+            throw new \LogicException("{$what} is for development, and {$why}."
                 . ' Remove the call from the production entry point (or set APP_ENV to something else where you develop).');
         }
     }

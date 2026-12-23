@@ -149,6 +149,38 @@ final class UiKitAndCrudGeneratorTest
                 Assert::same($expected, array_column($introspect->invoke(null, $table, null)[3], 'required', 'name'), $table);
             }
 
+            // Columns that hold secrets are neither shown, nor asked for, nor sent to the browser
+            Db::statement('CREATE TABLE gen_users (id INTEGER PRIMARY KEY, name TEXT, email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, joined_by TEXT)');
+            Db::table('gen_users')->insert(['name' => 'Ada', 'email' => 'ada@example.com', 'password_hash' => '$2y$12$THEHASH', 'remember_token' => 'REMEMBERME']);
+            $users = UiScaffold::generateCrud('gen_users', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project);
+            Assert::same(['name', 'email', 'joined_by'], array_column($users['fields'], 'name'), 'the fields of the page');
+            $source = (string) file_get_contents($users['path']);
+            Assert::contains("// Left out, as they hold secrets: password_hash (can't be empty), remember_token.\n", $source);
+            Assert::contains('set it in save_gen_user()', $source);
+            Assert::same([], $project->check(), 'the page with the comment compiles');
+            $page = (new App($project))->handle('GET', '/gen-users');
+            Assert::same(200, $page->status);
+            Assert::contains('ada@example.com', $page->body);
+            $rpc = static fn (string $fn, array $args): string => $app->handle('POST', '/_lyn/rpc', ['content-type' => 'application/json', 'x-lyn-rpc' => '1'],
+                (string) json_encode(['fn' => 'KitApp\\Ui\\Pages\\' . $fn, 'args' => $args]))->body;
+            $list = $rpc('list_gen_users', ['', 'id', 'ASC', 1, 15]);
+            Assert::contains('ada@example.com', $list);
+            $saved = $rpc('save_gen_user', [['id' => 1, 'name' => 'Ada L.', 'email' => 'ada@example.com', 'joined_by' => null, 'password_hash' => 'mine']]);
+            Assert::contains('Ada L.', $saved);
+            foreach ([$page->body, $list, $saved] as $answer) {
+                Assert::notContains('THEHASH', $answer, 'the hash stays on the server');
+                Assert::notContains('REMEMBERME', $answer);
+            }
+            Assert::same('$2y$12$THEHASH', Db::table('gen_users')->find(1)['password_hash'], 'and nobody sets it from here');
+
+            $named = UiScaffold::generateCrud('gen_users', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', fields: UiScaffold::parseFields('email:email,remember_token:string'), overwrite: true, project: $project);
+            Assert::same(['email', 'remember_token'], array_column($named['fields'], 'name'), 'what the developer names is on the page');
+            Assert::notContains('Left out', (string) file_get_contents($named['path']));
+
+            Db::statement('CREATE TABLE gen_keys (id INTEGER PRIMARY KEY, api_key TEXT, client_secret TEXT)');
+            Assert::throws(static fn () => UiScaffold::generateCrud('gen_keys', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project), 'name the ones the page shows with --fields');
+            Assert::same(['title', 'price'], array_column($introspect->invoke(null, GenSecretive::class, null)[3], 'name'), "a model's fillable columns, too");
+
             // Delete via generated delete RPC
             $delResp = $app->handle('POST', '/_lyn/rpc', [
                 'content-type' => 'application/json',
@@ -186,4 +218,10 @@ final class GenProduct extends Model
     protected static array $fillable = ['title', 'price', 'category', 'secret_token'];
     protected static array $hidden = ['secret_token'];
     protected static array $casts = ['price' => 'float'];
+}
+
+final class GenSecretive extends Model
+{
+    protected static string $table = 'gen_products';
+    protected static array $fillable = ['title', 'price', 'api_token'];
 }

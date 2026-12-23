@@ -379,6 +379,9 @@ final class EdgeCasesTest
         $project = Project::fromConfigFile($dir . '/lyn.json');
         Assert::throws(static fn (): App => (new App($project))->hot(), 'APP_ENV is production');
         Assert::throws(static fn (): App => (new App($project))->studio(), 'production');
+        Env::set('APP_ENV', 'prodution');
+        Assert::throws(static fn (): App => (new App($project))->studio(), 'APP_ENV=prodution counts as production');
+        Env::set('APP_ENV', 'production');
         Assert::throws(static fn (): App => (new App($project))->admin(), 'production');
 
         Auth::defineGate('admin', static fn (mixed $user): bool => ($user['role'] ?? null) === 'admin');

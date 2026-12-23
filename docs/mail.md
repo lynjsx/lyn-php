@@ -43,8 +43,8 @@ If `Mailer::send()` runs before any `Mailer::use*()` call, what happens depends 
 | `APP_ENV` | What happens |
 |---|---|
 | `local`, `dev`, `development`, `testing`, `test` | The whole message is written to PHP's error log, so you can copy links from it |
-| `production`, `prod` | `send()` throws: a production server must not put reset links in its log instead of sending them |
-| unset or anything else | Only the recipients and subject are logged, not the body, and nothing is sent |
+| Any other name, such as `production` or `staging` | `send()` throws: a production server must not put reset links in its log instead of sending them |
+| not set | Only the recipients and subject are logged, not the body, and nothing is sent |
 
 To keep mail in a file on purpose, call `Mailer::useLog(__DIR__ . '/storage/mail.log')`.
 

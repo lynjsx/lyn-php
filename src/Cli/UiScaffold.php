@@ -8,6 +8,7 @@ use Lyn\Compiler\SourceFile;
 use Lyn\Db\Db;
 use Lyn\Db\Model;
 use Lyn\Db\Schema;
+use Lyn\Dev\Profiler;
 use Lyn\Project;
 use Lyn\Ui\UiKit;
 use ReflectionClass;
@@ -47,7 +48,7 @@ final class UiScaffold
         if (count($fields ?? []) > self::MAX_FIELDS) {
             throw new RuntimeException('A page for ' . number_format(count($fields)) . ' fields: ' . self::MAX_FIELDS . ' is the most');
         }
-        [$singular, $plural, $table, $resolvedFields] = self::introspect($modelOrName, $fields);
+        [$singular, $plural, $table, $resolvedFields, $secret] = self::introspect($modelOrName, $fields);
         // A table called list or match: PHP has no function of that name
         $component = \PhpToken::tokenize("<?php {$plural}")[1]->id === T_STRING ? $plural : "{$plural}Page";
         $slug = self::snake($singular);
@@ -69,6 +70,7 @@ final class UiScaffold
             fields: $resolvedFields,
             virtual: $virtual,
             auth: $auth,
+            secret: $secret,
         );
 
         self::write($path, $code, $overwrite, $project);
@@ -140,8 +142,9 @@ final class UiScaffold
 
     /**
      * @param list<array{name: string, type: string, label: string, required: bool}>|null $explicitFields
-     * @return array{0: string, 1: string, 2: string, 3: list<array{name: string, type: string, label: string, required: bool}>}
-     *         what one row and several are called (StudlyCase), the table and its fields
+     * @return array{0: string, 1: string, 2: string, 3: list<array{name: string, type: string, label: string, required: bool}>, 4: array<string, bool>}
+     *         what one row and several are called (StudlyCase), the table, its fields, and the columns left out as they hold
+     *         secrets (true: a new row needs a value for it)
      */
     private static function introspect(string $modelOrName, ?array $explicitFields): array
     {
@@ -174,12 +177,17 @@ final class UiScaffold
         }
         $fields = $explicitFields ?? [];
         $hidden = [];
+        // Columns that hold secrets (a password's hash, a token), by the names Studio masks by: they aren't taken from a
+        // model or table, only from --fields
+        $secret = [];
         if ($isModel && $fields === []) {
             $props = (new ReflectionClass($modelOrName))->getDefaultProperties();
             $hidden = is_array($props['hidden'] ?? null) ? $props['hidden'] : [];
             $casts = is_array($props['casts'] ?? null) ? $props['casts'] : [];
             foreach (is_array($props['fillable'] ?? null) ? $props['fillable'] : [] as $col) {
-                if (!in_array($col, $hidden, true)) {
+                if (Profiler::isSensitiveKey((string) $col)) {
+                    $secret[(string) $col] = false;
+                } elseif (!in_array($col, $hidden, true)) {
                     $fields[] = self::field((string) $col, (string) ($casts[$col] ?? 'string'), true);
                 }
             }
@@ -190,16 +198,22 @@ final class UiScaffold
                 // A column of the key that the database fills in isn't asked for; any other (tenant_id, a code) is, or no
                 // row could be added
                 $generated = $col['pk'] && ($col['default'] !== null || ($keys === 1 && self::sqlTypeToFieldType($col['type']) === 'int'));
-                if (!$generated && $col['name'] !== 'id' && self::usable($col['name'])
+                if (Profiler::isSensitiveKey($col['name'])) {
+                    $secret[$col['name']] = !$generated && ($col['pk'] || !$col['nullable']) && $col['default'] === null;
+                } elseif (!$generated && $col['name'] !== 'id' && self::usable($col['name'])
                     && !in_array($col['name'], ['created_at', 'updated_at', 'deleted_at', ...$hidden], true)) {
                     $fields[] = self::field($col['name'], self::sqlTypeToFieldType($col['type']), $col['pk'] || !$col['nullable']);
                 }
             }
         }
+        if ($fields === [] && $secret !== []) {
+            throw new RuntimeException("The columns of '{$table}' hold secrets by their names (" . implode(', ', array_keys($secret))
+                . '): name the ones the page shows with --fields');
+        }
         if ($fields === []) {
             $fields = [self::field('name', 'string', true), self::field('status', 'string', false)];
         }
-        return [$singular, $plural, $table, $fields];
+        return [$singular, $plural, $table, $fields, $secret];
     }
 
     /** @return array{name: string, type: string, label: string, required: bool} */
@@ -274,6 +288,7 @@ final class UiScaffold
         array $fields,
         bool $virtual,
         bool $auth,
+        array $secret,
     ): string {
         $authImport = $auth ? "use Lyn\\Auth;\n" : '';
         $authAttr = $auth ? "#[Auth]\n" : '';
@@ -306,6 +321,12 @@ final class UiScaffold
                 . '],';
         }
         $columnsCode = implode("\n", $columnsPhp);
+
+        // (a name can hold anything, so only what is safe in a comment is written)
+        $names = array_map(static fn (string $n, bool $needed): string => preg_replace('/[^\w ]+/', '_', $n) . ($needed ? " (can't be empty)" : ''), array_keys($secret), $secret);
+        $secretNote = $names === [] ? '' : '    // Left out, as they hold secrets: ' . implode(', ', $names) . ".\n"
+            . (in_array(true, $secret, true) ? "    // A new row needs a value for what can't be empty: set it in save_{$slug}().\n" : '');
+        $select = implode(', ', array_map(static fn (string $c): string => var_export($c, true), array_unique(['id', ...$colNames])));
 
         $listFn = "list_{$pluralSlug}";
         $saveFn = "save_{$slug}";
@@ -396,7 +417,7 @@ use Lyn\RateLimit;
     \$col = in_array(\$sortBy, \$allowedSort, true) ? \$sortBy : 'id';
     \$dir = strtoupper(\$sortDir) === 'ASC' ? 'ASC' : 'DESC';
 
-    \$q = Db::table('{$table}');
+    \$q = Db::table('{$table}')->select({$select}); // only what the page shows goes to the browser
     \$needle = trim(\$search);
     if (\$needle !== '') {
         \$like = '%' . \$needle . '%';
@@ -426,11 +447,11 @@ function {$saveFn}(array \$input): array
     \$id = isset(\$input['id']) ? (int) \$input['id'] : 0;
     if (\$id > 0) {
         Db::table('{$table}')->where('id', \$id)->update(\$clean);
-        return Db::table('{$table}')->find(\$id) ?? (['id' => \$id] + \$clean);
+        return Db::table('{$table}')->select({$select})->where('id', \$id)->first() ?? (['id' => \$id] + \$clean);
     }
 
     \$newId = Db::table('{$table}')->insertGetId(\$clean);
-    return Db::table('{$table}')->find((int) \$newId) ?? (['id' => (int) \$newId] + \$clean);
+    return Db::table('{$table}')->select({$select})->where('id', (int) \$newId)->first() ?? (['id' => (int) \$newId] + \$clean);
 }
 
 {$authAttr}#[RateLimit(max: 30, decaySeconds: 60)]
@@ -442,7 +463,7 @@ function {$deleteFn}(int \$id): bool
 {$authAttr}function {$component}(): mixed
 {
     Page::title('{$plural}');
-    \$columns = [
+{$secretNote}    \$columns = [
 {$columnsCode}
     ];
 

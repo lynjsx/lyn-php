@@ -29,7 +29,7 @@ DB_DSN=sqlite:database/app.sqlite
 | Key | Purpose |
 | --- | --- |
 | `APP_NAME` | Application display name |
-| `APP_ENV` | Environment (`local`, `staging`, `production`) |
+| `APP_ENV` | `local`, `dev`, `development`, `test` or `testing` where you develop. Every other name is production, `staging` and a misspelled `prodution` too; the error log then names it once an hour. Not set: development. `LYN_ENV` comes first |
 | `APP_DEBUG` | Enables verbose errors in dev (keep `false` in production) |
 | `APP_KEY` | Signing secret for `Auth::issueToken()` / `Auth::verifyToken()` & session security |
 | `DB_DSN` | PDO DSN (`sqlite:...`, `mysql:...`, `pgsql:...`) |

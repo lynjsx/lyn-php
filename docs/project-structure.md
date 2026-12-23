@@ -133,7 +133,17 @@ The app's name comes from its folder: `lyn new my-shop` names it "My Shop" in `l
 
 ## Upgrading an existing project
 
-Nothing has to change. To use the standard layout:
+Look at three things:
+
+- **`APP_ENV` (or `LYN_ENV`)**: a name Lyn doesn't know counts as production, with a line in the error log. It counted as
+  development. If you develop with a name of your own, such as `docker`, write `local`; `$app->hot()` and `$app->studio()`
+  refuse to start otherwise. A `.env` that is there but can't be read, or that is UTF-16, stops the app.
+- **Failed jobs**: `Queue::progress()` says `The job failed`, in debug mode too. The exception is in Studio and the log.
+- **CRUD pages made by `lyn make:crud`** before this version send every column of the table to the browser, also those
+  the page doesn't show. If yours is for a table with password hashes or tokens, make it again with `--force`, or add
+  `->select('id', 'name', 'email')` with the columns of the page to its three queries.
+
+To use the standard layout:
 
 1. Rename `ui/Pages` to `ui/pages` and `ui/Components` to `ui/components` (namespaces stay as they are), and
    set `"pages": "ui/pages"` if lyn.json names the old folder. On a case-insensitive disk (macOS, Windows),

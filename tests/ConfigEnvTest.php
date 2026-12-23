@@ -106,5 +106,87 @@ final class ConfigEnvTest
             @rmdir($cfgDir);
             Config::reset();
         }
+
+        $this->whichNamesAreProduction();
+        $this->filesThatHideTheName();
+    }
+
+    private function whichNamesAreProduction(): void
+    {
+        $log = sys_get_temp_dir() . '/lyn_stage_' . bin2hex(random_bytes(4)) . '.log';
+        $before = ini_set('error_log', $log);
+        try {
+            foreach (['development', 'Dev', ' LOCAL ', 'test', 'testing'] as $name) {
+                Env::reset();
+                Env::set('APP_ENV', $name);
+                Assert::same([false, null], [Env::isProduction(), Env::unknownStage()], $name);
+            }
+            foreach (['production', 'PROD', ' Production '] as $name) {
+                Env::reset();
+                Env::set('APP_ENV', $name);
+                Assert::same([true, null], [Env::isProduction(), Env::unknownStage()], $name);
+            }
+            Assert::true(!is_file($log), 'known names are not worth a word');
+
+            $odd = 'staging-' . bin2hex(random_bytes(4));
+            for ($request = 0; $request < 3; $request++) {
+                Env::reset();
+                Env::set('APP_ENV', $odd);
+                Assert::same([true, true], [Env::isProduction(), Env::isProduction()], 'a name that is not known counts as production');
+            }
+            Assert::same(1, substr_count((string) file_get_contents($log), "APP_ENV={$odd} counts as production. Where you develop, write local"), 'said once, not with every request');
+
+            Env::reset();
+            Env::set('APP_ENV', 'local');
+            Env::set('LYN_ENV', "prod\nution\x1b[31m" . str_repeat('x', 500));
+            Assert::true(Env::isProduction(), 'LYN_ENV comes first');
+            Assert::matches('/^LYN_ENV=prod\?ution\?\[31mx{1,60} counts as production/', (string) Env::unknownStage());
+        } finally {
+            ini_set('error_log', (string) $before);
+            @unlink($log);
+            Env::reset();
+        }
+    }
+
+    /** What an .env file looks like must never start a server in development. */
+    private function filesThatHideTheName(): void
+    {
+        $dir = sys_get_temp_dir() . '/lyn_env_' . bin2hex(random_bytes(4));
+        mkdir($dir);
+        $was = [getenv('APP_ENV'), getenv('LYN_ENV')];
+        putenv('APP_ENV');
+        putenv('LYN_ENV');
+        try {
+            foreach ([
+                'a comment behind a quoted value' => "APP_ENV=\"production\" # live\n",
+                'a tab before the comment' => "APP_ENV=production\t# live\n",
+                'a byte order mark and a letter in Latin-1' => "\xEF\xBB\xBFAPP_ENV=production\nNAME=caf\xE9\n",
+                'line ends of an old Mac' => "A=1\rAPP_ENV=production\r",
+            ] as $what => $text) {
+                Env::reset();
+                file_put_contents("{$dir}/env", $text);
+                Env::load("{$dir}/env", override: true);
+                Assert::same([true, null], [Env::isProduction(), Env::unknownStage()], $what);
+            }
+            symlink("{$dir}/nothing", "{$dir}/link");
+            file_put_contents("{$dir}/utf16", mb_convert_encoding("APP_ENV=production\n", 'UTF-16LE', 'UTF-8'));
+            foreach (['utf16' => 'UTF-16', 'link' => 'Could not read env file', '' => 'Could not read env file'] as $name => $says) {
+                Env::reset();
+                Assert::throws(static fn () => Env::load("{$dir}/{$name}"), $says);
+                Assert::true(Env::isProduction(), "'{$name}' can't be read, so it may say production");
+            }
+            Env::reset();
+            Assert::same([], Env::load("{$dir}/none"), 'no file is no mistake');
+            Assert::true(!Env::isProduction(), 'and means development');
+        } finally {
+            foreach (['APP_ENV', 'LYN_ENV'] as $i => $name) {
+                putenv($was[$i] === false ? $name : "{$name}={$was[$i]}");
+            }
+            foreach (['env', 'utf16', 'link'] as $name) {
+                @unlink("{$dir}/{$name}");
+            }
+            @rmdir($dir);
+            Env::reset();
+        }
     }
 }
