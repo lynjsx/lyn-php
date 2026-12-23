@@ -44,6 +44,8 @@ All of Studio works with the keyboard, and says to a screen reader what changed:
 ### 5. Database, Migrations & Queue Monitor
 - **Table Browser**: lists every table, row count, and column schema, with **PK** at the columns of the primary key; click any table in the sidebar to browse paginated rows.
 - **SQL Query Runner**: executes one reading `SELECT` / `WITH` / `PRAGMA` / `EXPLAIN` / `SHOW` statement by default, in a read-only transaction. Writes, functions that read the server's files, take locks or wait, and comments or quotes that databases read in different ways are blocked unless you explicitly check **Allow write queries**. Results show as a table, one column per field (the first 200 rows; `NULL` marked, JSON values shown inline); switch to **JSON** to see the raw response.
+  - On a SQLite file, a statement that takes longer than 30 seconds is stopped and what it wrote is undone: it runs in a PHP process of its own (`proc_open`), because PHP can't interrupt SQLite. That isn't possible for a database in memory, one with temporary tables or an open transaction, and a statement with a function, collation or module the app added to its connection. There a query that never ends still ends the dev server at PHP's `max_execution_time`.
+  - One statement at a time: a transaction it leaves open (`BEGIN`) is rolled back, and the answer says so.
 - **Migrations**: displays applied vs. pending migrations with one-click **Run Migrations** and **Rollback Last Batch**.
 - **Queue & Jobs Monitor**: displays live **Pending**, **Delayed**, **Reserved**, and **Failed** job counts, visual **Job Progress** bars (`$job->progress()`), active job payloads, and dead-letter recovery (**Work Ready Jobs**, **Retry**, **Retry All**, **Forget**, **Flush Failed**).
 

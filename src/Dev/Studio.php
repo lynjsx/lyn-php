@@ -725,12 +725,23 @@ final class Studio
 
         $start = hrtime(true);
         if ($problem === null) {
-            $read = SqlGuard::read($sql, 200, $connection);
+            $read = SqlProcess::run($sql, false, 200, $connection) ?? SqlGuard::read($sql, 200, $connection);
             $ms = round((hrtime(true) - $start) / 1e6, 2);
             return Response::json(['type' => 'select', 'rows' => self::cells($read['rows']), 'count' => $read['count'], 'durationMs' => $ms]);
         }
 
-        $affected = Db::statement($sql, [], $connection);
+        $done = SqlProcess::run($sql, true, 0, $connection);
+        if ($done !== null) {
+            Db::record(Db::real($connection), $sql, [], $start, $done['count']);
+            [$affected, $open] = [$done['count'], $done['open']];
+        } else {
+            $within = Db::inTransaction($connection); // the app's own
+            $affected = Db::statement($sql, [], $connection);
+            $open = !$within && Db::driver($connection) === 'sqlite' && SqlProcess::isOpen(Db::pdo($connection));
+        }
+        if ($open) {
+            return Response::json(['error' => 'Rolled back: the statement left a transaction open, and Studio runs one statement at a time'], 422);
+        }
         $ms = round((hrtime(true) - $start) / 1e6, 2);
         return Response::json(['type' => 'statement', 'affected' => $affected, 'durationMs' => $ms]);
     }

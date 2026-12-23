@@ -116,7 +116,7 @@ Unknown action: `404 {"error":"Unknown studio endpoint"}`. Studio is off in prod
 | `db/connections` | read | | |
 | `db/tables` | read | query `connection?` | |
 | `db/rows` | read | query `table`, `page` (1), `perPage` (25, max 100), `connection?` | `400` not connected, `404` unknown table, `500` a table that is there but can't be read |
-| `db/query` | mutation | `{sql, allowWrite?: bool, connection?}` | `400` not connected or no SQL; `403` for anything but a single read-only SELECT without `allowWrite`: `Not run, because <why>. To run it anyway, enable "Allow write queries"`; an error of the statement: see [below](#errors-of-the-database) |
+| `db/query` | mutation | `{sql, allowWrite?: bool, connection?}` | `400` not connected or no SQL; `403` for anything but a single read-only SELECT without `allowWrite`: `Not run, because <why>. To run it anyway, enable "Allow write queries"`; `422` for a statement stopped after 30 seconds (SQLite files) and one that left a transaction open (it is rolled back); an error of the statement: see [below](#errors-of-the-database) |
 | `migrations` | read | query `connection?` | |
 | `migrations/run` | mutation | `{connection?}` | `400` not connected; an error of a migration: see [below](#errors-of-the-database) |
 | `migrations/rollback` | mutation | `{connection?}` (the last batch) | as `migrations/run` |

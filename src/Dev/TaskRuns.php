@@ -237,7 +237,7 @@ final class TaskRuns
      *
      * @return list<string>
      */
-    private static function withoutSockets(): array
+    public static function withoutSockets(): array
     {
         $shells = PHP_OS_FAMILY === 'Windows' ? [] : array_filter(['/bin/bash', '/usr/bin/bash', '/usr/local/bin/bash', '/bin/sh'], is_executable(...));
         // (a shell that can't close number 10 takes it for a command's name and ends, so that is tried in a ( ) first)
@@ -246,7 +246,7 @@ final class TaskRuns
     }
 
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
-    private static function php(): string
+    public static function php(): string
     {
         return in_array(PHP_SAPI, ['cli', 'cli-server'], true) ? PHP_BINARY : PHP_BINDIR . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php');
     }

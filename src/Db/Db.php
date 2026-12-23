@@ -722,8 +722,13 @@ final class Db
         self::$queryLog = [];
     }
 
-    /** @param array<int|string, mixed> $bindings */
-    private static function record(string $connection, string $sql, array $bindings, int $startNs, int $rows): void
+    /**
+     * Adds a statement to the query log, when it is on.
+     *
+     * @internal
+     * @param array<int|string, mixed> $bindings
+     */
+    public static function record(string $connection, string $sql, array $bindings, int $startNs, int $rows): void
     {
         if (!self::$logging) {
             return;

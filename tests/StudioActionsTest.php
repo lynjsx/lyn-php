@@ -30,7 +30,7 @@ final class StudioActionsTest
     /** @var list<string> a test each */
     public const CASES = [
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'aDatabaseThatIsDown', 'queriesKeepTheirCount',
-        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
+        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'anEndlessStatement', 'statementsInAProcessOfTheirOwn', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
         'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents', 'exportByAnotherCase',
         'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites', 'refusalsAreMasked',
     ];
@@ -290,6 +290,125 @@ final class StudioActionsTest
         // (php itself: phpdbg, which measures coverage, runs no shutdown functions after an exit() in a callback)
         exec(escapeshellarg(Assert::php()) . ' ' . escapeshellarg($this->dir . '/stops.php') . ' 2>&1', $out);
         Assert::same("reading\nquery_only=0", implode("\n", $out));
+    }
+
+    /** PHP can't interrupt SQLite and ended the whole dev server two seconds after max_execution_time */
+    private function anEndlessStatement(): void
+    {
+        $endless = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)';
+        $file = $this->dir . '/shop.sqlite';
+        (new \PDO('sqlite:' . $file))->exec('CREATE TABLE t (i INTEGER); INSERT INTO t VALUES (1)');
+        // A php -S of its own, with the limit that would end it after 1 + 1 seconds
+        $this->file('router.php', '<?php error_reporting(E_ALL & ~E_DEPRECATED); require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register();
+            \Lyn\Dev\SqlProcess::$seconds = 1.5;
+            \Lyn\Db\Db::register(' . var_export('sqlite:' . $file, true) . ');
+            $project = \Lyn\Project::fromConfigFile(__DIR__ . "/lyn.json");
+            $studio = new \Lyn\Dev\Studio($project, new \Lyn\Dev\Profiler(__DIR__ . "/profiler"));
+            $answer = $studio->handle(new \Lyn\Http\Request("POST", "/_lyn/studio/api/db/query", [], ["host" => "127.0.0.1:8080", "x-lyn-studio" => "1", "content-type" => "application/json"], (string) file_get_contents("php://input"), [], "127.0.0.1"));
+            echo json_encode(["status" => $answer->status, "pid" => getmypid()] + json_decode($answer->body, true));');
+        $socket = stream_socket_server('tcp://127.0.0.1:0');
+        $address = (string) stream_socket_get_name($socket, false);
+        fclose($socket);
+        $server = proc_open([Assert::php(), '-d', 'max_execution_time=1', '-d', 'hard_timeout=1', '-S', $address, $this->dir . '/router.php'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', $this->dir . '/server.log', 'w']], $pipes);
+        $ask = static fn (string $sql, bool $write): array => (array) json_decode((string) @file_get_contents("http://{$address}/", false, stream_context_create(['http' => [
+            'method' => 'POST', 'content' => json_encode(['sql' => $sql, 'allowWrite' => $write]), 'timeout' => 20, 'ignore_errors' => true]])), true);
+        try {
+            for ($i = 0; $i < 100 && ($first = $ask('SELECT i FROM t', false)) === []; $i++) {
+                usleep(50_000);
+            }
+            Assert::same([200, [['i' => 1]]], [$first['status'] ?? null, $first['rows'] ?? null], (string) @file_get_contents($this->dir . '/server.log'));
+            foreach ([[$endless . ' SELECT count(*) FROM n', false], ["INSERT INTO t {$endless} SELECT i FROM n", true], ["UPDATE t SET i = ({$endless} SELECT count(*) FROM n)", true]] as [$sql, $write]) {
+                $start = microtime(true);
+                $answer = $ask($sql, $write);
+                Assert::same([422, 'Stopped: the statement took longer than 1.5 seconds. What it wrote is undone', $first['pid']], [$answer['status'] ?? null, $answer['error'] ?? null, $answer['pid'] ?? null], $sql);
+                Assert::same(true, microtime(true) - $start < 10, 'in time');
+                // The server goes on, nothing is left of it and the next one may write
+                Assert::same([200, [['i' => 1]]], [($after = $ask('SELECT i FROM t', false))['status'] ?? null, $after['rows'] ?? null], $sql);
+                Assert::same([200, 1], [($after = $ask('UPDATE t SET i = 1', true))['status'] ?? null, $after['affected'] ?? null], $sql);
+            }
+        } finally {
+            proc_terminate($server, 9);
+            proc_close($server);
+        }
+    }
+
+    /** What such a process has to know of the app's connection, and the statements it can't run */
+    private function statementsInAProcessOfTheirOwn(): void
+    {
+        $file = $this->dir . "/the 'shop'.sqlite";
+        Db::connect('sqlite:' . $file);
+        $pdo = Db::pdo();
+        $elsewhere = static fn (string $sql, bool $write = false): bool => \Lyn\Dev\SqlProcess::run($sql, $write, 200) !== null;
+        $write = fn (string $sql): array => $this->ask('db/query', ['sql' => $sql, 'allowWrite' => true]);
+        $read = fn (string $sql): mixed => ($a = $this->ask('db/query', ['sql' => $sql]))['rows'] ?? [$a['status'], $a['error']];
+
+        // Values come back as they were
+        Assert::same([200, 0], [($a = $write('CREATE TABLE t (id INTEGER PRIMARY KEY, v)'))['status'], $a['affected'] ?? $a['error']]);
+        Assert::same([200, 4], [($a = $write("INSERT INTO t VALUES (1, 9223372036854775807), (2, 1.5), (3, x'00ff'), (4, NULL)"))['status'], $a['affected'] ?? $a['error']]);
+        Assert::same(true, $elsewhere('SELECT 1'));
+        $there = \Lyn\Dev\SqlProcess::run('SELECT v FROM t ORDER BY id', false, 3);
+        Assert::same([PHP_INT_MAX, 1.5, "\0\xff"], array_column($there['rows'], 'v'));
+        Assert::same(4, $there['count'], 'all are counted');
+        Assert::same(SqlGuard::read('SELECT v FROM t ORDER BY id', 3), ['rows' => $there['rows'], 'count' => 4]);
+        // A mistake is the database's message, a failed write changes nothing
+        Assert::contains('nothing_here', $read('SELECT * FROM nothing_here')[1]);
+        $bad = $write('INSERT INTO t VALUES (5, 1), (1, 1)');
+        Assert::same(500, $bad['status']);
+        Assert::contains('UNIQUE', $bad['error']);
+        Assert::same([['n' => 4]], $read('SELECT count(*) AS n FROM t'));
+        Assert::same(500, $this->ask('db/query', ['sql' => 'SELECT abs(-9223372036854775808)'])['status']);
+        // A read can't write there either
+        try {
+            \Lyn\Dev\SqlProcess::run('DELETE FROM t', false, 1);
+            Assert::same(true, false, 'a read wrote');
+        } catch (\PDOException $e) {
+            Assert::contains('readonly', $e->getMessage());
+        }
+        // The connection's settings and the files attached to it
+        $write('CREATE TABLE child (t INTEGER REFERENCES t (id))');
+        Assert::contains('FOREIGN KEY', $write('INSERT INTO child VALUES (99)')['error'] ?? '');
+        $pdo->exec('PRAGMA foreign_keys = OFF');
+        Assert::same(200, $write('INSERT INTO child VALUES (99)')['status']);
+        $pdo->exec('PRAGMA foreign_keys = ON');
+        $pdo->exec('ATTACH DATABASE ' . $pdo->quote($this->dir . '/two.sqlite') . ' AS "the ""second"""');
+        Assert::same(200, $write('CREATE TABLE "the ""second""".other AS SELECT 7 AS n')['status']);
+        Assert::same(true, $elsewhere('SELECT n FROM "the ""second""".other'));
+        Assert::same([['n' => 7]], $read('SELECT n FROM "the ""second""".other'));
+        // A transaction it leaves open is undone, and the page is told
+        foreach (['BEGIN', 'BEGIN IMMEDIATE', 'SAVEPOINT a'] as $begin) {
+            $answer = $write($begin);
+            Assert::same(422, $answer['status'], $begin);
+            Assert::contains('left a transaction open', $answer['error']);
+            Assert::same(false, Db::inTransaction());
+        }
+        Assert::same(500, $write('COMMIT')['status'], 'none is open');
+        // Only the app's connection has its functions, its transaction and its temporary tables
+        @$pdo->sqliteCreateFunction('twice', static fn (int $n): int => $n * 2, 1);
+        Assert::same(false, $elsewhere('SELECT twice(4) AS n'));
+        Assert::same([['n' => 8]], $read('SELECT twice(4) AS n'));
+        Assert::same(200, $write('UPDATE t SET v = twice(id)')['status']);
+        Assert::same([['v' => 8]], $read('SELECT v FROM t WHERE id = 4'));
+        $pdo->beginTransaction();
+        $pdo->exec('DELETE FROM t WHERE id = 4');
+        Assert::same([false, false], [$elsewhere('SELECT 1'), $elsewhere('DELETE FROM t', true)]);
+        Assert::same([['n' => 3]], $read('SELECT count(*) AS n FROM t'));
+        Assert::same(200, $write('DELETE FROM t WHERE id = 3')['status']);
+        Assert::same(true, $pdo->inTransaction(), 'the app\'s own transaction stays open');
+        $pdo->rollBack();
+        Assert::same([['n' => 4]], $read('SELECT count(*) AS n FROM t'));
+        // A file the app reads only isn't written to by another process
+        if (defined('PDO::SQLITE_OPEN_READONLY')) {
+            Db::connect('sqlite:' . $file, options: [\PDO::SQLITE_ATTR_OPEN_FLAGS => \PDO::SQLITE_OPEN_READONLY]);
+            Assert::same([true, false], [$elsewhere('SELECT 1'), $elsewhere('DELETE FROM t', true)]);
+            Assert::contains('readonly', $write('DELETE FROM t')['error'] ?? '');
+        }
+        Db::connect('sqlite:' . $file);
+        Db::pdo()->exec('CREATE TEMP TABLE mine AS SELECT 3 AS n');
+        Assert::same([['n' => 3]], $read('SELECT n FROM mine'));
+        Db::connect('sqlite::memory:');
+        Assert::same(false, $elsewhere('SELECT 1'));
+        Assert::same(422, $write('BEGIN')['status'], 'in memory too');
+        Assert::same(false, Db::inTransaction());
     }
 
     // ------------------------------------------------------------------------------------------ accounts
