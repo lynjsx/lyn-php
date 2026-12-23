@@ -47,8 +47,6 @@ final class Permissions
     /** @var array<string, list<string>> per-request effective permissions cache keyed by user identity */
     private static array $cache = [];
 
-    private static bool $tablesEnsured = false;
-
     /** Programmatically registers a named Permission Object for discovery in `/_lyn/admin`. */
     public static function define(
         string $key,
@@ -132,7 +130,6 @@ final class Permissions
         self::$resolver = null;
         self::$grantedOverride = null;
         self::$cache = [];
-        self::$tablesEnsured = false;
     }
 
     /**
@@ -260,7 +257,9 @@ final class Permissions
         if (!Db::hasConnection()) {
             throw new \RuntimeException('No database connection configured. Connect a database via Db::connect() to manage roles and user groups.');
         }
-        if (self::$tablesEnsured && self::hasTables()) {
+        // (looked for first: a database user that may only read and write rows can't even say CREATE TABLE IF NOT EXISTS)
+        $all = [self::TABLE_PERMISSIONS, self::TABLE_ROLES, self::TABLE_ROLE_PERMISSIONS, self::TABLE_GROUPS, self::TABLE_GROUP_MEMBERS, self::TABLE_GROUP_ROLES, self::TABLE_USER_ROLES];
+        if (array_diff($all, Schema::tables()) === []) {
             return;
         }
 
@@ -318,8 +317,6 @@ final class Permissions
             $t->integer('role_id');
             $t->unique(['user_id', 'role_id']);
         }, ifNotExists: true);
-
-        self::$tablesEnsured = true;
     }
 
     // -------------------------------------------------------------------------

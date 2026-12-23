@@ -42,6 +42,9 @@ final class ComponentRegistry
     /** How many components being rendered are inside markup the browser re-renders (see ComponentContext::$plain) */
     private static int $plainDepth = 0;
 
+    /** @see liveCursor() */
+    private static ?int $liveCursor = null;
+
     public static function reset(): void
     {
         self::$components = [];
@@ -53,6 +56,7 @@ final class ComponentRegistry
         self::$idPrefix = 'pe-';
         self::$expectingRenderEntry = false;
         self::$plainDepth = 0;
+        self::$liveCursor = null;
     }
 
     public static function resetRenderSession(string $idPrefix = 'pe-'): void
@@ -63,6 +67,7 @@ final class ComponentRegistry
         self::$idPrefix = $idPrefix;
         self::$expectingRenderEntry = false;
         self::$plainDepth = 0;
+        self::$liveCursor = null;
     }
 
     public static function consumeRenderEntry(): bool
@@ -122,6 +127,23 @@ final class ComponentRegistry
         }
 
         return self::$contextStack[array_key_last(self::$contextStack)];
+    }
+
+    /**
+     * The number of the newest live event when the first component with live() values began: from there on the page asks
+     * for events. Taken before any of these values is read (compiled code calls this first), else a change in between
+     * would never be heard of; and once for all of them, for what a component read and passes to the ones inside it.
+     */
+    public static function liveCursor(): int
+    {
+        try {
+            return self::$liveCursor ??= \Lyn\Live\Live::latestCursor();
+        } catch (\Throwable $e) {
+            // Redis is down, say. The page has what it needs to be shown; it asks for all events there are once they
+            // can be read again
+            ErrorLog::write('[lyn] Live: the number of the newest event could not be read. ' . $e::class . ': ' . $e->getMessage());
+            return self::$liveCursor = 0;
+        }
     }
 
     /**
@@ -196,6 +218,9 @@ final class ComponentRegistry
             throw new RuntimeException("<{$name}> is nested more than " . self::MAX_DEPTH . ' components deep: a component that renders itself without end?');
         }
 
+        if (self::$contextStack === []) {
+            self::$liveCursor = null;
+        }
         $instanceId = self::$idPrefix . self::$instanceCounter++;
         $plain = $inBlock || self::$plainDepth > 0;
         $context = new ComponentContext($name, $instanceId, plain: $plain);

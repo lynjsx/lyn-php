@@ -28,8 +28,14 @@ final class Db
     /** @var array<string, int> transaction nesting depth per connection */
     private static array $txDepth = [];
 
-    /** @var array<string, array<int, list<Closure>>> afterCommit() callbacks per connection and nesting level */
+    /** @var array<string, array<int, array<int|string, Closure>>> afterCommit() callbacks per connection and nesting level */
     private static array $afterCommit = [];
+
+    /** @var array<string, array<int, array<int|string, Closure>>> the same for beforeCommit() */
+    private static array $beforeCommit = [];
+
+    /** How many beforeCommit() callbacks may wait: an import of a million rows mustn't fill the memory */
+    private const MAX_WAITING = 10_000;
 
     /** @var array<string, string> driver name per connection */
     private static array $drivers = [];
@@ -64,7 +70,7 @@ final class Db
         string $name = 'default',
         bool $wal = false,
     ): void {
-        unset(self::$connections[$name], self::$drivers[$name], self::$txDepth[$name]);
+        unset(self::$connections[$name], self::$drivers[$name], self::$txDepth[$name], self::$afterCommit[$name], self::$beforeCommit[$name]);
         self::$names[$name] = true;
         self::$configs[$name] = [
             'dsn' => $dsn,
@@ -132,6 +138,7 @@ final class Db
         self::$connections[$name] = $pdo;
         self::$drivers[$name] = $driver;
         self::$txDepth[$name] = 0;
+        unset(self::$afterCommit[$name], self::$beforeCommit[$name]);
         return $pdo;
     }
 
@@ -341,8 +348,11 @@ final class Db
      *
      * A transaction begun on the PDO directly (`Db::pdo()->beginTransaction()`) isn't tracked: there,
      * $callback runs at once.
+     *
+     * @param ?string $once a name: $callback isn't added when one of that name already waits in this transaction() or in
+     *        one around it, so that a thousand changes make one call
      */
-    public static function afterCommit(Closure $callback, string $connection = 'default'): void
+    public static function afterCommit(Closure $callback, string $connection = 'default', ?string $once = null): void
     {
         $connection = self::real($connection);
         $level = self::$txDepth[$connection] ?? 0;
@@ -350,7 +360,97 @@ final class Db
             $callback();
             return;
         }
-        self::$afterCommit[$connection][$level][] = $callback;
+        self::wait(self::$afterCommit[$connection], $level, $callback, $once);
+    }
+
+    /**
+     * Runs $callback as the last thing before the transaction() it is called in commits, still inside it, or now when no
+     * transaction() is open on $connection. A rollback drops it, as with afterCommit(). If it throws, the others still
+     * run, and then the transaction rolls back. When 10,000 wait, they run before the next one is added.
+     *
+     * For a row whose number tells others how far they have read: on PostgreSQL and MySQL it is numbered at the INSERT
+     * but seen at the COMMIT, and the longer that takes, the more rows with higher numbers are seen before it.
+     *
+     * @param ?string $once see afterCommit()
+     * @internal
+     */
+    public static function beforeCommit(Closure $callback, string $connection = 'default', ?string $once = null): void
+    {
+        $connection = self::real($connection);
+        $level = self::$txDepth[$connection] ?? 0;
+        if ($level === 0) {
+            $callback();
+            return;
+        }
+        if (count(self::$beforeCommit[$connection][$level] ?? []) >= self::MAX_WAITING) {
+            self::runBeforeCommit($connection, $level);
+        }
+        self::wait(self::$beforeCommit[$connection], $level, $callback, $once);
+    }
+
+    /** How many callbacks wait for the end of the transaction() that is open on $connection. @internal */
+    public static function waiting(string $connection = 'default'): int
+    {
+        $connection = self::real($connection);
+        $all = [...array_values(self::$beforeCommit[$connection] ?? []), ...array_values(self::$afterCommit[$connection] ?? [])];
+        return array_sum(array_map(count(...), $all));
+    }
+
+    /** @param ?array<int, array<int|string, Closure>> $waiting by nesting level; a callback with a name has it as its key */
+    private static function wait(?array &$waiting, int $level, Closure $callback, ?string $once): void
+    {
+        if ($once === null) {
+            $waiting[$level][] = $callback;
+            return;
+        }
+        for ($outer = 1; $outer <= $level; $outer++) {
+            if (isset($waiting[$outer][":{$once}"])) {
+                return;
+            }
+        }
+        $waiting[$level][":{$once}"] = $callback;
+    }
+
+    /** A savepoint is released: what waited for it now waits for the transaction around it. */
+    private static function waitForOuter(?array &$waiting, int $level): void
+    {
+        foreach ($waiting[$level] ?? [] as $key => $callback) {
+            if (is_string($key)) {
+                $waiting[$level - 1][$key] ??= $callback;
+            } else {
+                $waiting[$level - 1][] = $callback;
+            }
+        }
+        unset($waiting[$level]);
+    }
+
+    /** Runs what waits at this level, and what that adds to it, in the order it came. */
+    private static function runBeforeCommit(string $connection, int $level): void
+    {
+        while (($callbacks = self::$beforeCommit[$connection][$level] ?? []) !== []) {
+            unset(self::$beforeCommit[$connection][$level]);
+            self::runAll($callbacks);
+        }
+    }
+
+    /**
+     * Runs all of them, and throws the first exception once the last one is done.
+     *
+     * @param array<int|string, Closure> $callbacks
+     */
+    private static function runAll(array $callbacks): void
+    {
+        $first = null;
+        foreach ($callbacks as $callback) {
+            try {
+                $callback();
+            } catch (Throwable $e) {
+                $first ??= $e;
+            }
+        }
+        if ($first !== null) {
+            throw $first;
+        }
     }
 
     /** How many transaction() calls are open on $connection: 0 outside one, 2 inside a nested one. */
@@ -361,13 +461,31 @@ final class Db
 
     /**
      * Whether a transaction is open on the connection: one begun by Db::transaction(), or on the PDO directly.
-     * Before PHP 8.4, pdo_sqlite's inTransaction() misses the `BEGIN IMMEDIATE` Db::transaction() issues itself,
-     * so Lyn's own depth is checked first.
+     * Before PHP 8.4, pdo_sqlite's inTransaction() misses a `BEGIN IMMEDIATE`, Db::transaction()'s own or the app's,
+     * so Lyn's own depth is checked first, and SQLite is asked.
      */
     public static function inTransaction(string $connection = 'default'): bool
     {
-        return self::transactionLevel($connection) > 0
-            || (self::isConnected($connection) && self::pdo($connection)->inTransaction());
+        if (self::transactionLevel($connection) > 0) {
+            return true;
+        }
+        if (!self::isConnected($connection)) {
+            return false;
+        }
+        $pdo = self::pdo($connection);
+        if ($pdo->inTransaction()) {
+            return true;
+        }
+        if (PHP_VERSION_ID >= 80400 || self::driver($connection) !== 'sqlite') {
+            return false;
+        }
+        try {
+            $pdo->exec('BEGIN'); // refused inside a transaction; by itself it takes no lock
+        } catch (Throwable) {
+            return true;
+        }
+        $pdo->exec('COMMIT');
+        return false;
     }
 
     /**
@@ -410,6 +528,9 @@ final class Db
 
             try {
                 $result = $callback();
+                if ($depth === 0) {
+                    self::runBeforeCommit($connection, 1);
+                }
                 self::$txDepth[$connection] = $depth;
                 if ($depth === 0) {
                     if ($usedManualBegin) {
@@ -422,11 +543,11 @@ final class Db
                 }
             } catch (Throwable $e) {
                 self::$txDepth[$connection] = $depth;
-                // What was to run after this (nested) transaction commits won't: it didn't
+                // What was to run before or after this (nested) transaction commits won't: it didn't
                 if ($depth === 0) {
-                    unset(self::$afterCommit[$connection]);
+                    unset(self::$beforeCommit[$connection], self::$afterCommit[$connection]);
                 } else {
-                    unset(self::$afterCommit[$connection][$depth + 1]);
+                    unset(self::$beforeCommit[$connection][$depth + 1], self::$afterCommit[$connection][$depth + 1]);
                 }
                 try {
                     if ($depth > 0) {
@@ -448,26 +569,14 @@ final class Db
                 throw $e;
             }
 
-            $callbacks = self::$afterCommit[$connection][$depth + 1] ?? [];
-            unset(self::$afterCommit[$connection][$depth + 1]);
             if ($depth > 0) {
-                // A savepoint released: its callbacks now wait for the transaction around it
-                foreach ($callbacks as $cb) {
-                    self::$afterCommit[$connection][$depth][] = $cb;
-                }
+                self::waitForOuter(self::$beforeCommit[$connection], $depth + 1);
+                self::waitForOuter(self::$afterCommit[$connection], $depth + 1);
                 return $result;
             }
-            $first = null;
-            foreach ($callbacks as $cb) {
-                try {
-                    $cb();
-                } catch (Throwable $cbError) {
-                    $first ??= $cbError;
-                }
-            }
-            if ($first !== null) {
-                throw $first;
-            }
+            $callbacks = self::$afterCommit[$connection][1] ?? [];
+            unset(self::$afterCommit[$connection]);
+            self::runAll($callbacks);
             return $result;
         }
 
@@ -599,9 +708,10 @@ final class Db
             self::$drivers = [];
             self::$txDepth = [];
             self::$afterCommit = [];
+            self::$beforeCommit = [];
             self::$names = [];
         } else {
-            unset(self::$names[$name], self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name], self::$afterCommit[$name]);
+            unset(self::$names[$name], self::$connections[$name], self::$configs[$name], self::$drivers[$name], self::$txDepth[$name], self::$afterCommit[$name], self::$beforeCommit[$name]);
         }
     }
 

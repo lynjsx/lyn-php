@@ -20,9 +20,29 @@ final class Schema
     {
         $blueprint = new Table($table, $connection);
         $definition($blueprint);
-        foreach ($blueprint->toSql($ifNotExists) as $sql) {
-            Db::statement($sql, [], $connection);
+        $statements = $blueprint->toSql($ifNotExists);
+        Db::statement(array_shift($statements), [], $connection);
+        if ($statements === []) {
+            return;
         }
+        // CREATE INDEX IF NOT EXISTS waits on PostgreSQL for every open transaction that wrote to the table, also when the
+        // index is there: an app that says it with each request would stand still behind a long one
+        $there = $ifNotExists && Db::driver($connection) === 'pgsql' ? self::indexes($table, $connection) : [];
+        foreach ($blueprint->indexNames() as $i => $name) {
+            if (!in_array($name, $there, true)) {
+                Db::statement($statements[$i], [], $connection);
+            }
+        }
+    }
+
+    /** @return list<string> the names of a table's indexes on PostgreSQL */
+    private static function indexes(string $table, string $connection): array
+    {
+        return array_column(Db::select(
+            'SELECT c.relname AS name FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass(?)',
+            [Db::quoteIdentifier($table, $connection)],
+            $connection,
+        ), 'name');
     }
 
     public static function dropIfExists(string $table, string $connection = 'default'): void

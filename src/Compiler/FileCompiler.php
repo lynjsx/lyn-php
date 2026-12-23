@@ -263,9 +263,10 @@ final class FileCompiler
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
         $interactiveLine = $state->hasAnyInteractiveBindings() ? "\n    \$__pe->markInteractive();" : '';
+        $liveLine = $comp->lives !== [] ? "\n    \\Lyn\\Runtime\\ComponentRegistry::liveCursor();" : ''; // (before it reads anything)
 
         $nameExport = var_export($state->componentFqn(), true);
-        $prologue = "\n    if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); }\n    \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}";
+        $prologue = "\n    if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); }\n    \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}{$liveLine}";
 
         $returnTypePart = $comp->returnType !== '' ? ' ' . $comp->returnType : '';
         $fnPhp = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} {{$prologue}{$body}}";

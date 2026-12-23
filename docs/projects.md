@@ -96,6 +96,11 @@ only with the first change; `Permissions::ensureTables()` in a migration or `app
 because browsers drop the space: `trim()` a target that comes from a form. `Lyn\Auth`'s account lists give `id` from the
 configured id column, also when the table has another column called `id`.
 
+**Live events in transactions (lyn-php 0.14).** `Live::publish()` inside `Db::transaction()` returns 0 instead of a
+number: the event is stored with the COMMIT, and numbered then. The events of writes on another database connection are
+now kept where pages ask for them, on the default connection or the one of `Live::useConnection()`; they used to go to
+the connection of the write, where no page looked. See [In a transaction](live.md#in-a-transaction).
+
 **Prefilled textareas (lyn-php 0.13.2).** A `<textarea value={$text}>` in markup that the browser re-renders (behind a
 condition, in a list row) was empty as soon as the page had loaded. It now keeps its text, also what a visitor typed
 before the page's JavaScript ran, and a form's reset brings the text back. A value that starts with a line break keeps it.

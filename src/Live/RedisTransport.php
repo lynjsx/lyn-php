@@ -110,19 +110,17 @@ final class RedisTransport implements TransportInterface, Listing
     {
         $after = max(0, $afterId);
         $limit = max(1, min(200, $limit));
-        $minScore = '(' . $after;
+
+        // The newest number first, and nothing above it: an event published while the channels are read one after the
+        // other would else move the page past an earlier one, on a channel that was read before that one came
+        $answers = $this->cmds([
+            ['GET', "{$this->prefix}:seq"],
+            ...array_map(fn (string $ch): array => ['ZRANGEBYSCORE', "{$this->prefix}:ch:{$ch}", "({$after}", '+inf', 'LIMIT', '0', (string) $limit], $channels),
+        ]);
+        $newest = is_numeric($answers[0] ?? null) ? (int) $answers[0] : PHP_INT_MAX;
 
         $events = [];
-        foreach ($channels as $ch) {
-            $rows = $this->cmd([
-                'ZRANGEBYSCORE',
-                "{$this->prefix}:ch:{$ch}",
-                $minScore,
-                '+inf',
-                'LIMIT',
-                '0',
-                (string) $limit,
-            ]);
+        foreach (array_slice($answers, 1) as $rows) {
             if (!is_array($rows)) {
                 continue;
             }
@@ -131,7 +129,7 @@ final class RedisTransport implements TransportInterface, Listing
                     continue;
                 }
                 $decoded = json_decode($raw, true);
-                if (is_array($decoded) && isset($decoded['id'], $decoded['channel'], $decoded['event'])) {
+                if (is_array($decoded) && isset($decoded['id'], $decoded['channel'], $decoded['event']) && (int) $decoded['id'] <= $newest) {
                     $events[] = [
                         'id' => (int) $decoded['id'],
                         'channel' => (string) $decoded['channel'],

@@ -240,8 +240,9 @@ final class StudioActivityTest
         Live::channel('orders', static fn (): bool => true);
         Live::channel('orders:{id}', static fn (): bool => true);
         Live::channel('empty', static fn (): bool => true);
+        $ids = [];
         for ($i = 1; $i <= 60; $i++) {
-            Live::publish($i % 2 ? 'orders' : 'job:' . ($i % 4), ['n' => $i], $i === 60 ? 'finished' : 'change');
+            $ids[$i] = Live::publish($i % 2 ? 'orders' : 'job:' . ($i % 4), ['n' => $i], $i === 60 ? 'finished' : 'change');
         }
         $live = $this->ask('live');
         Assert::same(['http' => 200, 'transport' => 'database', 'scope' => 'shared', 'history' => 'all', 'payloads' => true, 'error' => null], array_diff_key($live, ['channels' => 1, 'events' => 1]));
@@ -253,12 +254,12 @@ final class StudioActivityTest
             ['name' => 'job:2', 'pattern' => false, 'subscribers' => null],
         ], $live['channels'], 'the registered ones as in the code, then those with events, the latest first');
         Assert::same(50, count($live['events']));
-        Assert::same(range(60, 11), array_column($live['events'], 'id'), 'the newest first');
-        Assert::same(['id' => 60, 'channel' => 'job:0', 'event' => 'finished', 'payload' => '{"n":60}'], array_diff_key($live['events'][0], ['createdAt' => 1]));
+        Assert::same(array_slice(array_reverse($ids), 0, 50), array_column($live['events'], 'id'), 'the newest first');
+        Assert::same(['id' => $ids[60], 'channel' => 'job:0', 'event' => 'finished', 'payload' => '{"n":60}'], array_diff_key($live['events'][0], ['createdAt' => 1]));
         Assert::true(abs(time() - $live['events'][0]['createdAt']) < 60, 'Unix seconds');
         // An id that JavaScript has no number for is text
-        Db::statement('UPDATE _lyn_live_events SET id = 9007199254740993 WHERE id = 60');
-        Assert::same(['9007199254740993', 59], array_slice(array_column($this->ask('live')['events'], 'id'), 0, 2));
+        Db::statement('UPDATE _lyn_live_events SET id = 9007199254740993 WHERE id = ?', [$ids[60]]);
+        Assert::same(['9007199254740993', $ids[59]], array_slice(array_column($this->ask('live')['events'], 'id'), 0, 2));
         // More channels than are sent
         for ($i = 0; $i < 250; $i++) {
             Live::channel("c{$i}", static fn (): bool => true);

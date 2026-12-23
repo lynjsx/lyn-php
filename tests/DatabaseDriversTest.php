@@ -1150,15 +1150,13 @@ PHP);
         }
         Assert::same($before, Db::table('dd_orders')->count(), 'the rollback still undoes the write');
         Assert::same(0, Db::transactionLevel());
-        if ($this->driver === 'mysql') {
-            Assert::same(1, count($errors), 'MySQL: the event is refused and reported, not created mid-transaction');
-            Assert::contains('Call Live::ensureTable() once outside a transaction', $errors[0]);
-        } else {
-            Assert::same([], $errors, 'PostgreSQL: created inside the transaction, and rolled back with it');
-        }
-        Assert::same(false, Schema::hasTable(Live::EVENTS_TABLE));
+        Assert::same([], $errors);
+        Assert::same(false, Schema::hasTable(Live::EVENTS_TABLE), 'no table is left behind, or made on the way');
+        Db::transaction(static fn () => Db::table('dd_orders')->insert(['title' => 'first event ever, kept']));
+        Assert::same(1, count(Live::since(['dd_orders'])['events']), 'stored with the COMMIT (on MySQL right after it)');
         Db::table('dd_orders')->insert(['title' => 'outside']);
-        Assert::same(1, count(Live::since(['dd_orders'])['events']), 'events work afterwards');
+        Assert::same(2, count(Live::since(['dd_orders'])['events']), 'events work afterwards');
+        Assert::same([], $errors);
         Live::onPublishFailure(null);
     }
 
