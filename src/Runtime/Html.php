@@ -125,11 +125,10 @@ final class Html
         }
         // value={...} works on <textarea> and <select> as in the browser: the text, or the option to select
         if ($lowerTag === 'textarea' && array_key_exists('value', $attrs)) {
-            $children = [$attrs['value'] === null || $attrs['value'] === false ? '' : $attrs['value']];
+            $text = self::text($attrs['value'] === true ? '1' : $attrs['value']); // (true as the browser writes it)
             unset($attrs['value']);
-            if (is_string($children[0]) && preg_match('/^[\r\n]/', $children[0]) === 1) {
-                array_unshift($children, "\n"); // browsers leave out the first line break after <textarea>
-            }
+            // Browsers leave out the first line break after <textarea>
+            $children = [new RawHtml(preg_match('/^[\r\n]/', $text) === 1 ? "\n" . $text : $text)];
         }
         if ($lowerTag === 'select' && array_key_exists('value', $attrs)) {
             $selected = $attrs['value'];

@@ -127,7 +127,7 @@ function BlocksMarkup(): mixed
 function BlocksFilled(): mixed
 {
     $t = state('saved text');
-    $lines = state("\nsecond");
+    $lines = state("\r\nsecond\r\nthird");
     $none = state(null);
     $n = state(0);
     $own = state('its own');
@@ -141,6 +141,7 @@ function BlocksFilled(): mixed
         <p>{$open ? <b>{$n}<select class="pick" value={$pick}><option value="a">A</option><option value="b">B</option></select><select class="mark"><option value="a">A</option><option value="b" selected={$pick === 'b'}>B</option></select></b> : null}</p>
         <div>{array_map(fn($r) => <p key={$r['id']}>{$r['n']}<textarea class={'row' . $r['id']} value={$r['n']}></textarea></p>, $rows)}</div>
         <div>{$open ? <section><b>{$n}</b><em>{$t}</em><i><textarea class="beside" value={$t}></textarea></i></section> : null}</div>
+        <div>{$open ? <section><b>x</b><i>{$n}</i>{$t !== '' ? <u><textarea class="hole" value={$t}></textarea><textarea class="holechild">{$t}</textarea></u> : null}</section> : null}</div>
     </form>;
 }
 
@@ -362,7 +363,8 @@ PHP;
             'textareas of another state' => [
                 'component' => 'BlocksFilled',
                 'html' => static fn (string $html): string => str_replace('"t":"saved text"', '"t":"newer"', $html),
-                'js' => "assert.strictEqual($('textarea[class=\"value\"]').value, 'newer', 'the state counts');",
+                'before' => self::TYPE_BEFORE,
+                'js' => "assert.deepStrictEqual(['value', 'hole', 'holechild'].map((name) => $('textarea[class=\"' + name + '\"]').value), ['newer', 'newer', 'newer'], 'the state counts');",
             ],
             'svg' => ['component' => 'BlocksSvg', 'js' => self::SVG],
             'rows kept' => ['component' => 'BlocksKeep', 'props' => ['unit' => 'kg'], 'js' => self::KEEP],
@@ -1349,12 +1351,13 @@ PHP;
     // <textarea value={...}> in blocks: the server wrote the value as its text, which is all that shows it
     private const FILLED = <<<'JS'
         const area = (name) => $('textarea[class="' + name + '"]');
-        const values = () => ['value', 'lines', 'empty', 'child', 'both', 'own', 'row1', 'row2', 'beside'].map((name) => area(name).value);
-        const served = ['saved text', '\nsecond', '', 'saved text', 'saved text', 'its own', 'one', 'two', 'saved text'];
+        const values = () => ['value', 'lines', 'empty', 'child', 'both', 'own', 'row1', 'row2', 'beside', 'hole', 'holechild'].map((name) => area(name).value);
+        const served = ['saved text', '\nsecond\nthird', '', 'saved text', 'saved text', 'its own', 'one', 'two', 'saved text', 'saved text', 'saved text'];
         const field = area('value');
         assert.deepStrictEqual(values(), served, 'hydrated');
         assert.deepStrictEqual([$('select[class="pick"]').value, $('select[class="mark"]').querySelectorAll('option')[1].getAttribute('selected')], ['b', '']);
         assert.strictEqual(field.dirty, false, 'nothing set the value: a form can still reset it');
+        assert.strictEqual(area('hole').defaultValue, 'saved text', 'so it can in markup that is built again');
         S.n = 1;
         await settle();
         assert.deepStrictEqual(values(), served, 'rendered again');
@@ -1364,15 +1367,15 @@ PHP;
         S.none = 'x';
         S.own = 'also';
         await settle();
-        assert.deepStrictEqual(values(), ['new', '', 'x', 'new', 'new', 'also', 'one', 'two', 'new'], 'changed');
-        assert.strictEqual(field.defaultValue, 'new', 'what a reset brings back, as with an <input>');
+        assert.deepStrictEqual(values(), ['new', '', 'x', 'new', 'new', 'also', 'one', 'two', 'new', 'new', 'new'], 'changed');
+        assert.deepStrictEqual([field.defaultValue, area('hole').defaultValue], ['new', 'new'], 'what a reset brings back, as with an <input>');
         S.own = null;
         S.n = 2;
         await settle();
-        assert.strictEqual(area('own').defaultValue, 'child 2', 'without a value, the children are its text again');
+        assert.strictEqual(area('own').value, 'child 2', 'without a value, the children are its text again');
         S.n = 3;
         await settle();
-        assert.strictEqual(area('own').defaultValue, 'child 3');
+        assert.strictEqual(area('own').value, 'child 3');
         S.own = 'back';
         await settle();
         assert.strictEqual(area('own').value, 'back');
@@ -1390,13 +1393,13 @@ PHP;
 
     private const TYPED_BEFORE = <<<'JS'
         const typed = (name) => $('textarea[class="' + name + '"]').value;
-        assert.deepStrictEqual(['value', 'lines', 'empty', 'child', 'both', 'row1', 'beside'].map(typed), Array(7).fill('typed'), 'kept, as outside a block');
+        assert.deepStrictEqual(['value', 'lines', 'empty', 'child', 'both', 'row1', 'beside', 'hole', 'holechild'].map(typed), Array(9).fill('typed'), 'kept, as outside a block');
         const area = $('textarea[class="value"]');
         area.value = 'typed on';
         area.dispatchEvent({ type: 'input' });
         await settle();
         assert.strictEqual(S.t, 'typed on');
-        assert.deepStrictEqual([area.value, typed('both')], ['typed on', 'typed on']);
+        assert.deepStrictEqual([area.value, typed('both'), typed('hole')], ['typed on', 'typed on', 'typed on']);
         JS;
 
     // Values and markup assigned in the branches of if/else chains that read state

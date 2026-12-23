@@ -243,6 +243,7 @@ function decode(s) {
 }
 
 function parseHtml(html, root) {
+  html = html.replace(/\r\n?/g, '\n'); // as a browser reads a page
   const stack = [root];
   const top = () => stack[stack.length - 1];
   let i = 0;
