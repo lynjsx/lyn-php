@@ -36,7 +36,7 @@ final class SqlPlaceholders
         |(?<quoted>"(?:[^"]++|"")*+"|`(?:[^`]++|``)*+`|\[[^]?:',]{1,512}+\])
         |(?<word>[A-Za-z_\x80-\xff][\w$\#\x80-\xff]*+)
         |(?<named>(?<!:):[A-Za-z_]\w*+)
-        |(?<mark>\?(?!\?)|\?\?(?<other>))
+        |(?<mark>\?(?!\?)\d*+|\?\?(?<other>))
         |(?<rest>\d[\w.]*+|::|.)~xsA
         REGEX;
 
@@ -66,6 +66,13 @@ final class SqlPlaceholders
 
     /** @var list<?string> the name of each placeholder */
     private array $names = [];
+
+    /** @var array<int, int> which value each `?` stands for, from 1: SQLite's `?2` is the second, a `?` the one after the highest */
+    private array $numbers = [];
+
+    private int $highest = 0;
+
+    private bool $numbered = false;
 
     /** @var array<int, int> the expression each placeholder is in */
     private array $places = [];
@@ -160,6 +167,12 @@ final class SqlPlaceholders
         $top = &$this->open[count($this->open) - 1];
         if ($type === 'named' || $type === 'mark') {
             $top['places'][] = count($this->names);
+            if ($type === 'mark') {
+                $number = $text === '?' ? $this->highest + 1 : (int) substr($text, 1);
+                $this->numbers[count($this->names)] = $number;
+                $this->numbered = $this->numbered || $text !== '?';
+                $this->highest = max($this->highest, $number);
+            }
             $this->names[] = $type === 'named' ? substr($text, 1) : null;
         } elseif ($type === 'quoted' || $type === 'word') {
             return $this->word($i, strtoupper($text), $type === 'quoted');
@@ -175,8 +188,9 @@ final class SqlPlaceholders
         } elseif ($text === ';') {
             $this->clause('');
             $top['into'] = null;
-        } elseif ($text === '*' && $top['list'] !== null && ($this->is($i - 1, '.') || $this->is($i - 1, ',') || $this->is($i - 1, 'SELECT') || $this->is($i - 1, 'DISTINCT') || $this->is($i - 1, 'ALL'))) {
-            $top['list'] = []; // SELECT u.*, ?: how many columns come before it isn't known
+        } elseif ($text === '*' && ($this->is($i - 1, '.') || $this->is($i - 1, ',') || $this->is($i - 1, 'SELECT') || $this->is($i - 1, 'DISTINCT') || $this->is($i - 1, 'ALL'))) {
+            self::add($top['names'], self::UNKNOWN, 0); // (SELECT * FROM t) = ?
+            $top['list'] = $top['list'] === null ? null : []; // SELECT u.*, ?: how many columns come before it isn't known
         }
         return $i;
     }
@@ -199,6 +213,9 @@ final class SqlPlaceholders
             $this->pop();
         } elseif ($does === null || $does === '') {
             $top['between'] = $top['between'] || $does !== null && $word === 'BETWEEN';
+            if ($word === 'TABLE' && !$quoted && $this->is($i - 1, '(')) {
+                self::add($top['names'], self::UNKNOWN, 0); // (TABLE t) = ?
+            }
             // (a name before a bracket is a function's, one before a dot a table's, one after :: a type's)
             if ($does === null && !$this->is($i + 1, '(') && !$this->is($i + 1, '.') && !$this->is($i - 1, '::')) {
                 self::add($top['names'], $this->texts[$i], 0);
@@ -349,11 +366,43 @@ final class SqlPlaceholders
             }
             $columns[$at] = $this->told(array_keys($around[$at] + $names));
         }
+        if ($this->numbered) {
+            return $this->byNumber($columns);
+        }
         $out = [];
         foreach ($this->names as $place => $name) {
             $out[] = $alike["{$name}?{$this->places[$place]}"] ??= ['name' => $name, 'columns' => $columns[$this->places[$place]]];
         }
         return $out;
+    }
+
+    /**
+     * The same with SQLite's numbers: the named ones first, then one for each number, which can stand in several places.
+     *
+     * @param array<int, list<string>> $columns
+     * @return list<array{name: ?string, columns: list<string>}>
+     */
+    private function byNumber(array $columns): array
+    {
+        if ($this->highest > self::LONGEST) {
+            throw new OverflowException('Too high a number');
+        }
+        $named = [];
+        $numbered = $this->highest > 0 ? array_fill(1, $this->highest, []) : [];
+        foreach ($this->names as $place => $name) {
+            if ($name !== null) {
+                $named[] = ['name' => $name, 'columns' => $columns[$this->places[$place]]];
+            } else { // (a number may stand in thousands of places)
+                foreach ($columns[$this->places[$place]] as $column) {
+                    $numbered[$this->numbers[$place]][$column] = $column;
+                }
+            }
+        }
+        $used = array_flip($this->numbers);
+        foreach ($numbered as $number => $all) {
+            $named[] = ['name' => null, 'columns' => isset($used[$number]) ? array_values($all) : [self::UNKNOWN]];
+        }
+        return $named;
     }
 
     /**

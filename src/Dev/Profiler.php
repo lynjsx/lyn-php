@@ -382,17 +382,20 @@ final class Profiler
             if ($name === null) {
                 $byPosition[] = $columns;
             } else {
-                $byName[$name] = [...$byName[$name] ?? [], ...$columns];
+                $byName[$name] ??= [];
+                foreach ($columns as $column) {
+                    $byName[$name][$column] = $column;
+                }
             }
         }
-        $position = 0;
+        $unknown = [SqlPlaceholders::UNKNOWN];
         $known = []; // (thousands of values can have the same column, with a name of any length)
         $isSensitive = static function (string $column) use (&$known): bool {
             return $known[$column] ??= self::isSensitiveKey($column);
         };
         foreach ($bindings as $k => $value) {
             $name = is_string($k) ? ltrim($k, ':') : null;
-            $columns = $name !== null ? [$name, ...$byName[$name] ?? []] : ($byPosition[$position++] ?? []);
+            $columns = $name !== null ? [$name, ...array_values($byName[$name] ?? $unknown)] : ($byPosition[$k] ?? $unknown);
             $sensitive = array_filter($columns, $isSensitive) !== []
                 // The column isn't known: keep nothing that could be a secret
                 || (is_string($value) && in_array(SqlPlaceholders::UNKNOWN, $columns, true))

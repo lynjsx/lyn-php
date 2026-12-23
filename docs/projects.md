@@ -96,6 +96,10 @@ only with the first change; `Permissions::ensureTables()` in a migration or `app
 because browsers drop the space: `trim()` a target that comes from a form. `Lyn\Auth`'s account lists give `id` from the
 configured id column, also when the table has another column called `id`.
 
+**Prefilled textareas (lyn-php 0.14).** A `<textarea value={$text}>` in markup that the browser re-renders (behind a
+condition, in a list row) was empty as soon as the page had loaded. It now keeps its text, also what a visitor typed
+before the page's JavaScript ran, and a form's reset brings the text back. A value that starts with a line break keeps it.
+
 **While you develop (lyn-php 0.14).** Studio's new **Activity** tab shows sent mail and scheduled tasks, so in
 development the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio`; in production nothing is
 ([what is kept](studio.md#what-is-kept-for-these-pages)). `lyn serve` ends with a message when its port is taken. Two processes that migrate the same folder on one machine no longer run a migration

@@ -338,7 +338,7 @@ final class ProfilerTest
         // Nor do these take long: a request waits for them
         $names = implode(',', array_map(static fn (int $i): string => "b{$i}=?", range(1, $measured ? 20_000 : 200)));
         foreach ([
-            '(' => '', 'CASE ' => '', '[x' => '', '? ' => '', '? a ' => '', ':a' => '', 'INSERT(' => '', 'INSERT(a ' => '', 'REPLACE(a,' => '', 'INSERT INTO t OUTPUT a ' => '', '$a ' => '', '(?)' => '',
+            '(' => '', 'CASE ' => '', '[x' => '', '? ' => '', '? a ' => '', ':a' => '', 'INSERT(' => '', 'INSERT(a ' => '', 'REPLACE(a,' => '', 'INSERT INTO t OUTPUT a ' => '', '$a ' => '', '(?)' => '', 'a=?1 OR ' => '',
             'VALUES (?),' => '', '(VALUES (?)) AS s (a) ' => '', 'CASE a WHEN ? END ' => '', 'UNION SELECT ?, ? ' => 'INSERT INTO t (a, b) SELECT 1, 2 ', '?,' => str_repeat('a = (', 490), 'b' => str_repeat('? ', $measured ? 40_000 : 100),
         ] as $part => $start) {
             self::soon($start . str_repeat($part, intdiv($length, strlen($part))), $measured);
@@ -377,6 +377,11 @@ final class ProfilerTest
         Assert::same([':v' => $mask, ':n' => 'shown'], $values('INSERT INTO t (secret, n) VALUES (:v, :n)', [':v' => self::SECRET, ':n' => 'shown']));
         Assert::same(['v' => $mask, 'n' => 'shown'], $values('UPDATE t SET secret = :v WHERE n = :n', ['v' => self::SECRET, 'n' => 'shown']));
         Assert::same([$mask, 3], $values('SELECT 1', [self::SECRET, 3]), 'values without a placeholder');
+        Assert::same([$mask, 'shown'], $values('INSERT INTO t (a, secret) VALUES (?2, ?1)', [self::SECRET, 'shown']), 'by number');
+        Assert::same([1 => $mask, 0 => 'shown'], $values('INSERT INTO t (a, secret) VALUES (?, ?)', [1 => self::SECRET, 0 => 'shown']), 'PDO goes by the keys');
+        Assert::same([$mask, $mask], $values('INSERT INTO t (a, secret) VALUES (@a, $b)', ['Ann', self::SECRET]), 'names, and values without one');
+        Assert::same(['v' => 'Ann'], $values('SELECT :v', ['v' => 'Ann']), 'no column');
+        Assert::same(['v' => $mask], $values("INSERT INTO t (secret, a) VALUES (:v, 'it", ['v' => self::SECRET]), "a statement that can't be read");
         Assert::same([$mask, 'shown'], $values("SELECT * FROM t WHERE COALESCE(token, '') = ? AND b = ?", [self::SECRET, 'shown']));
 
         // A long statement is kept in part, and says so; a secret in it is taken out before that

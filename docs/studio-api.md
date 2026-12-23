@@ -194,7 +194,8 @@ missing, `null` or an empty text; the number `0` is an id.
   database's masked message in lyn-php, which doesn't tell the two apart. A port whose driver does may answer `422` for
   the statement's own error, with the same message. It never answers `422` for a database that can't be reached. The page
   shows the message of either, so a port's test should accept only the one its port sends.
-- A migration that fails: those that ran before it in the same call stay, and are in the journal.
+- A migration that fails: in lyn-php those that ran before it in the same call stay, and are in the journal. A port whose
+  migrations run all or nothing may take the whole call back; its docs and its answer then say that nothing was applied.
 - `db/rows` of a table that is listed but can't be read (a view whose table is gone, no permission) is `500` with the
   message, never `404` and never an empty list. `404` is only for a name that isn't in the list.
 - **`overview` never fails because of the database.** It is the first thing Studio asks for, and with a `500` the page
@@ -418,9 +419,13 @@ diagnostics = {
     `WITH` before it.
   - A value belongs to **every** column of its comparison, on both sides and inside functions: `COALESCE(secret, '') = ?`,
     `? = secret`, `secret = ANY(ARRAY[?])`. It is hidden when one of them is secret. `(secret, a) = (?, ?)` goes by
-    position.
+    position, or hides all of them (lyn-php): the secret's value is never shown.
+  - **Numbers and names count, not the order in the text.** In SQLite's `VALUES (?2, ?1)` the first value of the list is
+    the second column's; a `?` is one more than the highest number before it. A named value (`:name`, `@name`, `$name`)
+    goes by its name. A port that can't match them hides them.
   - **When unsure, hide.** Where no column is named (`INSERT INTO users VALUES (?, ?)`), can't be told
-    (`INSERT INTO t (a, b) SELECT u.*, ?`), or the statement can't be read to its end (an unclosed quote), no text is shown.
+    (`INSERT INTO t (a, b) SELECT u.*, ?`, `(SELECT * FROM t) = ?`, `(SELECT t.* FROM t) = ?`), or the
+    statement can't be read to its end (an unclosed quote), no text is shown.
   - Any statement is read in under a second and little memory: thousands of placeholders, brackets in brackets, 200 KB in
     one text. Past a port's own limit, don't read it and show no text.
   - `sql` is kept up to 100,000 characters, after secrets were taken out. A longer one ends with
@@ -607,7 +612,9 @@ not send on (`1e400`, too many levels) is `422` `"payload" isn't valid JSON` as 
   result is `failed`, `The task ended its process (exit code 1)`. It must not inherit the server's listening socket,
   whatever its number is: a restarted dev server would find its port taken while the task runs.
 - An app may start more slowly than Studio waits. What tells the process which task to run must stay until the process has
-  read it or has ended: `running` means that the task will run.
+  read it or has ended: `running` means that the task will run. In lyn-php that is a file. Studio deletes it when it got
+  the result, or stops waiting for a process that has read it; when it stops waiting for one that hasn't, it leaves the
+  file with a mark that nobody waits any more, and the process deletes it as soon as it has read it.
 - The answer is `200` in all of these:
   - `ran`: `ok: true`;
   - `failed`: `ok: false`, `error` is its message (`The task failed` where the port has none), never a `500`;
@@ -790,7 +797,8 @@ machine, so whoever can push to the repository can run code there. The pages and
 - **Use the operating system's sandbox where there is one**: on macOS `/usr/bin/sandbox-exec` is always there (no
   network, no other programs, only its folder and the language's own files).
 - Answers: `200` the HTML page; `400` text without `file` or `demo`; `500` text with what went wrong (it didn't
-  compile, it was stopped). The demo is from the commit the component is from.
+  compile, it was stopped). A demo that throws while it renders is a `500` too, never an empty `200`. The demo is from the
+  commit the component is from.
 
 ### A mail's HTML
 
@@ -1150,6 +1158,7 @@ the Access Control tab without `rbac` and the Docs tab, button and sidebar witho
    - an app that takes longer to start than Studio waits (the task still runs, once), a task that crashes while a program
      it started goes on (it can run again), a condition that throws next to a task that is due (it runs);
    - `db/query` with a mistake, `db/rows` of a view whose table is gone, `queue/retry` without a database;
+   - a component demo that throws shows an error page with status `500`, never an empty `200`;
    - the masking examples above, one by one, and the profiler's statements, each with a secret and a plain column;
    - a second connection: its rows and not the default's, no `COUNT` sent, `migrations` leaves it unchanged, a write
      refused there too, and `migrations/run` and `rollback` leave the default's tables, rows and journal as they were,
