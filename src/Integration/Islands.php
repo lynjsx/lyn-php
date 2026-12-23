@@ -21,6 +21,8 @@ use Lyn\Runtime\RawHtml;
 final class Islands
 {
     private bool $booted = false;
+    /** @var \WeakReference<object>|null the request the project was last brought up to date for */
+    private ?\WeakReference $bootedFor = null;
     private bool $scriptsEmitted = false;
 
     /**
@@ -167,13 +169,17 @@ final class Islands
         return BrowserRuntime::version($cacheDir);
     }
 
-    /** Brings the project up to date once per request (reset() starts a new one). */
-    public function boot(): void
+    /**
+     * Brings the project up to date once per request: reset() starts a new one, unless $request says that it is still
+     * the same (App asks the endpoints first, then the pages).
+     */
+    public function boot(?object $request = null): void
     {
-        if (!$this->booted) {
+        if ($request === null ? !$this->booted : $this->bootedFor?->get() !== $request) {
             $this->project->boot();
-            $this->booted = true;
+            $this->bootedFor = $request !== null ? \WeakReference::create($request) : null;
         }
+        $this->booted = true;
     }
 
     /** Never let script text end the <script> element early. */

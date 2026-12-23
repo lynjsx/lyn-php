@@ -22,6 +22,8 @@ final class PageWithoutDatabaseTest
         mkdir($this->dir . '/ui/Pages', 0777, true);
         try {
             $this->pages();
+            $this->production();
+            $this->newApps();
         } finally {
             Db::reset();
             Auth::reset();
@@ -99,5 +101,179 @@ final class PageWithoutDatabaseTest
         Db::register('sqlite:' . $file);
         $html = Lyn::renderPage(new Project([$this->dir . '/ui' => $ns], $this->dir . '/cache', $this->dir), "{$ns}\\Pages\\Counter", compiledBundlePath: '/app.js');
         Assert::contains('name="lyn-permissions"', $html, 'a bundle may hold components that ask');
+    }
+
+    /** After `lyn cache`, a request reads the manifest once, looks at no folder and builds no table of the project's symbols */
+    private function production(): void
+    {
+        $dir = $this->dir . '/frozen';
+        $ns = 'NoDisk' . bin2hex(random_bytes(4));
+        mkdir($dir . '/ui/pages', 0777, true);
+        foreach ([
+            'Plain' => 'function Plain() { return <p>Plain</p>; }',
+            'Adds' => 'function add_up(int $a, int $b): int { return $a + $b; } function Adds() { $n = state(0); return <button onClick={fn() => $n = add_up($n, 1)}>{$n}</button>; }',
+            'Api' => "#[\\Lyn\\Route('/api/ping')]\nfunction api_ping(): array { return ['pong' => true]; }",
+        ] as $name => $code) {
+            file_put_contents("{$dir}/ui/pages/{$name}.lyn", "<?php\nnamespace {$ns}\\Pages;\n{$code}\n");
+        }
+        Assert::same([], (new Project([$dir . '/ui' => $ns], $dir . '/cache', $dir))->freeze());
+        $app = new App($project = new Project([$dir . '/ui' => $ns], $dir . '/cache', $dir));
+        Db::reset();
+        Db::register('sqlite:' . $dir . '/app.sqlite');
+        $json = ['content-type' => 'application/json', 'x-lyn-rpc' => '1'];
+        $requests = [
+            'a page' => ['GET', '/plain', [], '', '<p>Plain</p>'],
+            'an interactive page' => ['GET', '/adds', [], '', 'data-pe-id'],
+            'an endpoint' => ['GET', '/api/ping', [], '', '{"pong":true}'],
+            'a server function' => ['POST', '/_lyn/rpc', $json, (string) json_encode(['fn' => "{$ns}\\Pages\\add_up", 'args' => [1, 2]]), '"result":3'],
+        ];
+        $table = new \ReflectionProperty(Project::class, 'table');
+        foreach ([1, 2] as $time) { // the first time, PHP loads the framework's classes and the page's own file
+            foreach ($requests as $what => [$method, $path, $headers, $body, $expected]) {
+                $answer = null;
+                $asked = FilesAsked::during($dir, static function () use (&$answer, $app, $method, $path, $headers, $body): void {
+                    $answer = $app->handle($method, $path, $headers, $body);
+                });
+                Assert::contains($expected, $answer->body, $what);
+                Assert::same(null, $table->getValue($project), "{$what} needs no table of symbols");
+                Assert::same([false, PHP_SESSION_NONE], [Db::isConnected(), session_status()], $what);
+                if ($time === 2) {
+                    Assert::same(['include /cache/manifest.php'], $asked, $what);
+                }
+            }
+        }
+
+        // A worker goes on with what the next `lyn cache` wrote
+        file_put_contents("{$dir}/ui/pages/Later.lyn", "<?php\nnamespace {$ns}\\Pages;\nfunction Later() { return <p>Later</p>; }\n");
+        Assert::same(404, $app->handle('GET', '/later')->status);
+        Assert::same([], (new Project([$dir . '/ui' => $ns], $dir . '/cache', $dir))->freeze());
+        Assert::same(200, $app->handle('GET', '/later')->status);
+        Assert::same(["{$ns}\\Pages\\Later", "{$ns}\\Pages\\Later"], [$project->resolveComponentName('later'), $project->resolveComponentName(strtoupper("{$ns}\\pages\\later"))]);
+        Assert::throws(static fn () => $project->requireSymbol("{$ns}\\Pages\\nobody"), 'No .lyn file in the project declares');
+    }
+
+    /** What `lyn new` writes opens the database when something asks, and migrates by itself only while developing */
+    private function newApps(): void
+    {
+        foreach (['default', 'api'] as $preset) {
+            $dir = "{$this->dir}/new-{$preset}";
+            \Lyn\Cli\AppScaffold::createApp($dir, $preset);
+            foreach (['production' => 'false false', 'local' => 'true true'] as $stage => $expected) {
+                $code = 'require $argv[1]; \Lyn\Autoloader::register(); \Lyn\Http\App::fromConfig($argv[2] . "/lyn.json");'
+                    . ' echo json_encode(\Lyn\Db\Db::isConnected()), " ", json_encode(is_file($argv[2] . "/database/app.sqlite"));';
+                $out = [];
+                exec("APP_ENV={$stage} LYN_ENV={$stage} " . implode(' ', array_map(escapeshellarg(...), [PHP_BINARY, '-r', $code, dirname(__DIR__) . '/src/Autoloader.php', $dir])) . ' 2>&1', $out);
+                Assert::same($expected, implode("\n", $out), "{$preset}, {$stage}");
+            }
+        }
+    }
+}
+
+/** What PHP reads, lists or checks below a folder: a stand-in for the wrapper of plain files that writes it down */
+final class FilesAsked
+{
+    /** @var resource|null */
+    public $context;
+    /** @var resource|false */
+    private $handle = false;
+    private static string $below = '';
+    /** @var list<string> */
+    private static array $asked = [];
+
+    /** @return list<string> */
+    public static function during(string $below, \Closure $work): array
+    {
+        [self::$below, self::$asked] = [$below, []];
+        clearstatcache(true);
+        self::watch(true);
+        try {
+            $work();
+        } finally {
+            self::watch(false);
+        }
+        return self::$asked;
+    }
+
+    private static function watch(bool $on): void
+    {
+        if ($on) {
+            stream_wrapper_unregister('file');
+            stream_wrapper_register('file', self::class);
+        } else {
+            stream_wrapper_restore('file');
+        }
+    }
+
+    private static function real(string $what, string $path, \Closure $work): mixed
+    {
+        if (str_starts_with($path, self::$below)) {
+            self::$asked[] = $what . ' ' . substr($path, strlen(self::$below));
+        }
+        self::watch(false);
+        try {
+            return $work();
+        } finally {
+            self::watch(true);
+        }
+    }
+
+    public function stream_open(string $path, string $mode, int $options): bool
+    {
+        $this->handle = self::real(($options & 128) !== 0 ? 'include' : 'open', $path, static fn () => @fopen($path, $mode)); // (128: PHP is including it)
+        return $this->handle !== false;
+    }
+
+    public function stream_read(int $count): string|false
+    {
+        return fread($this->handle, $count);
+    }
+
+    public function stream_write(string $data): int
+    {
+        return (int) fwrite($this->handle, $data);
+    }
+
+    public function stream_eof(): bool
+    {
+        return feof($this->handle);
+    }
+
+    /** @return array<int|string, int>|false */
+    public function stream_stat(): array|false
+    {
+        return fstat($this->handle);
+    }
+
+    public function stream_set_option(): bool
+    {
+        return false;
+    }
+
+    public function stream_close(): void
+    {
+        fclose($this->handle);
+    }
+
+    /** @return array<int|string, int>|false */
+    public function url_stat(string $path): array|false
+    {
+        return self::real('stat', $path, static fn () => @stat($path));
+    }
+
+    public function dir_opendir(string $path): bool
+    {
+        $this->handle = self::real('list', $path, static fn () => @opendir($path));
+        return $this->handle !== false;
+    }
+
+    public function dir_readdir(): string|false
+    {
+        return readdir($this->handle);
+    }
+
+    public function dir_closedir(): bool
+    {
+        closedir($this->handle);
+        return true;
     }
 }

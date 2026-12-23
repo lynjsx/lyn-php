@@ -54,7 +54,7 @@ final class Endpoints
     public function handle(string $method, string $path, array $query = [], array $headers = [], string $body = '', ?Request $request = null): ?Response
     {
         $method = strtoupper($method);
-        $this->islands->boot();
+        $this->islands->boot($request);
         $routes = $this->islands->project()->routes();
         if ($routes->endpoints() === []) {
             return null;

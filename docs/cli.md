@@ -147,4 +147,7 @@ vendor/bin/lyn cache
 vendor/bin/lyn migrate
 ```
 
+An app made by `lyn new` runs its migrations by itself while you develop. In production it leaves them to this step, and
+opens the database at the first query: a page that asks nothing of the database doesn't wait for it.
+
 > Note: `lyn build` produces a static HTML/JS bundle with no PHP backend. If any event handler calls a server function, `build` prints a warning because RPC calls require a running PHP endpoint.

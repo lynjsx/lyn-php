@@ -148,6 +148,10 @@ Look at four things:
   `permission=""` in something that changes). It was in every page, which opened the database for it. A script of your own
   that reads it needs such a component on the page.
 
+Your `app/boot.php` stays as it is. One made before this version connects and looks for new migrations at every request,
+in production too. To spare your pages that, write `Db::register($dsn)` for `Db::connect($dsn)` and put the `migrate()`
+line in `if (!Env::isProduction()) { ... }`; then run `lyn migrate` whenever you deploy.
+
 To use the standard layout:
 
 1. Rename `ui/Pages` to `ui/pages` and `ui/Components` to `ui/components` (namespaces stay as they are), and

@@ -75,7 +75,7 @@ final class Pages
 
         $project = $this->islands->project();
         $this->islands->reset('pe-' . bin2hex(random_bytes(3)) . '-');
-        $this->islands->boot();
+        $this->islands->boot($this->request);
         $routes = $project->routes();
 
         $match = $routes->match($path, $query);

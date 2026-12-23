@@ -286,8 +286,11 @@ final class Project implements SymbolSource
             if ($manifest === null) {
                 throw new RuntimeException("The Lyn cache in {$this->cacheDir} is empty. Compile the project first (lyn build, or php artisan lyn:cache)");
             }
-            $this->manifest = $manifest;
-            $this->table = null; // built lazily in tableOrRefresh() only when full symbol graph is needed
+            if ($manifest !== $this->manifest) { // (the first time, or `lyn cache` ran while a worker goes on)
+                $this->manifest = $manifest;
+                $this->table = null; // built lazily in tableOrRefresh() only when full symbol graph is needed
+                $this->routes = null;
+            }
             if ($frozen) {
                 \Lyn\Runtime\BrowserRuntime::useFrozenCache($this->cacheDir);
             }
@@ -491,6 +494,10 @@ final class Project implements SymbolSource
      */
     public function resolveComponentName(string $name): string
     {
+        $manifest = $this->manifestOrRefresh();
+        if ($this->table === null && ($found = self::declared($manifest, $name)) !== null && $found['kind'] === Symbol::COMPONENT) {
+            return $found['fqn'];
+        }
         $table = $this->tableOrRefresh();
         $symbol = $table->get($name);
         if ($symbol !== null && $symbol->isComponent()) {
@@ -1318,6 +1325,12 @@ final class Project implements SymbolSource
     /** The project's pages and their URLs. */
     public function routes(): RouteTable
     {
+        $manifest = $this->manifestOrRefresh();
+        if ($this->table === null && ($manifest['frozen'] ?? false) && is_array($manifest['routes']['data'] ?? null)) {
+            // Production: the routes as `lyn cache` found them, without the project's symbols or a look at the folders
+            $this->routesTable = null;
+            return $this->routes ??= RouteTable::fromCacheArray($manifest['routes']['data'], $this->requireSymbol(...));
+        }
         $table = $this->tableOrRefresh();
         if ($this->routes === null || $this->routesTable !== $table) {
             $cached = $this->manifest['routes'] ?? null;
@@ -1369,11 +1382,33 @@ final class Project implements SymbolSource
 
     public function requireSymbol(string $fqn): void
     {
-        $symbol = $this->tableOrRefresh()->get($fqn);
-        if ($symbol === null) {
+        $manifest = $this->manifestOrRefresh();
+        $path = $this->table === null ? (self::declared($manifest, $fqn)['path'] ?? null) : $this->table->get($fqn)?->path;
+        if ($path === null) {
             throw new RuntimeException("No .lyn file in the project declares {$fqn}()");
         }
-        $this->requireFile($symbol->path);
+        $this->requireFile($path);
+    }
+
+    /**
+     * A function's symbol, from the manifest itself: a request of a frozen project needs one or two of them, not a
+     * table of all.
+     *
+     * @param array<string, mixed> $manifest
+     * @return array<string, mixed>|null
+     */
+    private static function declared(array $manifest, string $fqn): ?array
+    {
+        $key = strtolower(ltrim($fqn, '\\'));
+        $path = $manifest['componentMap'][$key] ?? $manifest['serverFnMap'][$key]['path'] ?? null;
+        foreach ($path !== null ? [$manifest['files'][$path]] : $manifest['files'] as $entry) {
+            foreach ($entry['error'] === null ? $entry['symbols'] : [] as $symbol) {
+                if (strtolower($symbol['fqn']) === $key) {
+                    return $symbol;
+                }
+            }
+        }
+        return null;
     }
 
     public function loadComponent(string $fqn): bool

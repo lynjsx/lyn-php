@@ -89,8 +89,10 @@ if (str_starts_with($dsn, 'sqlite:') && !str_starts_with($dsn, 'sqlite:/') && $d
 }
 
 if (!Db::hasConnection()) {
-    Db::connect($dsn);
-    (new Migrator($root . '/database/migrations'))->migrate();
+    Db::register($dsn); // opened by the first query: a page that asks nothing of the database doesn't wait for it
+    if (!Env::isProduction()) {
+        (new Migrator($root . '/database/migrations'))->migrate(); // in production, when you deploy: vendor/bin/lyn migrate
+    }
 }
 
 Auth::configure(
@@ -492,8 +494,10 @@ if (str_starts_with($dsn, 'sqlite:') && !str_starts_with($dsn, 'sqlite:/') && $d
     $dsn = 'sqlite:' . $root . '/' . substr($dsn, 7);
 }
 if (!Db::hasConnection()) {
-    Db::connect($dsn);
-    (new Migrator($root . '/database/migrations'))->migrate();
+    Db::register($dsn); // opened by the first query: a page that asks nothing of the database doesn't wait for it
+    if (!Env::isProduction()) {
+        (new Migrator($root . '/database/migrations'))->migrate(); // in production, when you deploy: vendor/bin/lyn migrate
+    }
 }
 PHP,
             'database/migrations/2026_01_01_000001_create_items_table.php' => <<<'PHP'
