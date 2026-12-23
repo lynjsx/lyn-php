@@ -78,7 +78,7 @@ final class MarkupTest
             }
             PHP)->phpCode;
         Assert::contains(
-            "return new \\Lyn\\Runtime\\RawHtml('<article class=\"card\"><h2>' . \\Lyn\\Runtime\\Html::child((\$title)) . '</h2><p>Tags &amp; more: <b>' . \\Lyn\\Runtime\\Html::child((count(\$tags))) . '</b></p><hr></article>');",
+            "return new \\Lyn\\Runtime\\RawHtml('<article class=\"card\"><h2>' . \\Lyn\\Runtime\\Html::child((\$title)) . '</h2><p>Tags &amp; more: <b>' . \\Lyn\\Runtime\\Html::child((count(\$tags))) . '</b></p><hr></article>')",
             $php,
             'nested markup is one string: static parts written out and escaped, values between them',
         );
