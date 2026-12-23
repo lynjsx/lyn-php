@@ -219,6 +219,9 @@ final class ServerRegistry
         if (strlen($request->body) > self::$maxBodyBytes || ($length !== null && (int) $length > self::$maxBodyBytes)) {
             return $refuse(413, 'Request body is too large');
         }
+        if (\Lyn\Http\Request::isCutShort($length, $request->header('content-encoding'), $request->header('content-type'), $request->body)) {
+            return $refuse(400, 'The request ended before its body was complete');
+        }
 
         // Propagate microservice hop counter and enforce INTERNAL_SERVICE_KEY Bearer auth on isolated split workers
         $prevHop = \Lyn\Service\Mesh::currentHop();

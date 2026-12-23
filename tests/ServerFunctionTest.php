@@ -236,6 +236,10 @@ PHP;
         Assert::same(413, $status('POST', $good));
         ServerRegistry::configure(maxBodyBytes: 1048576);
 
+        $whole = '{"fn":"addNumbers","args":[1,2]}';
+        Assert::same(200, $status('POST', $good + ['content-length' => (string) strlen($whole)], $whole));
+        Assert::same(400, $status('POST', $good + ['content-length' => (string) (strlen($whole) + 1)], $whole), 'The connection ended before the whole body was there');
+
         $res = ServerRegistry::handle(new RpcRequest('POST', $good, $body));
         Assert::same('{"ok":true,"result":3}', ServerRegistry::encodeBody($res));
     }

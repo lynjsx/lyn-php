@@ -175,6 +175,9 @@ final class Endpoints
             if (strlen($body) > $maxBytes || ($length !== null && (int) $length > $maxBytes)) {
                 return self::error(413, 'Request body is too large');
             }
+            if (Request::isCutShort($length, $headers['content-encoding'] ?? null, $contentType, $body)) {
+                return self::error(400, 'The request ended before its body was complete');
+            }
             $data = [];
             if ($isMultipart || $isFormUrl) {
                 $data = $req->form;

@@ -219,6 +219,21 @@ final class EndpointTest
 
         $big = $app->handle('POST', '/api/loans', $json + ['content-length' => (string) (ServerRegistry::maxBodyBytes() + 1)], '{}');
         Assert::same(413, $big->status);
+
+        // Less of the body arrived than its Content-Length says: the connection ended on the way
+        $cut = $app->handle('POST', '/api/loans', $json + ['content-length' => '3'], '{}');
+        Assert::same([400, '{"error":"The request ended before its body was complete"}'], [$cut->status, $cut->body]);
+        foreach ([
+            [true, '10', null, 'application/x-www-form-urlencoded', 'amount=1'],
+            [true, '1', 'Identity', null, ''],
+            [false, '8', null, 'application/x-www-form-urlencoded', 'amount=1'],
+            [false, null, null, 'application/json', '{}'],
+            [false, '', null, 'application/json', '{}'],
+            [false, '30', 'gzip', 'application/json', '{}'], // unpacked by the web server: another length
+            [false, '900', null, 'Multipart/Form-Data; boundary=x', ''], // PHP reads these itself
+        ] as [$expected, $length, $encoding, $type, $body]) {
+            Assert::same($expected, \Lyn\Http\Request::isCutShort($length, $encoding, $type, $body), "{$length} {$encoding} {$type}");
+        }
         Assert::same(['Content-Type' => 'text/plain'], array_intersect_key(Response::json([], 200, ['Content-Type' => 'text/plain'])->headers, ['Content-Type' => 1]), 'Response::json keeps given headers');
         $text = Response::text('pong', 202);
         Assert::same([202, 'text/plain; charset=utf-8', 'pong'], [$text->status, $text->headers['Content-Type'], $text->body]);
