@@ -34,9 +34,6 @@ function switch_persona(int $employeeId): array
     if ($emp === null) {
         throw new RuntimeException('Employee account not found.');
     }
-    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-        @session_start();
-    }
     $_SESSION['roster_uid'] = (int) $emp['id'];
     $_SESSION['lyn_auth_id'] = (int) $emp['id'];
     unset($_SESSION['roster_signed_out']);
@@ -60,9 +57,6 @@ function sign_in_employee(string $email, string $password): array
 
 function sign_out_employee(): bool
 {
-    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-        @session_start();
-    }
     unset($_SESSION['roster_uid'], $_SESSION['lyn_auth_id']);
     $_SESSION['roster_signed_out'] = true;
     Auth::clearCache();

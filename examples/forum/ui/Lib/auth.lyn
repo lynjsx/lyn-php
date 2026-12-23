@@ -9,13 +9,12 @@ use Lyn\Runtime\RpcError;
 use function Forum\Ui\Data\{createUser, isSuspended, touchUser, unreadCounts, userById, verifyLogin};
 
 /*
- * Who is signed in. The PHP session holds only the user id; the session id cookie is HttpOnly and SameSite=Lax
- * and is regenerated whenever someone signs in or out.
+ * Who is signed in. The PHP session (bootstrap.php names it) holds only the user id; the session id cookie is
+ * HttpOnly and SameSite=Lax and is regenerated whenever someone signs in or out.
  *
  * Every server function that acts for a user starts with requireUser(): server functions are public URLs.
  */
 
-const SESSION_NAME = 'agora_session';
 const LOGIN_MAX_FAILURES = 5;
 const LOGIN_LOCKOUT_SECONDS = 60;
 
@@ -29,9 +28,8 @@ final class Auth
 /** Reads the session without holding its lock for the rest of the request. */
 function sessionData(): array
 {
-    if (session_status() === PHP_SESSION_NONE && isset($_COOKIE[SESSION_NAME])) {
-        session_name(SESSION_NAME);
-        session_start(['read_and_close' => true, 'cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    if (session_status() === PHP_SESSION_NONE && isset($_COOKIE[session_name()])) {
+        session_start(['read_and_close' => true]);
     }
     return $_SESSION ?? [];
 }
@@ -42,8 +40,7 @@ function writeSession(callable $fn, bool $regenerate = false): void
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_write_close();
     }
-    session_name(SESSION_NAME);
-    session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    session_start();
     if ($regenerate) {
         session_regenerate_id(true);
     }

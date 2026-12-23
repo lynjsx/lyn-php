@@ -7,6 +7,10 @@ use Lyn\Db\Db;
 use Lyn\Db\Migrator;
 use Lyn\Runtime\Loader;
 
+// The session's name, set once for the whole app: Lyn's own Session and Auth (Studio's "sign in as") and
+// ui/Lib/auth.lyn then share one session
+session_name('coop_session');
+
 $coopDataDir = getenv('COOP_DATA_DIR');
 if (!is_string($coopDataDir) || $coopDataDir === '') {
     $coopDataDir = __DIR__ . '/data';

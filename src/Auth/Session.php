@@ -80,18 +80,29 @@ final class Session
             return;
         }
 
+        self::protectCookie();
+        session_start();
+        self::$started = true;
+    }
+
+    /**
+     * Makes the cookie of the session that starts next as safe as Lyn's own, without starting it: HttpOnly,
+     * SameSite=Lax (unless the app set another), Secure as described above, and only ids this server made. The
+     * compiler calls it in a function that calls session_start() itself. What the app set for the name, the lifetime,
+     * the path and the domain stays, and the options given to session_start() come last.
+     */
+    public static function protectCookie(): void
+    {
+        if (self::$memoryMode || session_status() !== PHP_SESSION_NONE || headers_sent()) {
+            return;
+        }
         session_set_cookie_params([
-            'lifetime' => 0,
-            'path' => '/',
-            'domain' => '',
             'secure' => self::isSecure(),
             'httponly' => true,
-            'samesite' => 'Lax',
+            'samesite' => ini_get('session.cookie_samesite') ?: 'Lax',
         ]);
         @ini_set('session.use_strict_mode', '1');
         @ini_set('session.use_only_cookies', '1');
-        session_start();
-        self::$started = true;
     }
 
     /** Whether the session cookie gets the Secure flag on this request. */

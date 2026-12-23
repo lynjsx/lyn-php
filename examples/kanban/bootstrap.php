@@ -5,6 +5,7 @@ declare(strict_types=1);
 use Kanban\App\BoardEngine;
 use Lyn\Admin;
 use Lyn\Auth;
+use Lyn\Auth\Session;
 use Lyn\Db\Db;
 use Lyn\Db\Migrator;
 use Lyn\Live\Live;
@@ -51,9 +52,7 @@ Auth::configure(
     passwordColumn: 'password_hash',
     loginRedirect: '/login',
     currentUserResolver: static function (): ?array {
-        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        Session::start();
         $authId = Auth::id();
         if ($authId !== null) {
             $row = Db::table('users')->where('id', (int) $authId)->first();
@@ -90,9 +89,7 @@ Auth::configure(
         }, Db::table('users')->orderBy('id', 'asc')->get());
     },
     impersonateHandler: static function (array|int|string $target): void {
-        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        Session::start();
         $id = is_array($target) ? ($target['id'] ?? null) : $target;
         if ($id !== null) {
             $_SESSION['kanban_uid'] = (int) $id;
@@ -101,9 +98,7 @@ Auth::configure(
         }
     },
     stopImpersonatingHandler: static function (): void {
-        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        Session::start();
         unset($_SESSION['kanban_uid'], $_SESSION['lyn_auth_id']);
         $_SESSION['kanban_signed_out'] = true;
     },
