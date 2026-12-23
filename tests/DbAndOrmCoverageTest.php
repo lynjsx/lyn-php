@@ -149,6 +149,38 @@ final class DbAndOrmCoverageTest
         Assert::same('maria-ok', $mRes);
         Assert::same(2, $mAttempts);
 
+        // A deadlock in a nested transaction: MySQL takes back the whole one, so its savepoint is gone. The error of that
+        // doesn't take the place of the deadlock's, and all of it is tried again
+        $before = Db::table('items', 'mem')->pluck('name');
+        $tries = 0;
+        Assert::same('second', Db::transaction(static function () use (&$tries): string {
+            $tries++;
+            Db::table('items', 'mem')->insert(['name' => "try {$tries}"]);
+            return Db::transaction(static function () use ($tries): string {
+                if ($tries === 1) {
+                    Db::pdo('mem')->exec('ROLLBACK');
+                    throw new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found');
+                }
+                return 'second';
+            }, 'mem');
+        }, 'mem'));
+        Assert::same([...$before, 'try 2'], Db::table('items', 'mem')->pluck('name'));
+        // The connection is lost: the first error is told, not that there is nothing to roll back
+        $lost = new class ('mysql') extends FakeDriverPdo {
+            public function rollBack(): bool
+            {
+                throw new PDOException('MySQL server has gone away (rollback)');
+            }
+
+            public function inTransaction(): bool
+            {
+                return true;
+            }
+        };
+        Db::connect($lost, name: 'lost');
+        Assert::throws(static fn () => Db::transaction(static fn () => throw new PDOException('Lost connection during query'), 'lost'), 'Lost connection during query');
+        Assert::same(0, Db::transactionLevel('lost'), 'and a transaction can begin again');
+
         // Non-SQLite transaction begin/commit/rollback via FakeDriverPdo('pgsql')
         $pgFake = new FakeDriverPdo('pgsql');
         Db::connect($pgFake, name: 'pg_tx');
@@ -566,7 +598,7 @@ final class CovTag extends Model
     protected static array $fillable = ['slug'];
 }
 
-final class FakeDriverPdo extends PDO
+class FakeDriverPdo extends PDO
 {
     public string $lastSql = '';
     /** @var list<array<string, mixed>> */

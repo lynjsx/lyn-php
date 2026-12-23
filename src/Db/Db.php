@@ -428,18 +428,17 @@ final class Db
                 } else {
                     unset(self::$afterCommit[$connection][$depth + 1]);
                 }
-                if ($depth === 0) {
-                    if ($usedManualBegin) {
-                        try {
-                            $pdo->exec('ROLLBACK');
-                        } catch (Throwable) {
-                            // already rolled back by SQLite on certain errors
-                        }
+                try {
+                    if ($depth > 0) {
+                        $pdo->exec($driver === 'sqlsrv' ? 'ROLLBACK TRANSACTION lyn_sp_' . $depth : 'ROLLBACK TO SAVEPOINT lyn_sp_' . $depth);
+                    } elseif ($usedManualBegin) {
+                        $pdo->exec('ROLLBACK');
                     } elseif ($pdo->inTransaction()) {
                         $pdo->rollBack();
                     }
-                } else {
-                    $pdo->exec($driver === 'sqlsrv' ? 'ROLLBACK TRANSACTION lyn_sp_' . $depth : 'ROLLBACK TO SAVEPOINT lyn_sp_' . $depth);
+                } catch (Throwable) {
+                    // The database did it: SQLite after certain errors, MySQL with the whole transaction of a deadlock, any
+                    // server when the connection is lost. $e says why, and whether to try again
                 }
 
                 if ($try < $maxAttempts && self::isRetryableLockError($e)) {
