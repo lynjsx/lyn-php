@@ -498,6 +498,15 @@ final class LaravelInProcessTest
         Assert::contains('Server running on [http://127.0.0.1:8123]', implode("\n", $lines));
         Assert::contains('Ctrl+C', $printed);
 
+        // config('lyn.extension'): what make:lyn names its files; anything else than the two is the default
+        foreach (['lphp' => 'lphp', 'lyn' => 'lyn', 'php' => 'lyn'] as $setting => $extension) {
+            $this->boot(['sources' => ["{$this->base}/resources/lyn" => 'LarInP\\Ui'], 'extension' => $setting]);
+            Assert::same($extension, $GLOBALS['app']->make(Project::class)->extension(), $setting);
+            $GLOBALS['app']['config']->set('lyn.sources', ["{$this->base}/made-{$setting}" => 'LarMade\\Ui']);
+            Assert::same(["info: Component [made-{$setting}/Tag.{$extension}] created successfully."],
+                $this->artisan(Console\MakeComponentCommand::class, [], ['name' => 'Tag'])[2]);
+        }
+
         // lyn.json wins over config('lyn.sources') and runs bootstrap
         file_put_contents("{$this->base}/lyn.json", json_encode(['sources' => ['resources/lyn' => 'LarInP\\Ui'], 'bootstrap' => 'boot.php']));
         file_put_contents("{$this->base}/boot.php", "<?php \$GLOBALS['inproc_booted'] = true;\n");

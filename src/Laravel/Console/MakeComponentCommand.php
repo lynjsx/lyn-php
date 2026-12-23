@@ -6,6 +6,7 @@ namespace Lyn\Laravel\Console;
 
 use Illuminate\Console\Command;
 use Lyn\Cli\Scaffold;
+use Lyn\Laravel\LynServiceProvider;
 use Lyn\Project;
 
 final class MakeComponentCommand extends Command
@@ -25,7 +26,7 @@ final class MakeComponentCommand extends Command
         $namespace = is_string($dir) ? $sources[$dir] : null;
         $dir = is_string($dir) ? $dir : (string) $sources[$dir];
 
-        $path = Scaffold::component((string) $this->argument('name'), $dir, $namespace, (bool) $this->option('island'), app(Project::class)->extension());
+        $path = Scaffold::component((string) $this->argument('name'), $dir, $namespace, (bool) $this->option('island'), LynServiceProvider::container(Project::class)->extension());
         $this->components->info(sprintf('Component [%s] created successfully.', str_replace(base_path() . '/', '', $path)));
         return self::SUCCESS;
     }
