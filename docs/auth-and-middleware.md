@@ -115,6 +115,22 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
 
   Plain `.php` files (a bootstrap file, a controller) start it with `Session::start()` before they use
   `$_SESSION`; `Session::get()`/`put()` start it themselves.
+- **Your own `session_start()`**: a function in a `.lyn` file that calls `session_start()` starts the session itself,
+  with the options it gives. `session_start(['read_and_close' => true])`, for example, reads the session without
+  making the visitor's other requests wait. Lyn only sets the cookie's flags first (`HttpOnly`, `SameSite=Lax`,
+  `Secure` on HTTPS, strict mode); an option you give wins.
+- **The session's name and lifetime** belong in the bootstrap file. `Session`, `Auth`, `$_SESSION` and your own
+  `session_start()` then share one session:
+
+  ```php
+  // bootstrap.php
+  session_name('shop');                                          // the cookie's name (PHP's own is PHPSESSID)
+  session_set_cookie_params(['lifetime' => 30 * 24 * 3600]);     // the browser keeps it for 30 days ...
+  ini_set('session.gc_maxlifetime', (string) (30 * 24 * 3600));  // ... and so does the server
+  ```
+
+  A name set in one function only makes a second session there: it doesn't hold what other functions, or
+  `Auth::login()`, keep in the first.
 - **Start the session before any output**: if a web request starts the session after output was sent, the
   cookie can't be set. Reads then see an empty session and writes (`put`, `Auth::login()`, ...) throw a
   `RuntimeException` naming where the output started, rather than a login that looks successful and isn't

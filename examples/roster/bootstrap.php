@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Lyn\Auth;
+use Lyn\Auth\Session;
 use Lyn\Db\Db;
 use Lyn\Db\Migrator;
 use Lyn\Live\Live;
@@ -31,9 +32,7 @@ Auth::configure(
     passwordColumn: 'password_hash',
     loginRedirect: '/login',
     currentUserResolver: static function (): ?array {
-        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        Session::start();
         $signedOut = !empty($_SESSION['roster_signed_out']);
         $uid = $_SESSION['lyn_auth_id'] ?? $_SESSION['roster_uid'] ?? null;
         if ($uid === null && !$signedOut) {
@@ -64,9 +63,7 @@ Auth::configure(
         }, $rows);
     },
     impersonateHandler: static function (array|int|string $target): void {
-        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        Session::start();
         $id = is_array($target) ? ($target['id'] ?? null) : $target;
         if ($id !== null) {
             $_SESSION['roster_uid'] = (int) $id;
@@ -75,9 +72,7 @@ Auth::configure(
         }
     },
     stopImpersonatingHandler: static function (): void {
-        if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-            @session_start();
-        }
+        Session::start();
         unset($_SESSION['roster_uid'], $_SESSION['lyn_auth_id']);
         $_SESSION['roster_signed_out'] = true;
     },
