@@ -59,7 +59,8 @@ jobs:
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.4'
-          extensions: mbstring, pdo, pdo_sqlite, sqlite3
+          # The last ones are on by default elsewhere, but PHP for Windows has them as files that its php.ini has to name
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, fileinfo, openssl, curl, sodium
           coverage: none
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
