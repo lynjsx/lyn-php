@@ -233,11 +233,11 @@ final class OwnSessionTest
         Assert::notContains('session_', (string) file_get_contents($log), 'PHP has nothing to say about it');
     }
 
-    /** What Lyn\Auth and Lyn\Auth\Session save after the app closed the session is kept: they open it again */
+    /** What Lyn\Auth and Lyn\Auth\Session save after the app closed the session is kept: they open it for that moment */
     private function testASessionTheAppCloses(): void
     {
         $calls = '';
-        foreach (['keep("a")', 'drop()', 'note()', 'say("a")', 'heard()', 'token()', 'valid("a")', 'enter(1)', 'leave()', 'me()'] as $call) {
+        foreach (['keep("a")', 'drop()', 'note()', 'say("a")', 'heard()', 'token()', 'valid("a")', 'enter(1)', 'leave()', 'me()', 'stays()'] as $call) {
             $calls .= "<p onClick={() => \$x = {$call}}>{\$x}</p>\n";
         }
         $dir = $this->app(['ui/Pages/Index.lyn' => <<<'PHP'
@@ -251,15 +251,23 @@ final class OwnSessionTest
             /** Reads the session, then lets the visitor's other requests through */
             function readAndClose(): void { Session::get('note'); session_write_close(); }
 
-            function keep(string $note): bool { readAndClose(); Session::put('note', $note); return true; }
-            function drop(): bool { readAndClose(); Session::forget('note'); return true; }
+            /** Closed again: another request of the visitor gets the session (its file isn't locked) */
+            function isFree(): bool
+            {
+                $file = fopen(session_save_path() . '/sess_' . session_id(), 'r+');
+                return session_status() === PHP_SESSION_NONE && flock($file, LOCK_EX | LOCK_NB);
+            }
+
+            function keep(string $note): bool { readAndClose(); Session::put('note', $note); return isFree(); }
+            function drop(): bool { readAndClose(); Session::forget('note'); return isFree(); }
             function note(): ?string { return Session::get('note'); }
-            function say(string $text): bool { readAndClose(); Session::flash('notice', $text); return true; }
-            function heard(): ?string { readAndClose(); return Session::getFlash('notice'); }
-            function token(): string { readAndClose(); return Session::csrfToken(); }
+            function say(string $text): bool { readAndClose(); Session::flash('notice', $text); return isFree(); }
+            function heard(): array { readAndClose(); return [Session::getFlash('notice'), isFree()]; }
+            function token(): array { readAndClose(); return [Session::csrfToken(), isFree()]; }
             function valid(string $token): bool { return Session::verifyCsrf($token); }
-            function enter(int $id): bool { readAndClose(); Auth::login(['id' => $id, 'name' => 'Ada']); return true; }
-            function leave(): bool { readAndClose(); Auth::logout(); return true; }
+            function enter(int $id): bool { readAndClose(); Auth::login(['id' => $id, 'name' => 'Ada']); return isFree(); }
+            function leave(): bool { readAndClose(); Auth::logout(); return isFree(); }
+            function stays(): bool { Session::put('note', 'open'); return !isFree(); }
             function me(): int|string|null { return Auth::id(); }
 
             #[Route('/late')]
@@ -297,23 +305,22 @@ final class OwnSessionTest
             return $this->call($port, "Own\\Ui\\Pages\\{$function}", $args, $jar)[0];
         };
 
-        $ask('keep', 'milk');
-        Assert::same('milk', $ask('note'), 'put() is kept');
-        $ask('drop');
-        Assert::same(null, $ask('note'), 'and so is forget()');
+        Assert::same([true, 'milk'], [$ask('keep', 'milk'), $ask('note')], 'put() is kept, and the session is closed again');
+        Assert::same([true, null], [$ask('drop'), $ask('note')], 'and so is forget()');
 
-        $ask('say', 'Saved');
-        Assert::same(['Saved', null], [$ask('heard'), $ask('heard')], 'a flash message comes, once');
-        Assert::same(true, $ask('valid', $ask('token')), "a form's token counts when the form comes back");
+        Assert::same(true, $ask('say', 'Saved'), 'closed again after flash()');
+        Assert::same([['Saved', true], [null, true]], [$ask('heard'), $ask('heard')], 'a flash message comes, once');
+        [$token, $free] = $ask('token');
+        Assert::same([true, true], [$free, $ask('valid', $token)], "a form's token counts when the form comes back");
 
-        $ask('enter', 7);
-        Assert::same(7, $ask('me'), 'signing in lasts');
+        Assert::same([true, 7], [$ask('enter', 7), $ask('me')], 'signing in lasts');
         $id = $jar['PHPSESSID'];
-        $ask('leave');
-        Assert::same(null, $ask('me'), 'and so does signing out');
+        Assert::same([true, null], [$ask('leave'), $ask('me')], 'and so does signing out');
         Assert::true($jar['PHPSESSID'] !== $id, 'with a new id');
         $old = ['PHPSESSID' => $id];
         Assert::same(null, $this->call($port, 'Own\Ui\Pages\me', [], $old)[0], 'the old one is worth nothing');
+
+        Assert::same(true, $ask('stays'), 'a session the app left open stays open');
 
         // After output PHP can't open a session: an error, instead of something that looks saved
         $ask('keep', 'tea');
