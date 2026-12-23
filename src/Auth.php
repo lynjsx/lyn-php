@@ -508,13 +508,19 @@ final class Auth
             return true; // signs in another way (OAuth, a link)
         }
         if (!is_string($mark)) {
-            Session::put(self::PASSWORD_KEY, self::passwordMark($hash));
+            if (Session::canSave()) { // (or the visitor's next request adds it)
+                Session::put(self::PASSWORD_KEY, self::passwordMark($hash));
+            }
             return true;
         }
         if (hash_equals($mark, self::passwordMark($hash))) {
             return true;
         }
-        Session::invalidate();
+        if (Session::canSave()) {
+            Session::invalidate();
+        } else {
+            $_SESSION = []; // closed by the app, and output was sent: signed out here, and again on every next request
+        }
         return false;
     }
 

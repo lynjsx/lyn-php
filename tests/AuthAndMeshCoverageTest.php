@@ -84,7 +84,7 @@ final class AuthAndMeshCoverageTest
         Assert::throws(static fn () => Session::put('x', 1), "The session can't be saved: output was sent");
         $tooLateRef->setValue(null, null);
 
-        // Non-memory store() & invalidate() branch when started=true and memoryMode=false
+        // Non-memory store() when started=true and memoryMode=false (OwnSessionTest: with a real session)
         $savedSession = $_SESSION ?? null;
         $_SESSION = ['foo' => 'bar'];
         $memRef = new \ReflectionProperty(Session::class, 'memoryMode');
@@ -92,8 +92,6 @@ final class AuthAndMeshCoverageTest
         $memRef->setValue(null, false);
         $startedRef->setValue(null, true);
         Assert::same('bar', Session::get('foo'));
-        Session::invalidate();
-        Assert::same([], $_SESSION);
         if ($savedSession === null) {
             unset($_SESSION);
         } else {

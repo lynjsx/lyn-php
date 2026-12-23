@@ -119,6 +119,10 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
   with the options it gives. `session_start(['read_and_close' => true])`, for example, reads the session without
   making the visitor's other requests wait. Lyn only sets the cookie's flags first (`HttpOnly`, `SameSite=Lax`,
   `Secure` on HTTPS, strict mode); an option you give wins.
+- **Closing the session early** (`session_write_close()`) lets the visitor's other requests through while a slow one
+  goes on. `Session` and `Auth` still save after it, a sign-in or a sign-out too: they open the session for that
+  moment and close it again. Once you have sent output, PHP can't open it: saving then throws a `RuntimeException`,
+  and reading goes on working.
 - **The session's name and lifetime** belong in the bootstrap file. `Session`, `Auth`, `$_SESSION` and your own
   `session_start()` then share one session:
 

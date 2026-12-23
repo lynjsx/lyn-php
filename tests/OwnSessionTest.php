@@ -26,6 +26,9 @@ final class OwnSessionTest
             $this->testWhatTheCompilerAdds();
             $this->testASessionTheAppOpens();
             $this->testOneNameForTheWholeApp();
+            $this->testASessionTheAppCloses();
+            $this->testOpenClosedAndTooLate();
+            $this->testAskingWhoIsSignedInAfterOutput();
             $this->testTheExamplesKeepVisitorsSignedIn();
         } finally {
             foreach ($this->servers as $server) {
@@ -228,6 +231,219 @@ final class OwnSessionTest
             }
         }
         Assert::notContains('session_', (string) file_get_contents($log), 'PHP has nothing to say about it');
+    }
+
+    /** What Lyn\Auth and Lyn\Auth\Session save after the app closed the session is kept: they open it for that moment */
+    private function testASessionTheAppCloses(): void
+    {
+        $calls = '';
+        foreach (['keep("a")', 'drop()', 'note()', 'say("a")', 'heard()', 'token()', 'valid("a")', 'enter(1)', 'leave()', 'me()', 'stays()', 'broken()'] as $call) {
+            $calls .= "<p onClick={() => \$x = {$call}}>{\$x}</p>\n";
+        }
+        $dir = $this->app(['ui/Pages/Index.lyn' => <<<'PHP'
+            <?php
+            namespace Own\Ui\Pages;
+
+            use Lyn\Auth;
+            use Lyn\Auth\Session;
+            use Lyn\Route;
+
+            /** Reads the session, then lets the visitor's other requests through */
+            function readAndClose(): void { Session::get('note'); session_write_close(); }
+
+            /** Closed again: another request of the visitor gets the session (its file isn't locked) */
+            function isFree(): bool
+            {
+                $file = fopen(session_save_path() . '/sess_' . session_id(), 'r+');
+                return session_status() === PHP_SESSION_NONE && flock($file, LOCK_EX | LOCK_NB);
+            }
+
+            function keep(string $note): bool { readAndClose(); Session::put('note', $note); return isFree(); }
+            function drop(): bool { readAndClose(); Session::forget('note'); return isFree(); }
+            function note(): ?string { return Session::get('note'); }
+            function say(string $text): bool { readAndClose(); Session::flash('notice', $text); return isFree(); }
+            function heard(): array { readAndClose(); return [Session::getFlash('notice'), isFree()]; }
+            function token(): array { readAndClose(); return [Session::csrfToken(), isFree()]; }
+            function valid(string $token): bool { return Session::verifyCsrf($token); }
+            function enter(int $id): bool { readAndClose(); Auth::login(['id' => $id, 'name' => 'Ada']); return isFree(); }
+            function leave(): bool { readAndClose(); Auth::logout(); return isFree(); }
+            function stays(): bool { Session::put('note', 'open'); return !isFree(); }
+            /** Where sessions are kept is gone: a sign-in writes several times */
+            function broken(): ?int
+            {
+                ini_set('session.save_path', __DIR__ . '/gone');
+                ini_set('display_errors', '0'); // (PHP's warnings: in the log only)
+                Auth::login(7);
+                Auth::logout();
+                Auth::login(8);
+                return Auth::id();
+            }
+            function me(): int|string|null { return Auth::id(); }
+
+            #[Route('/late')]
+            function late(): string
+            {
+                readAndClose();
+                while (ob_get_level() > 0) {
+                    ob_end_flush();
+                }
+                echo 'some output, ';
+                flush();
+                try {
+                    Session::put('note', 'late');
+                } catch (\RuntimeException $e) {
+                    echo $e->getMessage(), ' | still reads: ', Session::get('note'), ', ', Session::getFlash('notice');
+                }
+                exit;
+            }
+
+            function Index(): mixed
+            {
+                $x = state(null);
+                return (
+                    <div>
+                        CALLS
+                    </div>
+                );
+            }
+            PHP]);
+        $page = "{$dir}/ui/Pages/Index.lyn";
+        file_put_contents($page, str_replace('CALLS', $calls, (string) file_get_contents($page)));
+        [$port, $log] = $this->serve($dir);
+        $jar = [];
+        $ask = function (string $function, mixed ...$args) use ($port, &$jar): mixed {
+            return $this->call($port, "Own\\Ui\\Pages\\{$function}", $args, $jar)[0];
+        };
+
+        Assert::same([true, 'milk'], [$ask('keep', 'milk'), $ask('note')], 'put() is kept, and the session is closed again');
+        Assert::same([true, null], [$ask('drop'), $ask('note')], 'and so is forget()');
+
+        Assert::same(true, $ask('say', 'Saved'), 'closed again after flash()');
+        Assert::same([['Saved', true], [null, true]], [$ask('heard'), $ask('heard')], 'a flash message comes, once');
+        [$token, $free] = $ask('token');
+        Assert::same([true, true], [$free, $ask('valid', $token)], "a form's token counts when the form comes back");
+
+        [$free, $cookies] = $this->call($port, 'Own\Ui\Pages\enter', [7], $jar);
+        Assert::same([true, 7], [$free, $ask('me')], 'signing in lasts');
+        Assert::same(1, count($cookies), 'one cookie for it: ' . implode(' | ', $cookies));
+        $id = $jar['PHPSESSID'];
+        Assert::same([true, null], [$ask('leave'), $ask('me')], 'and so does signing out');
+        Assert::true($jar['PHPSESSID'] !== $id, 'with a new id');
+        $old = ['PHPSESSID' => $id];
+        Assert::same(null, $this->call($port, 'Own\Ui\Pages\me', [], $old)[0], 'the old one is worth nothing');
+
+        Assert::same(true, $ask('stays'), 'a session the app left open stays open');
+
+        // After output PHP can't open a session: an error, instead of something that looks saved
+        $ask('keep', 'tea');
+        $ask('say', 'Hello');
+        [, , $text] = $this->get($port, '/late', $jar);
+        Assert::contains("some output, The session can't be saved: it was closed, and output was sent since (at ", $text);
+        Assert::contains('still reads: tea, Hello', $text, 'what it held can still be read');
+        Assert::same('tea', $ask('note'), 'and is as it was');
+        Assert::notContains('session_', (string) file_get_contents($log), 'PHP has nothing to say about it');
+
+        // A session that PHP couldn't open wasn't closed by the app: the writes don't try again, each waiting for it
+        Assert::same(8, $ask('broken'), 'what this request knows of');
+        Assert::same(1, substr_count((string) file_get_contents($log), 'Failed to read session data'), (string) file_get_contents($log));
+    }
+
+    /** The same states one after the other in one process, with a session PHP itself opened (coverage counts these) */
+    private function testOpenClosedAndTooLate(): void
+    {
+        $dir = $this->tempDir();
+        file_put_contents("{$dir}/states.php", "<?php\nrequire " . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . ";\n" . <<<'PHP'
+            \Lyn\Autoloader::register();
+            use Lyn\Auth\Session;
+
+            ini_set('session.save_path', __DIR__);
+            $seen = [];
+            session_start();
+            $_SESSION = ['foo' => 'bar'];
+            $id = session_id();
+            Session::put('foo', Session::get('foo') . '!');
+            $seen['open'] = $_SESSION;
+            Session::regenerate();
+            $seen['regenerated'] = [session_id() !== $id, count($_SESSION)];
+            $id = session_id();
+            Session::invalidate();
+            $seen['invalidated'] = [session_id() !== $id, $_SESSION];
+
+            // Closed: opened again before a write (here, on the command line, as Lyn's session in memory)
+            Session::flash('notice', 'once');
+            session_write_close();
+            $seen['closed, flash'] = [Session::getFlash('notice'), Session::getFlash('notice')];
+            Session::reset();
+            session_start();
+            Session::get('foo');
+            session_write_close();
+            Session::put('foo', 'again');
+            $seen['closed, put'] = Session::get('foo');
+
+            // Closed, and then output
+            Session::reset();
+            session_start();
+            $_SESSION['foo'] = 'kept';
+            Session::get('foo');
+            session_write_close();
+            echo json_encode($seen), "\n";
+            flush();
+            try {
+                Session::put('foo', 'lost');
+            } catch (\RuntimeException $e) {
+                echo $e->getMessage(), "\n", Session::get('foo'), "\n";
+            }
+            PHP);
+        $lines = explode("\n", trim((string) shell_exec(Assert::phpCommand() . ' ' . escapeshellarg("{$dir}/states.php") . ' 2>&1')));
+        Assert::same([
+            'open' => ['foo' => 'bar!'],
+            'regenerated' => [true, 2],
+            'invalidated' => [true, []],
+            'closed, flash' => ['once', null],
+            'closed, put' => 'again',
+        ], json_decode($lines[0], true), implode("\n", $lines));
+        Assert::matches("/^The session can't be saved: it was closed, and output was sent since \\(at .*states\\.php:\\d+\\)\\. Save before that, or close it later$/", $lines[1] ?? '');
+        Assert::same('kept', $lines[2] ?? null, 'and what it held can still be read');
+    }
+
+    /**
+     * Asking who is signed in writes to the session at times: which password it was signed in with, or that it was
+     * changed since. When that can't be saved any more (closed, and output was sent), it still answers.
+     */
+    private function testAskingWhoIsSignedInAfterOutput(): void
+    {
+        $dir = $this->tempDir();
+        file_put_contents("{$dir}/who.php", "<?php\nrequire " . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . ";\n" . <<<'PHP'
+            \Lyn\Autoloader::register();
+            use Lyn\Auth;
+            use Lyn\Auth\Session;
+            use Lyn\Db\Db;
+
+            ini_set('session.save_path', __DIR__);
+            Db::connect('sqlite::memory:');
+            Db::statement('CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT, password TEXT)');
+            Db::statement("INSERT INTO users VALUES (7, 'Ada', 'first')");
+            session_start();
+            Auth::login($argv[1] === 'by id' ? 7 : ['id' => 7, 'name' => 'Ada', 'password' => 'first']);
+            $id = session_id();
+            session_write_close();
+            Auth::clearCache();
+            if ($argv[1] === 'changed since') {
+                Db::statement("UPDATE users SET password = 'second'");
+            }
+            echo 'output';
+            flush();
+            echo ' ', json_encode([Auth::user()['name'] ?? null, Auth::id(), Auth::check()]);
+            echo ' ', str_contains((string) file_get_contents(__DIR__ . "/sess_{$id}"), '_lyn_auth_id|i:7') ? 'saved: 7' : 'saved: nobody';
+            PHP);
+        foreach ([
+            'by id' => 'output ["Ada",7,true] saved: 7',                   // its password's mark comes with the next request
+            'with the user' => 'output ["Ada",7,true] saved: 7',
+            'changed since' => 'output [null,null,false] saved: 7',        // refused here, and on every request to come
+        ] as $case => $expected) {
+            $got = trim((string) shell_exec(Assert::phpCommand() . ' ' . escapeshellarg("{$dir}/who.php") . ' ' . escapeshellarg($case) . ' 2>&1'));
+            Assert::same($expected, $got, $case);
+        }
     }
 
     /** Signing in to the coop and the forum lasts longer than the request that did it, for Studio's "sign in as" too */
