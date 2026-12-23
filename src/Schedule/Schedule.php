@@ -61,10 +61,10 @@ final class Schedule
         return self::$tasks;
     }
 
-    /** @return list<Task> */
+    /** @return list<Task> without those of which it can't be told (Task::problem()) */
     public static function due(?DateTimeInterface $at = null): array
     {
-        return array_values(array_filter(self::$tasks, static fn (Task $t): bool => $t->isDue($at)));
+        return array_values(array_filter(self::$tasks, static fn (Task $t): bool => $t->problem() === null && $t->isDue($at)));
     }
 
     /**
@@ -108,18 +108,19 @@ final class Schedule
      * `withoutOverlapping()` is taken as always. For Lyn Studio's Run now.
      *
      * @return array{name: string, expression: string, status: 'ran'|'skipped_lock'|'skipped_server'|'failed', durationMs: float, error: ?string}
+     * @param (\Closure(): void)|null $release gives back what the caller holds for the run, before it shows as ended
      * @internal
      */
-    public static function runNow(Task $task): array
+    public static function runNow(Task $task, ?\Closure $release = null): array
     {
-        return self::runTask($task, null, static fn (): bool => true);
+        return self::runTask($task, null, static fn (): bool => true, $release);
     }
 
     /**
      * @param \Closure(): bool $claim asked when the lock is taken: false leaves the run to another server
      * @return array{name: string, expression: string, status: 'ran'|'skipped_lock'|'skipped_server'|'failed', durationMs: float, error: ?string}
      */
-    private static function runTask(Task $task, ?string $lockDir, \Closure $claim): array
+    private static function runTask(Task $task, ?string $lockDir, \Closure $claim, ?\Closure $release = null): array
     {
         $result = static fn (string $status, float $ms = 0.0, ?string $error = null): array => self::result($task, $status, $ms, $error);
         $lock = null;
@@ -140,6 +141,18 @@ final class Schedule
         $run = null;
         $start = hrtime(true);
         $ms = static fn (): float => (hrtime(true) - $start) / 1_000_000;
+        // Before the run shows as ended: who sees that and starts it again must not hear that it is still running
+        $free = static function () use (&$lock, &$release): void {
+            if ($lock !== null) {
+                // Keep the file: if it were deleted, a process that already opened it could lock the deleted
+                // file while another creates and locks a new one, and both would run
+                flock($lock, LOCK_UN);
+                fclose($lock);
+                $lock = null;
+            }
+            [$give, $release] = [$release, null]; // once
+            $give !== null && $give();
+        };
         try {
             if (!$claim()) {
                 return $result('skipped_server');
@@ -148,19 +161,16 @@ final class Schedule
             $run = $index === false ? null : $kept?->runStarted($keys[$index]);
             $task->execute();
             $took = $ms();
+            $free();
             $kept?->runEnded($run, 'ran', $took, null, $keys);
             return $result('ran', $took);
         } catch (Throwable $e) {
             $took = $ms();
+            $free();
             $kept?->runEnded($run, 'failed', $took, $e->getMessage(), $keys);
             return $result('failed', $took, $e->getMessage());
         } finally {
-            if ($lock !== null) {
-                // Keep the file: if it were deleted, a process that already opened it could lock the deleted
-                // file while another creates and locks a new one, and both would run
-                flock($lock, LOCK_UN);
-                fclose($lock);
-            }
+            $free();
         }
     }
 

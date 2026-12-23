@@ -381,9 +381,9 @@ final class LiveQueueScheduleCoverageTest
         $tSkip = Schedule::call(static fn () => null, 'skip-true')->everyMinute()->skip(static fn (): bool => true);
         Assert::true(!$tSkip->isDue());
 
-        // Invalid HH:MM time strings
-        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('bad'), "Invalid HH:MM time");
-        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('25:99'), 'out of bounds');
+        // Invalid HH:MM time strings: the app starts, the task says so when it is asked
+        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('bad')->isDue(), "'bad' isn't a time");
+        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('25:99')->isDue(), "'25:99' isn't a time");
 
         // CronExpression edge cases: impossible date (Feb 30), empty segment, reversed range, out-of-bounds range, invalid token
         $feb30 = new CronExpression('0 0 30 2 *');

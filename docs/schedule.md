@@ -56,6 +56,8 @@ If the cache can't be reached, the task fails and says so; it doesn't run twice.
 
 One task doesn't stop the others of its minute. That goes for a task that throws, and for one of which it can't be told whether it is due: a `when()` or `skip()` condition that throws (it asks a cache that is down), or an expression that can't be read. `lyn schedule:run` reports it as failed with the message.
 
+A mistake in a schedule (`cron('every day')`, `dailyAt('25:00')`, an unknown timezone) doesn't stop your app either, although it registers its tasks with every request. That task never runs, and `lyn schedule:list`, `lyn schedule:run` and Studio's Schedules page say why. To find such mistakes in a test, look at `$task->problem()` of each task in `Schedule::all()`; it is `null` when all is well.
+
 ## Trying a Task
 
 [Lyn Studio](studio.md) → **Activity → Schedules** lists the tasks with their next and last run, and **Run now** runs one, due or not. The dev server doesn't run due tasks by itself: keep `lyn schedule:work` open for that.

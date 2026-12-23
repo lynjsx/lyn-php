@@ -7,7 +7,6 @@ namespace Lyn\Dev;
 use InvalidArgumentException;
 use Lyn\Project;
 use Lyn\Runtime\PrivateDir;
-use Lyn\Schedule\CronExpression;
 use Lyn\Schedule\Schedule;
 use Lyn\Schedule\Task;
 
@@ -57,13 +56,8 @@ final class TaskRuns
         $keys = ActivityStore::taskKeys($tasks);
         $out = [];
         foreach ($tasks as $index => $task) {
-            $problem = $next = null;
-            try {
-                new CronExpression($task->expression);
-                $task->timezone === null || new \DateTimeZone($task->timezone);
-            } catch (\Exception $e) {
-                $problem = Mask::message($e->getMessage());
-            }
+            $next = null;
+            $problem = $task->problem();
             if ($problem === null) {
                 try {
                     $next = $task->nextRunDate()->getTimestamp();
@@ -77,7 +71,7 @@ final class TaskRuns
                 'description' => $task->description === '' ? null : $task->description,
                 'expression' => $task->expression,
                 'timezone' => $task->timezone ?? date_default_timezone_get(),
-                'problem' => $problem,
+                'problem' => $problem === null ? null : Mask::message($problem),
                 'nextRun' => $next,
                 'running' => $runs[$keys[$index]]['running'] ?? false,
                 'lastRun' => $runs[$keys[$index]]['last'] ?? null,
@@ -105,7 +99,9 @@ final class TaskRuns
         }
 
         // The id goes in a file and the result comes back in it: a name can have characters that a command line can't
-        $file = PrivateDir::temp('task-runs') . DIRECTORY_SEPARATOR . bin2hex(random_bytes(12)) . '.json';
+        $folder = PrivateDir::temp('task-runs') . DIRECTORY_SEPARATOR;
+        self::removeOld($folder);
+        $file = $folder . bin2hex(random_bytes(12)) . '.json';
         file_put_contents($file, (string) json_encode(['id' => $id]));
         $log = fopen('php://stderr', 'w'); // what the task prints is for the server's log
         $null = ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'r'];
@@ -126,6 +122,19 @@ final class TaskRuns
             return ['ok' => true, 'status' => 'running', 'durationMs' => null, 'error' => null];
         }
         return self::failed('The task ended its process (' . ($status['signaled'] ? 'signal ' . $status['termsig'] : 'exit code ' . $status['exitcode']) . ')');
+    }
+
+    /**
+     * The files of servers that died while they waited: nobody reads them any more. A server waits half a minute, and a
+     * process reads its request before it starts the app.
+     */
+    private static function removeOld(string $folder): void
+    {
+        foreach (glob($folder . '*.json') ?: [] as $file) {
+            if (@filemtime($file) < time() - 3600) {
+                @unlink($file);
+            }
+        }
     }
 
     /**
@@ -184,8 +193,7 @@ final class TaskRuns
             self::answer($file, ['status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running']);
             return;
         }
-        $result = Schedule::runNow($task);
-        fclose($lock);
+        $result = Schedule::runNow($task, static fn () => fclose($lock));
         self::answer($file, match ($result['status']) {
             'ran' => ['status' => 'ran', 'durationMs' => $result['durationMs'], 'error' => null],
             'failed' => ['status' => 'failed', 'durationMs' => $result['durationMs'], 'error' => ActivityStore::reason($result['error'])],

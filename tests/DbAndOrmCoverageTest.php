@@ -378,6 +378,22 @@ final class DbAndOrmCoverageTest
         file_put_contents("{$badDir}/2026_01_01_000001_bad.php", "<?php return 'not-valid';\n");
         Assert::throws(static fn () => (new Migrator($badDir))->migrate(), 'must return an array');
 
+        // The message of one that fails names its file, whichever way it runs
+        foreach ([
+            '2026_01_01_000001_a.sql' => ['CREATE TABLE a (id INTEGER', ''],
+            '2026_01_01_000002_b.php' => ["<?php return ['up' => static fn () => throw new \\LogicException('not today')];", 'not today'],
+            '2026_01_01_000003_c.php' => ['<?php return [;', ''],
+        ] as $file => [$source, $reason]) {
+            $dir = $this->tempDir();
+            file_put_contents("{$dir}/{$file}", $source);
+            Assert::throws(static fn () => (new Migrator($dir))->migrate(), "{$file} failed: {$reason}");
+        }
+        $dir = $this->tempDir();
+        file_put_contents("{$dir}/2026_01_01_000004_d.php", "<?php return ['up' => static fn () => null, 'down' => static fn () => throw new \\LogicException('stays')];");
+        (new Migrator($dir))->migrate();
+        Assert::throws(static fn () => (new Migrator($dir))->rollback(), 'Migration 2026_01_01_000004_d.php could not be rolled back: stays');
+        Db::table('_lyn_migrations')->where('migration', '2026_01_01_000004_d.php')->delete();
+
         // Invalid filename guard via ReflectionMethod
         $loadRef = new \ReflectionMethod(Migrator::class, 'safePath');
         Assert::throws(static fn () => $loadRef->invoke($migrator, '../evil'), 'Invalid migration filename');

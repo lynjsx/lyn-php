@@ -103,6 +103,13 @@ page at `localhost`. Passwords and keys in what is shown are masked. In Docker o
 another computer: read the details in the terminal there. An error now always names the right line of the `.lyn` file.
 See [Dev Error Page](studio.md#dev-error-page).
 
+**A mistake in a schedule doesn't stop the app (lyn-php 0.14).** `cron()`, `dailyAt()` and `timezone()` no longer throw for
+what they can't read: that task is reported as failed, and the rest of the app works. A test that relied on the exception
+can ask `$task->problem()`. See [When a Task Fails](schedule.md#when-a-task-fails).
+
+**Profiles without an id (lyn-php 0.14, stricter).** `OAuth::handleCallback()` throws when the provider's answer has no `sub` or
+`id`, where it used to return a user with the id `''`. The message of a failed migration now starts with the name of its file.
+
 **Live events in transactions (lyn-php 0.14).** `Live::publish()` inside `Db::transaction()` returns 0 instead of a
 number: the event is stored with the COMMIT, and numbered then. The events of writes on another database connection are
 now kept where pages ask for them, on the default connection or the one of `Live::useConnection()`; they used to go to

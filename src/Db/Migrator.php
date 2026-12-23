@@ -7,7 +7,9 @@ namespace Lyn\Db;
 use Closure;
 use Lyn\Live\Live;
 use Lyn\Runtime\PrivateDir;
+use Lyn\Runtime\RpcError;
 use RuntimeException;
+use Throwable;
 
 /**
  * Versioned database migration runner with batch tracking and rollback support.
@@ -239,6 +241,22 @@ final class Migrator
     }
 
     private function runFile(string $path, string $direction): void
+    {
+        try {
+            $this->execute($path, $direction);
+        } catch (Throwable $e) {
+            $name = basename($path);
+            $what = $direction === 'up' ? 'failed' : 'could not be rolled back';
+            $message = "Migration {$name} {$what}: {$e->getMessage()}";
+            throw match (true) {
+                str_contains($e->getMessage(), $name) => $e,
+                $e instanceof RpcError => new RpcError($message, $e->status, $e, $e->data, $e->headers), // (its status is for Studio)
+                default => new RuntimeException($message, 0, $e),
+            };
+        }
+    }
+
+    private function execute(string $path, string $direction): void
     {
         if (str_ends_with($path, '.sql')) {
             $content = (string) file_get_contents($path);

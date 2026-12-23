@@ -8,9 +8,12 @@ use DateTimeImmutable;
 use Lyn\Cache\Cache;
 use Lyn\Cli\Application;
 use Lyn\Db\Db;
+use Lyn\Dev\ActivityStore;
+use Lyn\Dev\TaskRuns;
 use Lyn\Queue\Queue;
 use Lyn\Schedule\CronExpression;
 use Lyn\Schedule\Schedule;
+use Lyn\Schedule\Task;
 use RuntimeException;
 
 final class ScheduleTest
@@ -21,12 +24,97 @@ final class ScheduleTest
             $this->testCronExpression();
             $this->testTasksOverlapAndQueueDispatch();
             $this->testOneTaskDoesNotStopTheOthers();
+            $this->testUnreadableTimes();
+            $this->testLocksAreFreeWhenTheRunHasEnded();
             $this->testCliScheduleCommands();
         } finally {
             Schedule::reset();
             Queue::reset();
             Db::reset();
         }
+    }
+
+    /** A schedule that can't be read stops neither the app nor the other tasks, and says what is wrong. */
+    private function testUnreadableTimes(): void
+    {
+        Schedule::reset();
+        $ran = [];
+        $task = static function (string $name) use (&$ran): Task {
+            return Schedule::call(static function () use (&$ran, $name): void {
+                $ran[] = $name;
+            }, $name);
+        };
+        $bad = [
+            'five fields' => $task('few')->cron('every day'),
+            'minute' => $task('minute')->cron('61 * * * *')->weekdays(),
+            "'25:00' isn't a time" => $task('hour')->dailyAt('25:00'),
+            "'noon' isn't a time" => $task('word')->weeklyOn(1, 'noon'),
+            "'08:60' isn't a time" => $task('month')->monthlyOn(2, '08:60'),
+            'hourlyAt' => $task('hourly')->hourlyAt(75),
+            'Mars/Base' => $task('zone')->everyMinute()->timezone('Mars/Base'),
+        ];
+        $good = $task('good')->everyMinute();
+        $mended = $task('mended')->cron('oops')->cron('* * * * *')->timezone('Mars/Base')->timezone('UTC');
+        foreach ($bad as $why => $broken) {
+            $why = match ($why) {
+                'five fields' => 'expected 5 fields',
+                'hourlyAt' => 'minute',
+                default => $why,
+            };
+            Assert::contains($why, (string) $broken->problem());
+            Assert::throws(static fn () => $broken->isDue(), $why);
+            Assert::throws(static fn () => $broken->nextRunDate(), $why);
+        }
+        Assert::same([null, null], [$good->problem(), $mended->problem()]);
+        Assert::same(['good', 'mended'], array_map(static fn (Task $t): string => $t->name, Schedule::due()));
+        $results = Schedule::runDue();
+        Assert::same([...array_fill(0, 7, 'failed'), 'ran', 'ran'], array_column($results, 'status'));
+        Assert::same(['good', 'mended'], $ran);
+        Assert::contains('expected 5 fields', (string) $results[0]['error']);
+        Assert::same('every day', $results[0]['expression'], 'as it was written');
+    }
+
+    /** Who sees that a run has ended can start the next one at once. */
+    private function testLocksAreFreeWhenTheRunHasEnded(): void
+    {
+        $dir = sys_get_temp_dir() . '/lyn_sched_end_' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        try {
+            $store = new ActivityStore($dir);
+            $store->renew();
+            ActivityStore::keepIn($dir);
+            foreach (['ran' => static fn (): int => 1, 'failed' => static fn () => throw new RuntimeException('no')] as $status => $work) {
+                Schedule::reset();
+                $locks = "{$dir}/locks";
+                Schedule::setLockDir($locks);
+                $task = Schedule::call($work, 'report')->withoutOverlapping();
+                $free = $running = null;
+                $result = Schedule::runNow($task, static function () use ($store, $locks, &$free, &$running): void {
+                    $running = array_values($store->runs())[0]['running'];
+                    $lock = fopen($locks . '/' . sha1('report') . '.lock', 'c');
+                    $free = flock($lock, LOCK_EX | LOCK_NB);
+                });
+                Assert::same($status, $result['status']);
+                Assert::same([true, true], [$running, $free], 'the lock is given back while the run still shows as running');
+                Assert::same($status, array_values($store->runs())[0]['last']['status'] ?? null);
+            }
+        } finally {
+            ActivityStore::keepIn(null);
+            Schedule::reset();
+            foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST) as $file) {
+                $file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname());
+            }
+            rmdir($dir);
+        }
+
+        // The requests of servers that died are removed, one that is waited for stays
+        $folder = \Lyn\Runtime\PrivateDir::temp('task-runs') . DIRECTORY_SEPARATOR;
+        [$old, $new] = [$folder . bin2hex(random_bytes(12)) . '.json', $folder . bin2hex(random_bytes(12)) . '.json'];
+        touch($old, time() - 3700);
+        touch($new);
+        (new \ReflectionMethod(TaskRuns::class, 'removeOld'))->invoke(null, $folder);
+        Assert::same([false, true], [is_file($old), is_file($new)]);
+        unlink($new);
     }
 
     private function testCronExpression(): void
