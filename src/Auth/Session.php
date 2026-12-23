@@ -24,6 +24,9 @@ final class Session
 
     private static bool $started = false;
 
+    /** The app closed the session and a write opened it again: saved() closes it, as the app left it */
+    private static bool $reopened = false;
+
     /** Memory mode because this process has no PHP sessions (the command line), not because useMemory() asked */
     private static bool $fallback = false;
 
@@ -145,6 +148,7 @@ final class Session
         self::assertWritable();
         $store = &self::store();
         $store[$key] = $value;
+        self::saved();
     }
 
     public static function forget(string $key): void
@@ -153,6 +157,7 @@ final class Session
         self::assertWritable();
         $store = &self::store();
         unset($store[$key]);
+        self::saved();
     }
 
     /** Stores a one-time flash value read and removed by getFlash(). */
@@ -165,6 +170,7 @@ final class Session
             $store[self::FLASH_KEY] = [];
         }
         $store[self::FLASH_KEY][$key] = $value;
+        self::saved();
     }
 
     public static function getFlash(string $key, mixed $default = null): mixed
@@ -180,6 +186,7 @@ final class Session
             $store = &self::store();
         }
         unset($store[self::FLASH_KEY][$key]);
+        self::saved();
         return $val;
     }
 
@@ -208,6 +215,7 @@ final class Session
         if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
         }
+        self::saved();
     }
 
     /** Returns the per-session CSRF token, creating one lazily. */
@@ -256,6 +264,7 @@ final class Session
         self::$fallback = false;
         self::$memoryStore = [];
         self::$started = false;
+        self::$reopened = false;
         self::$tooLate = null;
     }
 
@@ -265,6 +274,7 @@ final class Session
         self::$fallback = false;
         self::$memoryStore = [];
         self::$started = false;
+        self::$reopened = false;
         self::$tooLate = null;
         self::$secure = null;
     }
@@ -290,7 +300,8 @@ final class Session
 
     /**
      * Before a write: opens the session again if the app closed it (session_write_close(), to let the visitor's other
-     * requests through), as nothing written to a closed one is kept: a sign-in would not last, nor a sign-out.
+     * requests through), as nothing written to a closed one is kept: a sign-in would not last, nor a sign-out. saved()
+     * closes it after the write.
      *
      * @throws \RuntimeException when output was sent before the session started, or since it was closed: PHP can't
      *                           open one then, so nothing written would be kept
@@ -313,6 +324,16 @@ final class Session
             );
         }
         self::start();
+        self::$reopened = session_status() === PHP_SESSION_ACTIVE;
+    }
+
+    /** After a write: closes a session that was closed before it, so the visitor's other requests don't wait again */
+    private static function saved(): void
+    {
+        if (self::$reopened) {
+            self::$reopened = false;
+            session_write_close();
+        }
     }
 
     /** @return array<string, mixed> */
