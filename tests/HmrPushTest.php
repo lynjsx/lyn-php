@@ -320,8 +320,10 @@ final class HmrPushTest
         if (!is_dir(dirname($file))) {
             mkdir(dirname($file), 0777, true);
         }
-        file_put_contents($file, $contents);
-        touch($file, time() + $age);
+        $new = $this->dir . '.new'; // (in one step: the watcher must not see the file before it has its time, and report it twice)
+        file_put_contents($new, $contents);
+        touch($new, time() + $age);
+        rename($new, $file);
     }
 
     private static function rmdir(string $dir): void

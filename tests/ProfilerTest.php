@@ -350,9 +350,15 @@ final class ProfilerTest
 
     private static function soon(string $sql, bool $measured): void
     {
-        $since = hrtime(true);
+        // The time of the processor: that of the clock depends on what else the computer does
+        $used = static function (): float {
+            $u = getrusage();
+            return $u['ru_utime.tv_sec'] + $u['ru_stime.tv_sec'] + ($u['ru_utime.tv_usec'] + $u['ru_stime.tv_usec']) / 1e6;
+        };
+        $since = $used();
         \Lyn\Dev\SqlPlaceholders::columns($sql, substr_count($sql, '?'));
-        Assert::true(!$measured || hrtime(true) - $since < 1e9, substr($sql, 0, 40) . ' took ' . (hrtime(true) - $since) / 1e9 . ' s');
+        $took = $used() - $since;
+        Assert::true(!$measured || $took < 1.0, substr($sql, 0, 40) . " took {$took} s");
     }
 
     /** The values that Studio gets to see. */
