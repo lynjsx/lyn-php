@@ -189,7 +189,7 @@ missing, `null` or an empty text; the number `0` is an id.
   jobs' own store has none). It goes for `db/rows`, `db/query`, `migrations/run`, `migrations/rollback`, `queue/work`,
   `queue/retry` and `queue/forget`, before the other fields are looked at. A database that is registered but **can't be
   reached** is another thing: `500` with the masked message, for these and for the reads, except where the shape has a
-  place for it (`overview`, below, and `error`).
+  place for it (`overview`, below, and `error`); `ui/catalog` may also answer `200` with no tables.
 - **An error of the statement itself** (a typing mistake in `db/query`, a migration whose SQL is refused) is `500` with the
   database's masked message in lyn-php, which doesn't tell the two apart. A port whose driver does may answer `422` for
   the statement's own error, with the same message. It never answers `422` for a database that can't be reached. The page
