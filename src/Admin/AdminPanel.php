@@ -1631,23 +1631,14 @@ final class AdminPanel
             return [];
         }
         try {
-            $all = Auth::impersonatableAccounts(50);
+            $admins = Auth::accountsWithRole(self::ADMIN_ROLES);
         } catch (Throwable) {
             return [];
         }
-        $admins = [];
-        foreach ($all as $acc) {
-            if (!is_array($acc)) {
-                continue;
-            }
-            $role = strtolower(trim((string) ($acc['role'] ?? '')));
-            if (!in_array($role, self::ADMIN_ROLES, true)) {
-                continue;
-            }
-            unset($acc['password'], $acc['password_hash']);
-            $admins[] = $acc;
-        }
-        return $admins;
+        return array_map(static function (array $account): array {
+            unset($account['password'], $account['password_hash']);
+            return $account;
+        }, $admins);
     }
 
     private static function envStr(string $key): ?string

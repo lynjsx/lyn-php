@@ -895,6 +895,29 @@ final class Auth
         return array_map(static fn (array $account): array => ['id' => $account[self::$idColumn] ?? $account['id']] + $account, self::accounts($limit));
     }
 
+    /**
+     * Accounts whose `role` is one of these (in small letters), wherever they are among all: impersonatableAccounts()
+     * ends after the first ones, which may all be customers.
+     *
+     * @internal
+     * @param list<string> $roles
+     * @return list<array<string, mixed>>
+     */
+    public static function accountsWithRole(array $roles, int $limit = 50): array
+    {
+        $found = [];
+        $table = self::$accountsResolver === null && Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)
+            && in_array('role', array_column(\Lyn\Db\Schema::columns(self::$table), 'name'), true);
+        $rows = $table ? array_map(self::account(...), Db::table(self::$table)->whereIn('role', $roles)->limit($limit)->get()) : [];
+        foreach ([...self::accounts(self::$accountsResolver === null ? $limit : PHP_INT_MAX), ...$rows] as $account) {
+            $id = $account[self::$idColumn] ?? $account['id'] ?? null;
+            if (is_string($account['role'] ?? null) && in_array(strtolower(trim($account['role'])), $roles, true)) {
+                $found[(string) (is_scalar($id) ? $id : count($found))] ??= ['id' => $id] + $account;
+            }
+        }
+        return array_slice(array_values($found), 0, $limit);
+    }
+
     /** @return list<array<string, mixed>> */
     private static function accounts(int $limit): array
     {
