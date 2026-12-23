@@ -124,13 +124,14 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
 
   ```php
   // bootstrap.php
-  session_name('shop');                                          // the cookie's name (PHP's own is PHPSESSID)
-  session_set_cookie_params(['lifetime' => 30 * 24 * 3600]);     // the browser keeps it for 30 days ...
-  ini_set('session.gc_maxlifetime', (string) (30 * 24 * 3600));  // ... and so does the server
+  session_name('shop');                                        // the cookie's name (PHP's own is PHPSESSID)
+  session_set_cookie_params(['lifetime' => 30 * 24 * 3600]);   // the browser keeps it for 30 days
   ```
 
   A name set in one function only makes a second session there: it doesn't hold what other functions, or
-  `Auth::login()`, keep in the first.
+  `Auth::login()`, keep in the first. The server has to keep the data as long as the browser keeps the cookie: set
+  `session.gc_maxlifetime` in `php.ini` to the same number of seconds. (`ini_set()` isn't enough on Debian and
+  Ubuntu, which delete old sessions by the value in `php.ini`.)
 - **Start the session before any output**: if a web request starts the session after output was sent, the
   cookie can't be set. Reads then see an empty session and writes (`put`, `Auth::login()`, ...) throw a
   `RuntimeException` naming where the output started, rather than a login that looks successful and isn't
