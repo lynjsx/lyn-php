@@ -133,7 +133,7 @@ The app's name comes from its folder: `lyn new my-shop` names it "My Shop" in `l
 
 ## Upgrading an existing project
 
-Look at three things:
+Look at four things:
 
 - **`APP_ENV` (or `LYN_ENV`)**: a name Lyn doesn't know counts as production, with a line in the error log. It counted as
   development. If you develop with a name of your own, such as `docker`, write `local`; `$app->hot()` and `$app->studio()`
@@ -142,6 +142,9 @@ Look at three things:
 - **CRUD pages made by `lyn make:crud`** before this version send every column of the table to the browser, also those
   the page doesn't show. If yours is for a table with password hashes or tokens, make it again with `--force`, or add
   `->select('id', 'name', 'email')` with the columns of the page to its three queries.
+- **`<meta name="lyn-permissions">`** is only in pages whose browser code asks for a permission (`isAllowed()` or
+  `permission=""` in something that changes). It was in every page, which opened the database for it. A script of your own
+  that reads it needs such a component on the page.
 
 To use the standard layout:
 

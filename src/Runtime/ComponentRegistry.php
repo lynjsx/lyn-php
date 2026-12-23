@@ -282,6 +282,20 @@ final class ComponentRegistry
     }
 
     /**
+     * Whether the browser code of a component rendered so far asks what the visitor may do (is_allowed(), permission="").
+     * Only then does the page carry the list of permissions: making it takes the database, which other pages don't open.
+     */
+    public static function asksForPermissions(): bool
+    {
+        foreach (array_keys(self::$usedComponents) as $name) {
+            if (str_contains(self::$compiledScripts[$name] ?? '', 'is_allowed')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Collects compiled JS for all interactive components rendered during the current session
      * (or all registered scripts if $all is true).
      */
