@@ -98,9 +98,22 @@ function StatusBadge(string $label, string $tone = 'ok'): mixed
 ```
 
 ### Live Demo (`demo/Demo.lyn`)
-Lyn Studio compiles your component alongside `demo/Demo.lyn` in an isolated sandbox and renders `<Demo />` live inside an iframe:
+Lyn Studio compiles your component with `demo/Demo.lyn` and shows `<Demo />` live in an iframe:
 - Export a zero-argument `function Demo(): mixed` component.
-- Use realistic sample data (no database connection required).
+- Use realistic sample data. The demo has no database, no `.env` and no session.
+
+**A demo is code from a repository, run on the visitor's machine.** Studio limits what it can reach, but these limits
+are no container; look at the source (the **Component** tab) of a repository you don't know before you run its demo:
+
+- It runs in a PHP process of its own, never inside the app: without the app's environment (no keys, no
+  passwords), in a temporary folder that is deleted afterwards, for at most 10 seconds and with a limit on its memory
+  and output. PHP's file functions reach only that folder, which has its own copy of Lyn, and a demo can't write files.
+  Of PHP's extensions it has only those that work on data (`mbstring`, `intl`, `bcmath`, `json`…): nothing that starts
+  programs or opens connections. On macOS the system's sandbox holds it as well.
+- Where PHP 8.5 or newer has an extension such as `soap` built in and there is no such sandbox, Studio says so and runs no
+  demos: PHP can't take its classes away any more.
+- Its page is in an iframe with `sandbox="allow-scripts"`: its JavaScript can't read Studio's page, cookies or
+  storage, and calls to server functions fail.
 
 ```php
 <?php

@@ -58,6 +58,7 @@ final class Studio
         private readonly ?Closure $guard = null,
         private readonly ?Closure $globalMiddlewares = null,
         private readonly array $allowedHosts = [],
+        private readonly RemoteDemo $remoteDemo = new RemoteDemo(),
     ) {
     }
 
@@ -899,56 +900,26 @@ final class Studio
     }
 
     /**
-     * Live-compiles and renders a remote component + its Demo.lyn as an interactive HTML page
-     * inside Lyn Studio's same-origin iframe.
+     * A remote component and its demo as an interactive HTML page, for the sandboxed frame in Studio's page. Their
+     * code is compiled and run in a process of its own: see RemoteDemo.
      */
     private function apiUiRemoteDemo(Request $request): Response
     {
-        $file = trim((string) ($request->query['file'] ?? ''));
-        $demo = trim((string) ($request->query['demo'] ?? ''));
-        $repo = trim((string) ($request->query['repo'] ?? RemoteRegistry::DEFAULT_REPO)) ?: RemoteRegistry::DEFAULT_REPO;
-        $branch = trim((string) ($request->query['branch'] ?? RemoteRegistry::DEFAULT_BRANCH)) ?: RemoteRegistry::DEFAULT_BRANCH;
+        $query = static fn (string $name): string => is_string($request->query[$name] ?? null) ? trim($request->query[$name]) : '';
+        $file = $query('file');
+        $demo = $query('demo');
+        $repo = $query('repo') ?: RemoteRegistry::DEFAULT_REPO;
+        $branch = $query('branch') ?: RemoteRegistry::DEFAULT_BRANCH;
         if ($file === '' || $demo === '') {
-            return Response::text('Both file and demo parameters are required', 400);
+            return Response::text('Both file and demo parameters are required', 400, RemoteDemo::HEADERS);
         }
-
-        $compPrev = RemoteRegistry::preview($file, $repo, $branch);
-        $demoPrev = RemoteRegistry::preview($demo, $repo, $branch);
-
-        $stripHeader = static function (string $src): string {
-            $src = (string) preg_replace('/^\s*<\?php\s*/', '', $src, 1);
-            $src = (string) preg_replace('/^\s*declare\s*\(\s*strict_types\s*=\s*1\s*\)\s*;\s*/m', '', $src, 1);
-            $src = (string) preg_replace('/^\s*namespace\s+[^;]+;\s*/m', '', $src, 1);
-            return trim($src);
-        };
-
-        $ns = 'LynStudioDemo_' . substr(hash('sha256', "{$repo}@{$branch}:{$file}:{$demo}:" . $compPrev['source'] . $demoPrev['source']), 0, 12);
-        $combined = "<?php\n\ndeclare(strict_types=1);\n\nnamespace {$ns};\n\n"
-            . $stripHeader($compPrev['source']) . "\n\n"
-            . $stripHeader($demoPrev['source']) . "\n";
-
-        $demoDir = rtrim($this->project->cacheDir(), '/\\') . DIRECTORY_SEPARATOR . 'studio-demos';
-        if (!is_dir($demoDir)) {
-            @mkdir($demoDir, 0775, true);
+        try {
+            $component = RemoteRegistry::preview($file, $repo, $branch);
+            $html = $this->remoteDemo->render($component['source'], RemoteRegistry::preview($demo, $repo, $component['commit'])['source'], basename($file, '.lyn') . ' Demo');
+        } catch (Throwable $e) {
+            return Response::text($e->getMessage(), 500, RemoteDemo::HEADERS);
         }
-        $demoPath = $demoDir . DIRECTORY_SEPARATOR . $ns . '.lyn';
-        file_put_contents($demoPath, $combined);
-
-        $html = \Lyn\Lyn::renderPage(
-            $demoPath,
-            "{$ns}\\Demo",
-            title: basename($file, '.lyn') . ' Demo',
-            inlineRuntime: true,
-        );
-        // Add clean padding inside the demo iframe
-        $html = str_replace('<body>', '<body style="margin:0;padding:16px;background:#f8fafc;font-family:ui-sans-serif,system-ui,sans-serif">', $html);
-
-        return new Response(200, [
-            'Content-Type' => 'text/html; charset=utf-8',
-            'Cache-Control' => 'no-store',
-            'X-Frame-Options' => 'SAMEORIGIN',
-            'X-Content-Type-Options' => 'nosniff',
-        ], $html);
+        return new Response(200, ['Content-Type' => 'text/html; charset=utf-8'] + RemoteDemo::HEADERS, $html);
     }
 
     private function apiUiRemoteInstall(Request $request): Response
@@ -2330,7 +2301,7 @@ window.inspectRemoteComponent = async (idx, section = 'file') => {
   if (section === 'demo' && item.demo) {
     const demoUrl = `${API}ui/remote/demo?file=${encodeURIComponent(item.file)}&demo=${encodeURIComponent(item.demo)}&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`;
     content = `
-      <iframe src="${esc(demoUrl)}" title="${esc(item.name)} live demo" style="width:100%;height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;display:block"></iframe>
+      <iframe sandbox="allow-scripts" src="${esc(demoUrl)}" title="${esc(item.name)} live demo" style="width:100%;height:460px;border:1px solid var(--border);border-radius:8px;background:#f8fafc;display:block"></iframe>
       <details style="margin-top:12px">
         <summary style="cursor:pointer;color:var(--muted);font-size:12px;user-select:none">View Demo.lyn source</summary>
         <pre style="margin-top:8px"><code>${highlightCode(res.source, 'php')}</code></pre>
