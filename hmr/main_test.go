@@ -406,7 +406,12 @@ func TestWatchLoopPublishesOnce(t *testing.T) {
 		}
 		got <- changed
 	}, dir)
-	write(t, file, "b", time.Second)
+	// Saved in one step: a machine that pauses between the text and its time makes two saves of it
+	next := filepath.Join(t.TempDir(), "A.lyn")
+	write(t, next, "b", time.Second)
+	if err := os.Rename(next, file); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case c := <-got:
 		if strings.Join(c, ",") != "A.lyn" {
