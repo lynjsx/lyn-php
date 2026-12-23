@@ -8,7 +8,9 @@ use RuntimeException;
 
 /**
  * The default TokenRevocations: one small file per entry in a folder every PHP worker of this host shares,
- * dated (mtime) with when it can be forgotten. Expired entries are ignored when read, and now and then removed.
+ * dated (mtime) with when it can be forgotten. Expired entries are ignored when read, and now and then removed. An
+ * entry that is there and can't be read counts: the token, or all of that user, is refused until the file can be read
+ * again, is written anew or is deleted.
  */
 final class FileTokenRevocations implements TokenRevocations
 {
@@ -47,14 +49,22 @@ final class FileTokenRevocations implements TokenRevocations
         clearstatcache(true, $path);
         $until = @filemtime($path);
         if ($until === false) {
-            return null;
+            // (nor can anyone say what is in a folder that this user may not enter)
+            return is_dir($this->dir) && !is_executable($this->dir) ? $this->unreadable($this->dir) : null;
         }
         if ($until < time()) {
             @unlink($path);
             return null;
         }
         $raw = @file_get_contents($path);
-        return $raw === false || !is_numeric($raw) ? null : (int) $raw;
+        return $raw === false || !is_numeric($raw) ? $this->unreadable($path) : (int) $raw;
+    }
+
+    /** Later than any token was made. */
+    private function unreadable(string $path): int
+    {
+        error_log("[lyn] Tokens are refused, because {$path} says which were revoked and can't be read");
+        return PHP_INT_MAX;
     }
 
     /** Removes expired entries, and returns how many. */
