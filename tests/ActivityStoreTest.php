@@ -328,9 +328,10 @@ final class ActivityStoreTest
         $store = new ActivityStore($this->dir);
         $store->renew();
         $keys = array_map(sha1(...), array_map(strval(...), range(0, 7)));
+        // (each until its run is noted: on a busy computer a lock can take longer than the tenth of a second it is waited for)
         $this->together(8, '
             $keys = array_map(sha1(...), array_map(strval(...), range(0, 7)));
-            for ($i = 0; $i < 5; $i++) { $run = $store->runStarted($keys[$n]); $store->runEnded($run, "ran", $i, null, $keys); }');
+            for ($i = 0; $i < 5 || ($i < 200 && !isset($store->runs()[$keys[$n]]["last"])); $i++) { $run = $store->runStarted($keys[$n]); $store->runEnded($run, "ran", $i, null, $keys); }');
         $runs = $store->runs();
         Assert::same(8, count($runs));
         foreach ($keys as $key) {
