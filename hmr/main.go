@@ -105,6 +105,7 @@ func run(args []string) int {
 		if err := child.Start(); err != nil {
 			return fail("can't start " + command[0] + ": " + err.Error())
 		}
+		tieToThis(child.Process)
 		go func() { childDone <- child.Wait() }()
 		defer stopChild(child, childDone)
 		if err := waitForPort(ctx, target.Host, childDone, 60*time.Second); err != nil {
