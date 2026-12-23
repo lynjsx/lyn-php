@@ -122,10 +122,13 @@ final class FileCompiler
      * $_SESSION is PHP's session only once the session has started, and nothing else in a request starts it: a
      * function that reads or writes $_SESSION starts it first (Lyn\Auth\Session::start(), which does nothing when
      * it already runs), on the line of its opening brace, so line numbers stay as they are.
+     *
+     * A function that calls session_start() itself is left to do so: with a session already running, PHP ignores the
+     * name and the options it gives. Only the flags of the cookie are set before it (Session::protectCookie()).
      */
     private static function startSessionWhereUsed(string $php): string
     {
-        if (!str_contains($php, '$_SESSION')) {
+        if (!str_contains($php, '$_SESSION') && stripos($php, 'session_start') === false) {
             return $php;
         }
         $tokens = token_get_all($php);
@@ -156,7 +159,7 @@ final class FileCompiler
             }
             $open = $j;
             $depth = 0;
-            $uses = false;
+            $uses = $starts = false;
             for (; $j < $count; $j++) {
                 $t = $tokens[$j];
                 if ($t === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) {
@@ -167,10 +170,15 @@ final class FileCompiler
                     }
                 } elseif (is_array($t) && $t[0] === T_VARIABLE && $t[1] === '$_SESSION') {
                     $uses = true;
+                } elseif (!$starts && self::callsSessionStart($tokens, $j)) {
+                    $starts = true;
                 }
             }
-            if ($uses) {
-                $insertAfter[$open] = true;
+            if ($starts) {
+                $insertAfter[$open] = 'protectCookie';
+                $i = $j; // the closures in it too: the session they use is the one it starts
+            } elseif ($uses) {
+                $insertAfter[$open] = 'start';
             }
         }
         if ($insertAfter === []) {
@@ -180,10 +188,32 @@ final class FileCompiler
         foreach ($tokens as $k => $t) {
             $out .= is_array($t) ? $t[1] : $t;
             if (isset($insertAfter[$k])) {
-                $out .= ' \\Lyn\\Auth\\Session::start();';
+                $out .= " \\Lyn\\Auth\\Session::{$insertAfter[$k]}();";
             }
         }
         return $out;
+    }
+
+    /**
+     * Whether the token at $i is the name in a call of PHP's session_start(), not a method's or a declaration's.
+     *
+     * @param list<array{int, string, int}|string> $tokens
+     */
+    private static function callsSessionStart(array $tokens, int $i): bool
+    {
+        $t = $tokens[$i];
+        if (!is_array($t) || !in_array(strtolower($t[1]), ['session_start', '\\session_start'], true)
+            || !in_array($t[0], [T_STRING, T_NAME_FULLY_QUALIFIED], true)) {
+            return false;
+        }
+        $near = static function (int $k, int $step) use ($tokens): mixed {
+            do {
+                $k += $step;
+            } while (is_array($tokens[$k] ?? null) && in_array($tokens[$k][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true));
+            return is_array($tokens[$k] ?? null) ? $tokens[$k][0] : ($tokens[$k] ?? null);
+        };
+        return $near($i, 1) === '('
+            && !in_array($near($i, -1), [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW], true);
     }
 
     /**

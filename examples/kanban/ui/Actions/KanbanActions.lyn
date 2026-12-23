@@ -78,9 +78,6 @@ function switch_user(int $userId): array
     if ($u === null) {
         throw new RuntimeException('User account not found.');
     }
-    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-        @session_start();
-    }
     $_SESSION['kanban_uid'] = (int) $u['id'];
     $_SESSION['lyn_auth_id'] = (int) $u['id'];
     unset($_SESSION['kanban_signed_out']);
@@ -104,9 +101,6 @@ function sign_in_user(string $email, string $password): array
 
 function sign_out_user(): bool
 {
-    if (PHP_SAPI !== 'cli' && session_status() === PHP_SESSION_NONE && !headers_sent()) {
-        @session_start();
-    }
     unset($_SESSION['kanban_uid'], $_SESSION['lyn_auth_id']);
     $_SESSION['kanban_signed_out'] = true;
     Auth::clearCache();
