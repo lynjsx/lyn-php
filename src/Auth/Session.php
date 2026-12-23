@@ -27,6 +27,9 @@ final class Session
     /** The app closed the session and a write opened it again: saved() closes it, as the app left it */
     private static bool $reopened = false;
 
+    /** PHP couldn't open the session (where it is kept is down, say; PHP logged it): a write doesn't try again */
+    private static bool $failed = false;
+
     /** Memory mode because this process has no PHP sessions (the command line), not because useMemory() asked */
     private static bool $fallback = false;
 
@@ -63,6 +66,7 @@ final class Session
         }
         if (session_status() === PHP_SESSION_ACTIVE) {
             self::$started = true;
+            self::$failed = false;
             return;
         }
         if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
@@ -85,6 +89,7 @@ final class Session
 
         self::protectCookie();
         session_start();
+        self::$failed = session_status() !== PHP_SESSION_ACTIVE;
         self::$started = true;
     }
 
@@ -265,6 +270,7 @@ final class Session
         self::$memoryStore = [];
         self::$started = false;
         self::$reopened = false;
+        self::$failed = false;
         self::$tooLate = null;
     }
 
@@ -275,6 +281,7 @@ final class Session
         self::$memoryStore = [];
         self::$started = false;
         self::$reopened = false;
+        self::$failed = false;
         self::$tooLate = null;
         self::$secure = null;
     }
@@ -314,7 +321,7 @@ final class Session
                 . ' Start it earlier, e.g. Session::start() in the bootstrap file'
             );
         }
-        if (self::$memoryMode || session_status() === PHP_SESSION_ACTIVE) {
+        if (self::$memoryMode || self::$failed || session_status() === PHP_SESSION_ACTIVE) {
             return;
         }
         if (headers_sent($file, $line)) {
