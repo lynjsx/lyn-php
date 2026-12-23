@@ -324,7 +324,7 @@ final class ServerRegistry
                 Loader::loadServerFunction($name);
             } catch (Throwable $e) {
                 self::log($e, $name);
-                return self::error(500, self::isDebug() ? get_class($e) . ': ' . $e->getMessage() : "Server function {$name}() failed");
+                return self::error(500, self::isDebug() ? self::details($e, false) : "Server function {$name}() failed");
             }
         }
 
@@ -371,7 +371,7 @@ final class ServerRegistry
             }
             self::log($e, $name);
             return self::error(500, self::isDebug()
-                ? get_class($e) . ': ' . $e->getMessage() . ' (' . self::location($e) . ')'
+                ? self::details($e)
                 : "Server function {$name}() failed");
         }
 
@@ -430,9 +430,17 @@ final class ServerRegistry
      */
     public static function location(Throwable $e): string
     {
-        $source = Loader::source();
-        $file = $source instanceof \Lyn\Project ? $source->sourceOfCompiled($e->getFile()) : null;
-        return ($file ?? basename($e->getFile())) . ':' . $e->getLine();
+        return (\Lyn\Lyn::sourceOfCompiled($e->getFile()) ?? basename($e->getFile())) . ':' . $e->getLine();
+    }
+
+    /**
+     * What an unexpected error tells in debug mode: its class and message, without passwords and keys, and where.
+     *
+     * @internal
+     */
+    public static function details(Throwable $e, bool $where = true): string
+    {
+        return get_class($e) . ': ' . \Lyn\Dev\Mask::secrets($e->getMessage()) . ($where ? ' (' . self::location($e) . ')' : '');
     }
 
     /**
@@ -446,7 +454,13 @@ final class ServerRegistry
             (self::$logger)($e, $function);
             return;
         }
-        ErrorLog::write("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        ErrorLog::write("[lyn] {$function}() threw " . get_class($e) . ": {$e->getMessage()} in " . self::fileOf($e));
+    }
+
+    /** Where in full, for the log: the .lyn file when there is one. */
+    private static function fileOf(Throwable $e): string
+    {
+        return (\Lyn\Lyn::sourceOfCompiled($e->getFile()) ?? $e->getFile()) . ':' . $e->getLine();
     }
 
     /**
@@ -485,7 +499,7 @@ final class ServerRegistry
             (self::$logger)($e, $name);
             return;
         }
-        ErrorLog::write("[lyn] Server function {$name}() threw " . get_class($e) . ": {$e->getMessage()} in {$e->getFile()}:{$e->getLine()}");
+        ErrorLog::write("[lyn] Server function {$name}() threw " . get_class($e) . ": {$e->getMessage()} in " . self::fileOf($e));
     }
 
     private static function hostOf(string $origin): ?string

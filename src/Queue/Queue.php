@@ -744,7 +744,7 @@ final class Queue
     private static function publicError(mixed $error): ?string
     {
         if (!is_string($error) || \Lyn\Runtime\ServerRegistry::isDebug()) {
-            return $error === null ? null : (string) $error;
+            return $error === null ? null : \Lyn\Dev\Mask::secrets((string) $error);
         }
         $class = explode(': ', $error, 2)[0];
         return is_a($class, \Lyn\Runtime\RpcError::class, true) ? $error : 'The job failed';

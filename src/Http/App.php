@@ -212,7 +212,7 @@ final class App
      * Handles the current request from PHP's globals and sends the response. An exception nothing answered
      * is logged (ServerRegistry's logger, else error_log) and the visitor gets a plain 500 page: with
      * display_errors on, PHP would print its message and stack trace with status 200. In debug mode, or with
-     * hot(), it is thrown, for PHP and the error page to show.
+     * hot() for a visitor at this computer, it is thrown, for PHP and the error page to show.
      */
     public function run(): void
     {
@@ -232,11 +232,11 @@ final class App
                 $response = $this->handle($method, $uri, $request->headers, $request->body);
             }
         } catch (Throwable $e) {
-            if ($this->hmr !== null || ServerRegistry::isDebug()) {
+            if (ServerRegistry::isDebug() || ($this->hmr !== null && ErrorPage::isAllowed())) {
                 throw $e;
             }
             ServerRegistry::report($e, $method . ' ' . Request::pathOf($uri));
-            $response = new Response(500, [
+            $response = $this->hmr !== null || ErrorPage::onDevServer() ? $this->withSecurityHeaders(ErrorPage::plain()) : new Response(500, [
                 'Content-Type' => 'text/html; charset=utf-8',
                 'Cache-Control' => 'no-store',
             ] + SecurityHeaders::defaults(), "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Server error</title></head>\n"

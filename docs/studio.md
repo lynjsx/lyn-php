@@ -128,8 +128,10 @@ Two containers of one app, a web server and a worker, have a host name each, so 
 When an unhandled exception occurs under `$app->hot()`, Lyn renders an interactive error page that:
 - Maps compiled `.lyn-cache` paths back to your original `.lyn` file and line number.
 - Highlights the source code around the crash.
-- Shows the stack trace, executed SQL queries, and request headers (with `Cookie`, `Authorization`, and `X-CSRF-Token` redacted).
+- Shows the stack trace, executed SQL queries, and request headers. `Cookie`, `Authorization`, `X-CSRF-Token` and every other header, setting or address in the message that looks like a secret is masked.
 - Automatically returns structured JSON instead of HTML when the client sends `Accept: application/json` or `X-Lyn-Rpc: 1`.
+
+Only a browser on your own computer gets these details, by the same rule as Studio. Visitors who come over the network (`lyn serve --host=0.0.0.0`) or through a tunnel get status 500 and a plain page, or JSON without details, and no source maps. The same goes for errors of server functions and API endpoints, and for compile errors. The terminal always shows the details. A guard that lets somebody else into Studio doesn't change this. Errors you throw for your visitors (`RpcError`) reach everybody.
 
 Under `lyn serve`, PHP's notices, warnings and deprecations go to the terminal, with the `.lyn` file and line,
 never into the response, where they would break a server function's JSON or put a page in quirks mode:

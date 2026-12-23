@@ -552,7 +552,7 @@ final class CliTest
             $routerCode = (string) file_get_contents($router);
             Assert::contains('new \Lyn\Http\App(\Lyn\Project::fromConfigFile(', $routerCode);
             Assert::contains('$app->hot(' . var_export("{$site}/public", true) . ')', $routerCode);
-            Assert::contains('\Lyn\Runtime\ComponentRegistry::debug();', $routerCode, 'components\' code for debugging');
+            Assert::contains('\Lyn\Dev\ErrorPage::startRequest();', $routerCode, 'components\' code for debugging');
             exec(escapeshellarg(Assert::php()) . ' -l ' . escapeshellarg($router), $lint, $rc);
             Assert::same(0, $rc, 'the router is valid PHP: ' . implode("\n", $lint));
 

@@ -60,17 +60,22 @@ final class FileCompiler
         $components = $analysis['components'];
         $componentNames = array_map(static fn (ComponentDefinition $c): string => $unit->qualify($c->name), $components);
 
+        // Every statement stays on its line of the .lyn file, for error messages and debuggers: what is added goes on a
+        // line that is there or to the end of the file, and markup takes up as many lines as in the source
+        $lines = self::markupLines($unit);
         $allJsChunks = [];
+        $registrations = '';
         $out = '';
         $cursor = 0;
 
         foreach ($components as $comp) {
             if ($comp->startOffset > $cursor) {
-                $out .= $this->replaceStaticJsx(substr($template, $cursor, $comp->startOffset - $cursor), $nodes, $env);
+                $out .= $this->replaceStaticJsx(substr($template, $cursor, $comp->startOffset - $cursor), $nodes, $env, $lines);
             }
 
-            [$compPhp, $compJs] = $this->compileComponent($comp, $nodes, $env);
+            [$compPhp, $registerPhp, $compJs] = $this->compileComponent($comp, $nodes, $env, $lines);
             $out .= $compPhp;
+            $registrations .= $registerPhp;
             if ($compJs !== '') {
                 $allJsChunks[] = $compJs;
             }
@@ -79,10 +84,10 @@ final class FileCompiler
         }
 
         if ($cursor < strlen($template)) {
-            $out .= $this->replaceStaticJsx(substr($template, $cursor), $nodes, $env);
+            $out .= $this->replaceStaticJsx(substr($template, $cursor), $nodes, $env, $lines);
         }
 
-        $out = self::startSessionWhereUsed(rtrim($out) . "\n");
+        $out = self::startSessionWhereUsed(rtrim($out) . "\n" . ltrim($registrations . "\n", "\n"));
 
         // Functions of other files this file's PHP calls: PHP can't autoload functions, so load their files
         $dependencies = $this->phpDependencies($out, $unit, $session);
@@ -217,10 +222,33 @@ final class FileCompiler
     }
 
     /**
-     * @param array<int, JsxElementNode> $nodes
-     * @return array{0: string, 1: string}
+     * How many line breaks each piece of markup of $unit has in the source, by its number.
+     *
+     * @return array<int, int>
      */
-    private function compileComponent(ComponentDefinition $comp, array $nodes, ClientEnv $env): array
+    private static function markupLines(SourceUnit $unit): array
+    {
+        $lines = [];
+        preg_match_all('/\/\*__PE_JSX_(\d+)__\*\//', $unit->template, $found, PREG_OFFSET_CAPTURE);
+        foreach ($found[0] as $i => [$text, $at]) {
+            $start = $unit->toSource($at);
+            $lines[(int) $found[1][$i][0]] = substr_count($unit->source, "\n", $start, max(0, $unit->toSource($at + strlen($text)) - $start));
+        }
+        return $lines;
+    }
+
+    /** $php with line breaks at its end, so that it has $lines of them. */
+    private static function onLines(string $php, int $lines): string
+    {
+        return $php . str_repeat("\n", max(0, $lines - substr_count($php, "\n")));
+    }
+
+    /**
+     * @param array<int, JsxElementNode> $nodes
+     * @param array<int, int> $lines what markupLines() gives
+     * @return array{0: string, 1: string, 2: string} the function, the statement that registers it, and its JavaScript
+     */
+    private function compileComponent(ComponentDefinition $comp, array $nodes, ClientEnv $env, array $lines): array
     {
         $state = new CompileState($comp, $env);
         $body = $comp->body;
@@ -252,9 +280,9 @@ final class FileCompiler
             $body = preg_replace($pattern, $replacement, $body, 1) ?? $body;
         }
 
-        $body = preg_replace_callback('/\/\*__PE_JSX(B?)_(\d+)__\*\//', function (array $m) use ($nodes, $state): string {
+        $body = preg_replace_callback('/\/\*__PE_JSX(B?)_(\d+)__\*\//', function (array $m) use ($nodes, $state, $lines): string {
             $id = (int) $m[2];
-            return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state, $m[1] === 'B') : 'null';
+            return self::onLines(isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state, $m[1] === 'B') : 'null', $lines[$id] ?? 0);
         }, $body) ?? $body;
 
         $body = $this->rememberServerValues($body, $state, $env);
@@ -262,14 +290,16 @@ final class FileCompiler
 
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
-        $interactiveLine = $state->hasAnyInteractiveBindings() ? "\n    \$__pe->markInteractive();" : '';
-        $liveLine = $comp->lives !== [] ? "\n    \\Lyn\\Runtime\\ComponentRegistry::liveCursor();" : ''; // (before it reads anything)
+        $interactiveLine = $state->hasAnyInteractiveBindings() ? ' $__pe->markInteractive();' : '';
+        $liveLine = $comp->lives !== [] ? ' \Lyn\Runtime\ComponentRegistry::liveCursor();' : ''; // (before it reads anything)
 
         $nameExport = var_export($state->componentFqn(), true);
-        $prologue = "\n    if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); }\n    \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}{$liveLine}";
+        $prologue = " if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); } \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}{$liveLine}";
 
         $returnTypePart = $comp->returnType !== '' ? ' ' . $comp->returnType : '';
-        $fnPhp = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} {{$prologue}{$body}}";
+        $head = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} ";
+        $head = self::onLines($head, substr_count($env->unit->template, "\n", $comp->startOffset, max(0, $comp->bodyStartOffset - $comp->startOffset)));
+        $fnPhp = "{$head}{{$prologue}{$body}}";
 
         // What the browser gets, stored with the compiled PHP: minified, and readable with a source map to the
         // .lyn file for debugging (lyn serve; see ComponentRegistry::debug())
@@ -296,7 +326,7 @@ final class FileCompiler
         }
         $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$registerArgs});";
 
-        return [$fnPhp . $registerPhp, $plainJs];
+        return [$fnPhp, $registerPhp, $plainJs];
     }
 
     private function rewriteLiveDeclaration(string $body, string $varName, string $initExpr, ComponentDefinition $comp, ClientEnv $env): string
@@ -620,12 +650,12 @@ final class FileCompiler
     /**
      * @param array<int, JsxElementNode> $nodes
      */
-    private function replaceStaticJsx(string $code, array $nodes, ClientEnv $env): string
+    private function replaceStaticJsx(string $code, array $nodes, ClientEnv $env, array $lines): string
     {
         $staticState = new CompileState(null, $env);
-        return preg_replace_callback('/\/\*__PE_JSX_(\d+)__\*\//', function (array $m) use ($nodes, $staticState): string {
+        return preg_replace_callback('/\/\*__PE_JSX_(\d+)__\*\//', function (array $m) use ($nodes, $staticState, $lines): string {
             $id = (int) $m[1];
-            return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $staticState) : 'null';
+            return self::onLines(isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $staticState) : 'null', $lines[$id] ?? 0);
         }, $code) ?? $code;
     }
 

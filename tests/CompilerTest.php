@@ -29,6 +29,76 @@ final class CompilerTest
         $this->testFunctionsCalledFromHandlersBecomeServerFunctions();
         $this->testMarkupCallsWhatCantRunInTheBrowserOnTheServer();
         $this->testOperatorsKeepPhpSemantics();
+        $this->testStatementsStayOnTheirLines();
+    }
+
+    /** An error names a line of the .lyn file: what the compiler adds or takes away moves no statement. */
+    private function testStatementsStayOnTheirLines(): void
+    {
+        $src = <<<'PHP'
+<?php
+namespace Lines;
+
+function add(int $by): int
+{
+    return $by + 1; // mark
+}
+
+function Counter(
+    int $from = 0,
+    string $label = 'x',
+): mixed
+{
+    $n = state($from);
+    $before = strlen($label); // mark
+    $list = [1, 2]; // mark
+    $icon = <span
+        class="icon"
+    >
+        *
+    </span>;
+    $after = $before + 1; // mark
+    if ($after > 100) {
+        return <p>
+            {$label}
+        </p>;
+    }
+    $last = $after; // mark
+    return <main>
+        {$icon}
+        <ul>
+            {array_map(fn($i) => <li>
+                {$i}
+            </li>, $list)}
+        </ul>
+        <button onClick={() => $n = add($n)}>
+            {$n > 3
+                ? 'many'
+                : $n}
+        </button>
+    </main>;
+}
+
+function between(): string { return 'y'; } // mark
+
+function Plain(): mixed { return <b>
+    fixed
+</b>; }
+
+final class After { const X = 1; } // mark
+PHP;
+        foreach ([$src, str_replace("\n", "\r\n", $src)] as $source) {
+            $lines = explode("\n", $source);
+            $compiled = explode("\n", Lyn::compileSource($source)->phpCode);
+            $marked = 0;
+            foreach ($lines as $i => $line) {
+                if (str_contains($line, '// mark')) {
+                    $marked++;
+                    Assert::same(trim($line), trim($compiled[$i] ?? ''), 'line ' . ($i + 1));
+                }
+            }
+            Assert::same(7, $marked);
+        }
     }
 
     private function testCapitalizedVsLowercaseFunctions(): void

@@ -458,7 +458,7 @@ final class Mesh
     private static function failure(string $service, string $detail, int $status, ?\Throwable $previous = null): RpcError
     {
         if (\Lyn\Runtime\ServerRegistry::isDebug()) {
-            return new RpcError($detail, $status, $previous);
+            return new RpcError(\Lyn\Dev\Mask::secrets($detail), $status, $previous);
         }
         \Lyn\Runtime\ErrorLog::write("[lyn] {$detail}");
         return new RpcError("Microservice '{$service}' is unavailable", $status, $previous);

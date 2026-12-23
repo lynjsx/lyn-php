@@ -7,8 +7,9 @@ namespace Lyn\Dev;
 use Lyn\Config\Env;
 
 /**
- * The one place that takes secrets out of the messages of errors before Lyn Studio shows or keeps them: a driver's
- * message can repeat the address it was given, password included.
+ * The one place that takes secrets out of the messages of errors before a page shows them (Lyn Studio, the Admin Console,
+ * the development error page) or Studio keeps them: a driver's message can repeat the address it was given, password
+ * included.
  *
  * @internal
  */
@@ -46,6 +47,20 @@ final class Mask
         $message = strtr($message, $secrets);
         $message = implode('', array_map(self::address(...), preg_split('/(\s+)/', $message, flags: PREG_SPLIT_DELIM_CAPTURE) ?: []));
         return (string) preg_replace('/\b(password|passwd|pwd)(\s*=\s*)(?:"[^"]*"?|\'[^\']*\'?|[^\s;,&)]+)/i', '$1$2' . self::TEXT, $message);
+    }
+
+    /** The value of a request or response header, or TEXT for one that carries a secret. */
+    public static function header(string $name, string $value): string
+    {
+        $name = str_replace('-', '_', $name);
+        return in_array(strtolower($name), ['cookie', 'set_cookie'], true) || Env::isSecretKey($name) ? self::TEXT : self::secrets(self::url($value));
+    }
+
+    /** $url without the values of secret names in its query: /reset?token=. */
+    public static function url(string $url): string
+    {
+        return (string) preg_replace_callback('/([?&;])([^=&;?#\s]+)=([^&;#\s]+)/', static fn (array $m): string => Env::isSecretKey(rawurldecode($m[2]))
+            ? "{$m[1]}{$m[2]}=" . self::TEXT : $m[0], $url);
     }
 
     /** Whether a setting is a path of the shell's, or a folder: the app's own is in the message of each error in its files. */

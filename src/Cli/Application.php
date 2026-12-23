@@ -508,15 +508,11 @@ if (%s && ($_SERVER['REQUEST_URI'] ?? '/') !== '/') {
     }
 }
 
-// Development: show exception messages in the browser, and send components' code readable, with source maps
-// to the .lyn files. Never enable debug in production.
-\Lyn\Runtime\ServerRegistry::configure(debug: true);
-\Lyn\Runtime\ComponentRegistry::debug();
+// Development, for a browser on this computer only: exception messages, and components' code readable, with source
+// maps to the .lyn files
+\Lyn\Dev\ErrorPage::startRequest();
 // PHP's notices and deprecations go to this terminal, never into a response (a server function's JSON, a page)
-$app = null;
-\Lyn\Dev\ErrorPage::logNotices(static function (string $file) use (&$app): ?string {
-    return $app instanceof \Lyn\Http\App ? $app->project()->sourceOfCompiled($file) : null;
-});
+\Lyn\Dev\ErrorPage::logNotices(\Lyn\Lyn::sourceOfCompiled(...));
 try {
     $app = new \Lyn\Http\App(%s);
     if (%s) {
@@ -524,13 +520,7 @@ try {
     }
     $app->run();
 } catch (\Throwable $e) {
-    http_response_code(500);
-    header('Content-Type: text/html; charset=utf-8');
-    $kind = $e instanceof \Lyn\Compiler\CompileError ? 'Compile error' : get_class($e);
-    echo '<!DOCTYPE html><meta charset="utf-8"><title>Lyn error</title>'
-        . '<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,monospace;padding:1.5rem;color:#b91c1c">'
-        . htmlspecialchars($kind . ': ' . $e->getMessage() . "\n\n" . $e->getFile() . ':' . $e->getLine(), ENT_QUOTES) . '</pre>';
-    file_put_contents('php://stderr', "[lyn] {$kind}: {$e->getMessage()}\n");
+    \Lyn\Dev\ErrorPage::unanswered($e)->send();
 }
 return true;
 PHP,
@@ -554,11 +544,12 @@ require_once %s;
 \Lyn\Dev\HmrBinary::trustProxiedClient();
 
 $uri = \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI'] ?? '/');
-// Development: components' code readable, each its own script with a source map to its .lyn file
-\Lyn\Runtime\ComponentRegistry::debug();
+// Development, for a browser on this computer only: exception messages, and components' code readable, each its own
+// script with a source map to its .lyn file
+\Lyn\Dev\ErrorPage::startRequest();
 $source = %s;
 // PHP's notices and deprecations go to this terminal, never into a response (a server function's JSON, a page)
-\Lyn\Dev\ErrorPage::logNotices(static fn (string $file): ?string => $source instanceof \Lyn\Project ? $source->sourceOfCompiled($file) : null);
+\Lyn\Dev\ErrorPage::logNotices(\Lyn\Lyn::sourceOfCompiled(...));
 if ($source instanceof \Lyn\Project) {
     $source->runBootstrap();
 }
@@ -575,8 +566,6 @@ if ($uri === '/lyn.js') {
 }
 
 if ($uri === '/_lyn/rpc') {
-    // Development: show exception messages in the browser. Never enable debug in production.
-    \Lyn\Runtime\ServerRegistry::configure(debug: true);
     \Lyn\Lyn::serveRpc($source);
     return true;
 }
@@ -599,12 +588,7 @@ if ($uri === '/' || $uri === '/index.html') {
             runtimeParts: \Lyn\Runtime\BrowserRuntime::parts(false, $hot),
         );
     } catch (\Throwable $e) {
-        http_response_code(500);
-        $kind = $e instanceof \Lyn\Compiler\CompileError ? 'Compile error' : get_class($e);
-        echo '<!DOCTYPE html><meta charset="utf-8"><title>Lyn error</title>'
-            . '<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,monospace;padding:1.5rem;color:#b91c1c">'
-            . htmlspecialchars($kind . ': ' . $e->getMessage(), ENT_QUOTES) . '</pre>';
-        file_put_contents('php://stderr', "[lyn] {$kind}: {$e->getMessage()}\n");
+        \Lyn\Dev\ErrorPage::unanswered($e)->send();
     }
     return true;
 }

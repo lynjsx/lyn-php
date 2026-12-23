@@ -1327,13 +1327,20 @@ final class Project implements SymbolSource
     /** The .lyn file a compiled file in the cache came from (as display() shows it), for error messages. */
     public function sourceOfCompiled(string $compiledFile): ?string
     {
+        $path = $this->sourcePathOfCompiled($compiledFile);
+        return $path !== null ? $this->display($path) : null;
+    }
+
+    /** The same file's whole path, to read it. */
+    public function sourcePathOfCompiled(string $compiledFile): ?string
+    {
         if (!str_starts_with($compiledFile, $this->cacheDir . '/compiled/')) {
             return null;
         }
         $name = basename($compiledFile);
         foreach (($this->manifest ?? $this->readManifest())['files'] ?? [] as $path => $entry) {
             if (($entry['compiled'] ?? null) === $name) {
-                return $this->display($path);
+                return (string) $path;
             }
         }
         return null;

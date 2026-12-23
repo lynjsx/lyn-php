@@ -282,7 +282,7 @@ final class Endpoints
                     }
                     ServerRegistry::report($e, $endpoint->function);
                     return self::error(500, ServerRegistry::isDebug()
-                        ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
+                        ? ServerRegistry::details($e)
                         : 'Internal Server Error');
                 }
 
@@ -310,7 +310,7 @@ final class Endpoints
             }
             ServerRegistry::report($e, $endpoint->function);
             return self::error(500, ServerRegistry::isDebug()
-                ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
+                ? ServerRegistry::details($e)
                 : 'Internal Server Error');
         }
     }

@@ -123,6 +123,19 @@ final class Lyn
     }
 
     /**
+     * The .lyn file a compiled file came from, of the project in use or a file loaded on its own, for error messages.
+     *
+     * @internal
+     */
+    public static function sourceOfCompiled(string $file): ?string
+    {
+        $project = Runtime\Loader::source();
+        $source = $project instanceof Project ? $project->sourceOfCompiled($file) : null;
+        $alone = array_search($file, self::$loadedFiles, true);
+        return $source ?? ($alone !== false ? (string) $alone : null);
+    }
+
+    /**
      * Front controller for server-function calls. Route POST requests for the RPC path (by default
      * /_lyn/rpc) to this method; it reads the request from PHP's globals and sends the response.
      *

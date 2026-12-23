@@ -4,19 +4,102 @@ declare(strict_types=1);
 
 namespace Lyn\Dev;
 
+use Lyn\Compiler\CompileError;
+use Lyn\Http\LocalVisitor;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
+use Lyn\Lyn;
 use Lyn\Project;
+use Lyn\Runtime\ComponentRegistry;
 use Lyn\Runtime\Html;
+use Lyn\Runtime\ServerRegistry;
 use Throwable;
 
 /**
  * Ignition-style developer error page rendered only in dev mode (`App::hot()`).
  * Maps compiled cache paths back to `.lyn` source files and shows source snippets, stack trace,
  * redacted request info, and executed SQL queries.
+ *
+ * Only a visitor at this computer sees it. `lyn serve --host=0.0.0.0` and tunnels let others in too: they get a plain
+ * page, and the details are in the terminal.
  */
 final class ErrorPage
 {
+    private static bool $devServer = false;
+
+    /**
+     * What `lyn serve`'s routers do first with a request: error messages in answers, and components' code readable with
+     * source maps to the .lyn files, for a visitor at this computer only.
+     *
+     * @internal
+     */
+    public static function startRequest(): void
+    {
+        self::$devServer = true;
+        $local = self::isAllowed();
+        ServerRegistry::configure(debug: $local);
+        ComponentRegistry::debug($local);
+    }
+
+    /** Whether `lyn serve` runs this request. @internal */
+    public static function onDevServer(): bool
+    {
+        return self::$devServer;
+    }
+
+    /**
+     * Whether the visitor may see what an error tells: the rule of Lyn Studio without a guard. The address is the one
+     * that connected, whichever proxies the app trusts.
+     *
+     * @internal
+     */
+    public static function isAllowed(?Request $request = null): bool
+    {
+        $headers = $request?->headers ?? [];
+        if ($request === null) {
+            foreach ($_SERVER as $name => $value) {
+                if (is_string($value) && str_starts_with((string) $name, 'HTTP_')) {
+                    $headers[LocalVisitor::headerName(substr((string) $name, 5))] = $value;
+                }
+            }
+        }
+        return LocalVisitor::isLocal((string) ($_SERVER['REMOTE_ADDR'] ?? '127.0.0.1'), $headers)
+            && ($request === null || LocalVisitor::isLoopback($request->ip));
+    }
+
+    /** What everybody else gets for an error. It says nothing about it, only where the developer finds it. */
+    public static function plain(bool $json = false): Response
+    {
+        if ($json) {
+            return Response::json(['error' => 'Internal Server Error'], 500);
+        }
+        // (the title and the line breaks: a page that is open shows this text over itself, see errorText() in hmr.js)
+        return new Response(500, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store'],
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Lyn error</title></head>\n"
+            . "<body>\n<h1>Something went wrong</h1>\n<p>The details are in the terminal of the development server, and in a browser"
+            . " on the developer's own computer.</p>\n</body>\n</html>\n");
+    }
+
+    /**
+     * The answer of `lyn serve`'s routers to an error the app didn't answer, such as a compile error.
+     *
+     * @internal
+     */
+    public static function unanswered(Throwable $e): Response
+    {
+        $kind = $e instanceof CompileError ? 'Compile error' : get_class($e);
+        // (a compile error's message names the .lyn file itself)
+        $where = $e instanceof CompileError ? '' : (Lyn::sourceOfCompiled($e->getFile()) ?? $e->getFile()) . ':' . $e->getLine();
+        @file_put_contents('php://stderr', "[lyn] {$kind}: {$e->getMessage()}" . ($where !== '' ? " in {$where}" : '') . "\n");
+        if (!self::isAllowed()) {
+            return self::plain();
+        }
+        return new Response(500, ['Content-Type' => 'text/html; charset=utf-8', 'Cache-Control' => 'no-store'],
+            '<!DOCTYPE html><meta charset="utf-8"><title>Lyn error</title>'
+            . '<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,monospace;padding:1.5rem;color:#b91c1c">'
+            . Html::escape($kind . ': ' . Mask::secrets($e->getMessage()) . ($where !== '' ? "\n\n{$where}" : '')) . '</pre>');
+    }
+
     /**
      * Development (lyn serve): PHP's notices, warnings and deprecations go to the terminal, with the .lyn file and
      * line they came from, instead of into the response. Printed there (PHP's display_errors), they break a
@@ -49,10 +132,14 @@ final class ErrorPage
      */
     public static function render(Throwable $e, Project $project, Request $request, array $queries = []): Response
     {
+        ServerRegistry::report($e, $request->method . ' ' . $request->path);
+        if (!self::isAllowed($request)) {
+            return self::plain($request->expectsJson());
+        }
         if ($request->expectsJson()) {
             $mappedFile = $project->sourceOfCompiled($e->getFile()) ?? $e->getFile();
             return Response::json([
-                'error' => $e->getMessage(),
+                'error' => Mask::secrets($e->getMessage()),
                 'exception' => get_class($e),
                 'file' => $mappedFile,
                 'line' => $e->getLine(),
@@ -60,8 +147,8 @@ final class ErrorPage
         }
 
         $mappedFile = $project->sourceOfCompiled($e->getFile()) ?? $e->getFile();
-        $sourcePath = is_file($mappedFile) ? $mappedFile : $e->getFile();
-        $snippet = self::codeSnippet($sourcePath, $e->getLine(), 8);
+        // (the compiler keeps every statement on its line of the .lyn file)
+        $snippet = self::codeSnippet($project->sourcePathOfCompiled($e->getFile()) ?? $e->getFile(), $e->getLine(), 8);
 
         $framesHtml = '';
         foreach ($e->getTrace() as $i => $frame) {
@@ -75,13 +162,13 @@ final class ErrorPage
 
         $headersHtml = '';
         foreach ($request->headers as $k => $v) {
-            $val = in_array(strtolower($k), ['cookie', 'authorization', 'x-csrf-token'], true) ? '••••••••' : $v;
-            $headersHtml .= '<tr><td>' . Html::escape($k) . '</td><td>' . Html::escape($val) . '</td></tr>';
+            $val = Mask::header((string) $k, (string) $v);
+            $headersHtml .= '<tr><td>' . Html::escape((string) $k) . '</td><td>' . Html::escape($val) . '</td></tr>';
         }
 
         $queriesHtml = '';
         foreach ($queries as $q) {
-            $queriesHtml .= '<div class="q"><code>' . Html::escape($q['sql']) . '</code>'
+            $queriesHtml .= '<div class="q"><code>' . Html::escape(Mask::secrets($q['sql'])) . '</code>'
                 . '<span class="meta">' . $q['durationMs'] . ' ms · ' . $q['rows'] . ' rows</span></div>';
         }
         if ($queriesHtml === '') {
@@ -89,9 +176,9 @@ final class ErrorPage
         }
 
         $class = Html::escape(get_class($e));
-        $msg = Html::escape($e->getMessage());
+        $msg = Html::escape(Mask::secrets($e->getMessage()));
         $loc = Html::escape($mappedFile . ':' . $e->getLine());
-        $reqLine = Html::escape($request->method . ' ' . $request->uri);
+        $reqLine = Html::escape($request->method . ' ' . Mask::url($request->uri));
 
         $html = <<<HTML
 <!doctype html>

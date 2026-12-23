@@ -96,6 +96,13 @@ only with the first change; `Permissions::ensureTables()` in a migration or `app
 because browsers drop the space: `trim()` a target that comes from a form. `Lyn\Auth`'s account lists give `id` from the
 configured id column, also when the table has another column called `id`.
 
+**Error details only on your own computer (lyn-php 0.14, stricter).** Under `lyn serve` and with `$app->hot()`, the message,
+source and stack of an error, and the components' source maps, go only to a browser on the computer that runs the server.
+Somebody who opens the site over the network or through a tunnel gets a plain error page; look in the terminal, or open the
+page at `localhost`. Passwords and keys in what is shown are masked. In Docker or a virtual machine the browser counts as
+another computer: read the details in the terminal there. An error now always names the right line of the `.lyn` file.
+See [Dev Error Page](studio.md#dev-error-page).
+
 **Live events in transactions (lyn-php 0.14).** `Live::publish()` inside `Db::transaction()` returns 0 instead of a
 number: the event is stored with the COMMIT, and numbered then. The events of writes on another database connection are
 now kept where pages ask for them, on the default connection or the one of `Live::useConnection()`; they used to go to
