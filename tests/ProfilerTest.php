@@ -315,8 +315,8 @@ final class ProfilerTest
             Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($sql, 1), 'columns'), $sql);
         }
         // Many values, in long statements. (Under tests/coverage.php, phpdbg notes every step it runs: gigabytes for these, so
-        // they are short there.)
-        $measured = PHP_SAPI !== 'phpdbg';
+        // they are short there, and with Xdebug, which takes ten times as long.)
+        $measured = PHP_SAPI !== 'phpdbg' && !extension_loaded('xdebug');
         $rows = $measured ? 5_000 : 100;
         $many = \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . implode(', ', array_fill(0, $rows, '(?, ?)')) . " -- '" . str_repeat('x', 50_000), 2 * $rows);
         Assert::same([2 * $rows, ['a'], ['secret']], [count($many), $many[2 * $rows - 2]['columns'], $many[2 * $rows - 1]['columns']]);

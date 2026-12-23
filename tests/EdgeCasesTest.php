@@ -311,9 +311,10 @@ final class EdgeCasesTest
             Assert::same($status, $answer->status, substr($answer->body, 0, 300));
         }
         Assert::contains('is larger than 200,000 bytes', json_decode($answer->body)->error, 'and the process still runs');
-        // Markup and code take more memory than text
+        // Markup and code take more memory than text. (tests/coverage.php notes every step in memory: gigabytes for these)
+        [$long, $fields] = PHP_SAPI === 'phpdbg' ? [5_000, 1_000] : [195_000, 50_000];
         $lines = '';
-        for ($n = 0; strlen($lines) < 195_000; $n++) {
+        for ($n = 0; strlen($lines) < $long; $n++) {
             $lines .= "        <li class=\"row\" title={strtoupper('row {$n}')}>{\$items[{$n}]['name'] ?? 'none'} <b>{\$n + {$n}}</b></li>\n";
         }
         $source = "<?php\nnamespace X;\nfunction Rows(array \$items = [], int \$n = 0): mixed\n{\n    return <ul>\n{$lines}    </ul>;\n}\n";
@@ -326,8 +327,8 @@ final class EdgeCasesTest
         }
         $answer = $this->ask($app, 'ui/crud', ['model' => 'Book', 'fields' => str_repeat('Long', 500_000)]);
         Assert::same([500, 'A name is 2,000,000 characters long: 128 is the most'], [$answer->status, json_decode($answer->body)->error]);
-        $answer = $this->ask($app, 'ui/crud', ['model' => 'Book', 'fields' => implode(',', array_map(static fn (int $i): string => "f{$i}:string", range(1, 50_000)))]);
-        Assert::same([500, 'A page for 50,000 fields: 200 is the most'], [$answer->status, json_decode($answer->body)->error]);
+        $answer = $this->ask($app, 'ui/crud', ['model' => 'Book', 'fields' => implode(',', array_map(static fn (int $i): string => "f{$i}:string", range(1, $fields)))]);
+        Assert::same([500, 'A page for ' . number_format($fields) . ' fields: 200 is the most'], [$answer->status, json_decode($answer->body)->error]);
     }
 
     private function namesWithNulAndNewlines(): void
