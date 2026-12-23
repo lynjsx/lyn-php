@@ -142,6 +142,8 @@ Look at four things:
 - **CRUD pages made by `lyn make:crud`** before this version send every column of the table to the browser, also those
   the page doesn't show. If yours is for a table with password hashes or tokens, make it again with `--force`, or add
   `->select('id', 'name', 'email')` with the columns of the page to its three queries.
+  A page made now also keeps ids and other whole numbers beyond 9007199254740991 (2^53 − 1): JavaScript rounds them, so
+  *Delete* in an older page could remove the row next to it. Make the page again if your ids are that long (snowflake ids).
 - **`<meta name="lyn-permissions">`** is only in pages whose browser code asks for a permission (`isAllowed()` or
   `permission=""` in something that changes). It was in every page, which opened the database for it. A script of your own
   that reads it needs such a component on the page.

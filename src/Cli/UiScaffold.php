@@ -340,6 +340,7 @@ final class UiScaffold
         $listFn = "list_{$pluralSlug}";
         $saveFn = "save_{$slug}";
         $deleteFn = "delete_{$slug}";
+        $exactFn = "exact_{$slug}";
 
         $bodySection = $virtual
             ? <<<PHP
@@ -359,8 +360,8 @@ final class UiScaffold
                                 <div style="width:64px;color:#64748b">#{\$row['id']}</div>
                                 {array_map(fn (array \$c) => <div key={\$c['key']} style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{(string) (\$row[\$c['key']] ?? '')}</div>, \$columns)}
                                 <div style="width:130px;text-align:right">
-                                    <button onClick={() => { \$editingId = (int) \$row['id']; \$draft = \$row; \$error = ''; \$showForm = true; }} style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:4px">Edit</button>
-                                    <button onClick={() => { {$deleteFn}((int) \$row['id']); \$res = {$listFn}(\$search, \$sortBy, \$sortDir, 1, 500); \$items = \$res['items']; \$total = \$res['total']; }} style="padding:4px 8px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                                    <button onClick={() => { \$editingId = \$row['id']; \$draft = \$row; \$error = ''; \$showForm = true; }} style="padding:4px 8px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:4px">Edit</button>
+                                    <button onClick={() => { \$error = ''; try { {$deleteFn}(\$row['id']); } catch (\Throwable \$e) { \$error = \$e->getMessage(); } \$res = {$listFn}(\$search, \$sortBy, \$sortDir, 1, 500); \$items = \$res['items']; \$total = \$res['total']; }} style="padding:4px 8px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
                                 </div>
                             </div>
                         ), array_slice(\$items, max(0, \$vTop - 5), 22))}
@@ -388,8 +389,8 @@ PHP
                                     <td style="padding:10px 14px;color:#64748b">#{\$row['id']}</td>
                                     {array_map(fn (array \$c) => <td key={\$c['key']} style="padding:10px 14px">{(string) (\$row[\$c['key']] ?? '')}</td>, \$columns)}
                                     <td style="padding:10px 14px;text-align:right;white-space:nowrap">
-                                        <button onClick={() => { \$editingId = (int) \$row['id']; \$draft = \$row; \$error = ''; \$showForm = true; }} style="padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:6px">Edit</button>
-                                        <button onClick={() => { {$deleteFn}((int) \$row['id']); \$res = {$listFn}(\$search, \$sortBy, \$sortDir, \$page, \$perPage); \$items = \$res['items']; \$total = \$res['total']; \$lastPage = \$res['lastPage']; }} style="padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
+                                        <button onClick={() => { \$editingId = \$row['id']; \$draft = \$row; \$error = ''; \$showForm = true; }} style="padding:4px 9px;border:1px solid #cbd5e1;border-radius:5px;background:#fff;cursor:pointer;margin-right:6px">Edit</button>
+                                        <button onClick={() => { \$error = ''; try { {$deleteFn}(\$row['id']); } catch (\Throwable \$e) { \$error = \$e->getMessage(); } \$res = {$listFn}(\$search, \$sortBy, \$sortDir, \$page, \$perPage); \$items = \$res['items']; \$total = \$res['total']; \$lastPage = \$res['lastPage']; }} style="padding:4px 9px;border:1px solid #fecdd3;border-radius:5px;background:#fff1f2;color:#be123c;cursor:pointer">Delete</button>
                                     </td>
                                 </tr>
                             ), \$items)}
@@ -419,6 +420,13 @@ namespace {$namespace};
 {$authImport}use Lyn\Db\Db;
 use Lyn\Page;
 use Lyn\RateLimit;
+use Lyn\Runtime\RpcError;
+
+/** A row for the browser: whole numbers that JavaScript would round (past 2^53) go as text. */
+function {$exactFn}(array \$row): array
+{
+    return array_map(static fn (\$value) => is_int(\$value) && abs(\$value) > 9007199254740991 ? (string) \$value : \$value, \$row);
+}
 
 {$authAttr}function {$listFn}(string \$search = '', string \$sortBy = 'id', string \$sortDir = 'DESC', int \$page = 1, int \$perPage = {$initialPerPage}): array
 {
@@ -443,7 +451,9 @@ use Lyn\RateLimit;
         });
     }
 
-    return \$q->orderBy(\$col, \$dir)->paginate(\$perPage, \$page);
+    \$found = \$q->orderBy(\$col, \$dir)->paginate(\$perPage, \$page);
+    \$found['items'] = array_map({$exactFn}(...), \$found['items']);
+    return \$found;
 }
 
 {$authAttr}#[RateLimit(max: 60, decaySeconds: 60)]
@@ -453,20 +463,35 @@ function {$saveFn}(array \$input): array
 {$rulesCode}
     ]);
 
-    \$id = isset(\$input['id']) ? (int) \$input['id'] : 0;
-    if (\$id > 0) {
-        Db::table('{$table}')->where('id', \$id)->update(\$clean);
-        return Db::table('{$table}')->select({$select})->where('id', \$id)->first() ?? (['id' => \$id] + \$clean);
+    \$id = \$input['id'] ?? null; // a number, or text: a number too long for JavaScript, or a text id
+    if (\$id !== null) {
+        if (!is_int(\$id) && !is_string(\$id)) {
+            throw new RpcError('The id must be a number or text', 422);
+        }
+        \$changed = Db::table('{$table}')->where('id', \$id)->update(\$clean);
+        \$row = Db::table('{$table}')->select({$select})->where('id', \$id)->first();
+        // (MySQL counts a row that already held these values as not changed)
+        if (\$row === null || (\$changed === 0 && Db::driver() !== 'mysql')) {
+            throw new RpcError(\$row === null ? "Not saved: there is no #{\$id} any more" : "Not saved: the database left #{\$id} as it was", 409);
+        }
+        return {$exactFn}(\$row);
     }
 
-    \$newId = Db::table('{$table}')->insertGetId(\$clean);
-    return Db::table('{$table}')->select({$select})->where('id', (int) \$newId)->first() ?? (['id' => (int) \$newId] + \$clean);
+    // (in a transaction, so that nothing else is inserted before the new id is read)
+    \$newId = Db::transaction(static fn () => Db::table('{$table}')->insert(\$clean) > 0 ? Db::pdo()->lastInsertId() : null);
+    if (\$newId === null) {
+        throw new RpcError("Not saved: the database didn't take the new row", 409);
+    }
+    return {$exactFn}(Db::table('{$table}')->select({$select})->where('id', \$newId)->first() ?? (['id' => (int) \$newId] + \$clean));
 }
 
 {$authAttr}#[RateLimit(max: 30, decaySeconds: 60)]
-function {$deleteFn}(int \$id): bool
+function {$deleteFn}(int|string \$id): bool
 {
-    return Db::table('{$table}')->where('id', \$id)->delete() > 0;
+    if (Db::table('{$table}')->where('id', \$id)->delete() === 0) {
+        throw new RpcError("Not deleted: there is no #{\$id} any more, or the database keeps it", 409);
+    }
+    return true;
 }
 
 {$authAttr}function {$component}(): mixed
@@ -486,7 +511,7 @@ function {$deleteFn}(int \$id): bool
     \$sortBy = state('id');
     \$sortDir = state('DESC');
     \$showForm = state(false);
-    \$editingId = state(0);
+    \$editingId = state(null);
     \$draft = state([]);
     \$error = state('');
 {$vTopState}
@@ -511,19 +536,19 @@ function {$deleteFn}(int \$id): bool
                             style="padding:6px 10px;border:1px solid #cbd5e1;border-radius:6px;font:13px inherit;min-width:200px"
                         />
                         <button
-                            onClick={() => { \$editingId = 0; \$draft = []; \$error = ''; \$showForm = true; }}
+                            onClick={() => { \$editingId = null; \$draft = []; \$error = ''; \$showForm = true; }}
                             style="padding:7px 13px;border:none;border-radius:6px;background:#10b981;color:#fff;font-weight:600;cursor:pointer"
                         >+ New {$singular}</button>
                     </div>
                 </div>
 
+                {\$error !== '' ? <p style="color:#dc2626;margin:0;padding:8px 16px;font-size:13px">{\$error}</p> : null}
                 {\$showForm ? (
                     <div style="padding:14px 16px;border-bottom:1px solid #e2e8f0;background:#f0fdf4">
                         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px">
-                            <strong>{\$editingId > 0 ? ('Edit {$singular} #' . \$editingId) : 'New {$singular}'}</strong>
+                            <strong>{\$editingId !== null ? ('Edit {$singular} #' . \$editingId) : 'New {$singular}'}</strong>
                             <button onClick={() => \$showForm = false} style="background:none;border:none;cursor:pointer;color:#64748b">✕</button>
                         </div>
-                        {\$error !== '' ? <p style="color:#dc2626;margin:0 0 8px;font-size:13px">{\$error}</p> : null}
                         <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:12px">
                             {array_map(fn (array \$c) => (
                                 <label key={\$c['key']} style="display:flex;flex-direction:column;gap:4px;font-size:12px;color:#334155">
@@ -545,7 +570,7 @@ function {$deleteFn}(int \$id): bool
                                 onClick={() => {
                                     try {
                                         \$payload = \$draft;
-                                        if (\$editingId > 0) {
+                                        if (\$editingId !== null) {
                                             \$payload['id'] = \$editingId;
                                         }
                                         {$saveFn}(\$payload);
