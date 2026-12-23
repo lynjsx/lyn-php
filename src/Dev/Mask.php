@@ -56,11 +56,27 @@ final class Mask
         return in_array(strtolower($name), ['cookie', 'set_cookie'], true) || Env::isSecretKey($name) ? self::TEXT : self::secrets(self::url($value));
     }
 
-    /** $url without the values of secret names in its query: /reset?token=. */
+    /** $url without the values of secret names in its query: /reset?token=. In an address in it too: /login?next=/reset?token=. */
     public static function url(string $url): string
     {
-        return (string) preg_replace_callback('/([?&;])([^=&;?#\s]+)=([^&;#\s]+)/', static fn (array $m): string => Env::isSecretKey(rawurldecode($m[2]))
+        return (string) preg_replace_callback('/([?&;])([^=&;?#\s]+)=([^&;#\s]+)/', static fn (array $m): string => Env::isSecretKey(rawurldecode($m[2])) || self::holdsSecret($m[3])
             ? "{$m[1]}{$m[2]}=" . self::TEXT : $m[0], $url);
+    }
+
+    /** Whether a value of a query is an address with a secret in its own query, however often it is encoded. */
+    public static function holdsSecret(string $value): bool
+    {
+        for ($i = 0; $i < 4; $i++) {
+            if (preg_match_all('/[?&;]([^=&;?#\s]+)=[^&;#\s]/', $value, $m) > 0 && array_filter($m[1], static fn (string $name): bool => Env::isSecretKey(rawurldecode($name))) !== []) {
+                return true;
+            }
+            $plain = rawurldecode($value);
+            if ($plain === $value) {
+                return false;
+            }
+            $value = $plain;
+        }
+        return true; // (encoded more often than any program does: what it says isn't known)
     }
 
     /** Whether a setting is a path of the shell's, or a folder: the app's own is in the message of each error in its files. */

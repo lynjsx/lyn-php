@@ -131,6 +131,9 @@ final class ProfilerTest
         Assert::same(['email' => 'a@example.com', 'user' => ['password' => '••••••••']], $entry['params']['body']);
         $entry = $this->record('email=a&api_key=' . urlencode(self::SECRET) . '&page=2');
         Assert::same('email=a&api_key=••••••••&page=2', $entry['params']['body'], 'a form that doesn\'t say it is one');
+        $entry = $this->record('next=' . rawurlencode('/reset?token=' . self::SECRET) . '&page=/list?q=x', ['content-type' => 'application/x-www-form-urlencoded']);
+        Assert::notContains(self::SECRET, (string) json_encode($entry), 'an address in a form, with a secret of its own');
+        Assert::contains('q=x', (string) json_encode($entry, JSON_UNESCAPED_SLASHES));
         $entry = $this->record("--b\r\nContent-Disposition: form-data; name=\"email\"\r\n\r\na@example.com\r\n--b\r\nContent-Disposition: form-data; name=\"password\"\r\nContent-Type: text/plain\r\n\r\n" . self::SECRET . "\r\n--b--\r\n", ['content-type' => 'multipart/form-data; boundary=b']);
         Assert::contains("a@example.com\r\n--b", $entry['params']['body']);
         Assert::contains("••••••••\r\n--b--", $entry['params']['body']);
@@ -350,6 +353,14 @@ final class ProfilerTest
         // Many values, in long statements. (Under tests/coverage.php, phpdbg notes every step it runs: gigabytes for these, so
         // they are short there, and with Xdebug, which takes ten times as long.)
         $measured = PHP_SAPI !== 'phpdbg' && !extension_loaded('xdebug');
+        // Fifty names that stand for fifty others each, in thousands of brackets
+        $names = implode(', ', array_map(static fn (int $k): string => implode('+', array_map(static fn (int $c): string => "c{$k}x{$c}", range(1, 50))) . " AS k{$k}", range(1, 50)));
+        $brackets = $measured ? 3000 : 60;
+        $began = hrtime(true);
+        $found = \Lyn\Dev\SqlPlaceholders::columns("SELECT {$names} WHERE " . implode('+', array_map(static fn (int $k): string => "k{$k}", range(1, 50))) . ' = ' . implode('+', array_map(static fn (int $i): string => "(b{$i} = ?)", range(1, $brackets))), $brackets);
+        Assert::same($brackets, count($found));
+        Assert::true(in_array('?', $found[$brackets - 1]['columns'], true), 'more names than are kept: not all are known');
+        Assert::true(!$measured || hrtime(true) - $began < 1_500_000_000, 'and it took ' . round((hrtime(true) - $began) / 1e9, 1) . ' s');
         $rows = $measured ? 5_000 : 100;
         $many = \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . implode(', ', array_fill(0, $rows, '(?, ?)')) . " -- '" . str_repeat('x', 50_000), 2 * $rows);
         Assert::same([2 * $rows, ['a'], ['secret']], [count($many), $many[2 * $rows - 2]['columns'], $many[2 * $rows - 1]['columns']]);

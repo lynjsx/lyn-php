@@ -132,6 +132,22 @@ final class ScheduleTest
         Assert::same('0 0 * * *', $daily->expression);
         Assert::same('2026-12-17 00:00:00', $daily->nextRunDate(new DateTimeImmutable('2026-12-16 00:00:00'))->format('Y-m-d H:i:s'));
 
+        // The next run is the first minute that isDue() finds, on the nights the clocks change too (Lord Howe's move by 30 minutes)
+        $minute = static fn (int $t, string $zone): DateTimeImmutable => (new DateTimeImmutable('@' . $t))->setTimezone(new \DateTimeZone($zone));
+        foreach (['America/New_York 2026-03-07 23:00', 'America/New_York 2026-10-31 23:00', 'Australia/Lord_Howe 2026-04-04 23:00',
+            'Australia/Lord_Howe 2026-10-03 23:00', 'America/Santiago 2026-09-05 22:00', '+05:45 2026-05-01 23:00'] as $night) {
+            [$zone, $start] = explode(' ', $night, 2);
+            foreach (['0 0 * * *', '45 1 * * *', '30 2 * * *', '*/7 * * * *', '15 */2 * * *', '10-20 1,2 * * 0'] as $line) {
+                $cron = new CronExpression($line);
+                for ($t = (new DateTimeImmutable($start, new \DateTimeZone($zone)))->getTimestamp() + 17, $end = $t + 5 * 3600; $t < $end; $t += 41 * 60) {
+                    for ($want = $t + 43; !$cron->isDue($minute($want, $zone));) {
+                        $want += 60;
+                    }
+                    Assert::same($minute($want, $zone)->format('c'), $cron->nextRunDate($minute($t, $zone))->format('c'), "{$line} after {$minute($t, $zone)->format('c')} in {$zone}");
+                }
+            }
+        }
+
         $rangeStep = new CronExpression('10-30/10 8-10 1,16 12 1-5');
         Assert::true($rangeStep->isDue(new DateTimeImmutable('2026-12-16 09:20:00'))); // Wed Dec 16
         Assert::true(!$rangeStep->isDue(new DateTimeImmutable('2026-12-16 09:25:00')));

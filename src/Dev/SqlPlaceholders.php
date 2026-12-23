@@ -494,6 +494,9 @@ final class SqlPlaceholders
             foreach ($this->aliases[strtoupper((string) $all[$i])] ?? [] as $name => $_) {
                 if (!isset($told[$name])) {
                     self::add($told, (string) $name, 0);
+                    if (isset($told[self::UNKNOWN]) && count($told) >= self::MOST) {
+                        break 2; // (full: any more would say the same)
+                    }
                     $all = array_keys($told);
                 }
             }

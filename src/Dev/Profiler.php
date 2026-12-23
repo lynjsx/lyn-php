@@ -299,7 +299,8 @@ final class Profiler
                 }
             }
         }
-        $text = $text === null ? null : preg_replace_callback('/(?<before>(?:^|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)[^&;\s"<>]+/', $mask, $text);
+        $text = $text === null ? null : preg_replace_callback('/(?<before>(?:^|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)(?<value>[^&;\s"<>]+)/', static fn (array $m): string => self::isSensitiveKey(rawurldecode($m['key'])) || Mask::holdsSecret($m['value'])
+            ? $m['before'] . self::MASK : $m[0], $text); // (next=/reset?token=abc is an address with a secret of its own)
         $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--).)+/s', $mask, $text);
         $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+/', $mask, $text);
         $text = $text === null ? null : preg_replace('/\$(?:2[abxy]|argon2id?)\$[^\s"\'<>&]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::MASK, $text);
@@ -467,8 +468,10 @@ final class Profiler
             }
             return $out;
         }
-        if (is_string($value) && strlen($value) > 1024) {
-            return self::cut($value, 1024) . '…';
+        if (is_string($value)) {
+            $value = strlen($value) > 1024 ? self::cut($value, 1024) . '…' : $value;
+            $masked = Mask::url($value); // (a field can be an address with a secret: next=/reset?token=abc)
+            return $masked !== $value ? $masked : (Mask::holdsSecret($value) ? self::MASK : $value);
         }
         if (is_scalar($value) || $value === null) {
             return $value;

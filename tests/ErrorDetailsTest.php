@@ -264,6 +264,13 @@ final class ErrorDetailsTest
         Assert::same('/a?page=1#token=x', Mask::url('/a?page=1#token=x'), 'only a query');
         Assert::same('/a?api_key=' . Mask::TEXT . '&x=1&reset%5Ftoken=' . Mask::TEXT, Mask::url('/a?api_key=1&x=1&reset%5Ftoken=2'));
         Assert::same('/a?token=&b', Mask::url('/a?token=&b'), 'nothing to hide');
+        // An address in an address
+        foreach (['/x?token=abc', '%2Fx%3Ftoken%3Dabc', '%252Fx%253Fa%253D1%2526token%253Dabc', '/x?a=1%26token=abc'] as $next) {
+            Assert::same('/login?next=' . Mask::TEXT . '&b=2', Mask::url("/login?next={$next}&b=2"), $next);
+        }
+        foreach (['/x?page=2', '%2Fx%3Fpage%3D2', '100%25', 'a%', '%2Ftoken%3Dabc', '/x?token='] as $next) {
+            Assert::same("/login?next={$next}&b=2", Mask::url("/login?next={$next}&b=2"), $next);
+        }
     }
 
     /** Runs $work without its log lines among the tests' own. */
