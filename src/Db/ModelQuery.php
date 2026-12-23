@@ -294,12 +294,12 @@ final class ModelQuery
         }
         $col = ($this->modelClass)::deletedAtColumn();
         if ($this->onlyTrashed) {
-            return $this->query->whereNotNull($col);
+            return $this->query->together()->whereNotNull($col);
         }
         if ($this->includeTrashed) {
             return $this->query;
         }
-        return $this->query->whereNull($col);
+        return $this->query->together()->whereNull($col);
     }
 
     /** @param list<TModel> $models */

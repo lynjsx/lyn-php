@@ -137,6 +137,23 @@ final class Query
         return $clone;
     }
 
+    /**
+     * The same conditions as one group in brackets, so that what is added next holds for all of them:
+     * `a OR b AND deleted_at IS NULL` also finds deleted rows with a.
+     *
+     * @internal
+     */
+    public function together(): self
+    {
+        if (!$this->hasOr) {
+            return $this;
+        }
+        [$sql, $bindings] = $this->compileWheres();
+        $clone = clone $this;
+        $clone->wheres = [['bool' => 'AND', 'sql' => '(' . $sql . ')', 'bindings' => $bindings]];
+        return $clone;
+    }
+
     public function orWhere(string|Closure $column, mixed $operator = null, mixed $value = null): self
     {
         if (func_num_args() === 2 && is_string($column)) {

@@ -89,6 +89,12 @@ final class BulkWriteTest
         Assert::same(2, $rows()->whereNotNull('deleted_at')->count(), 'both are marked');
         Assert::same(2, BulkRow::onlyTrashed()->forceDelete(), 'emptying the trash takes the two rows in it');
         Assert::same(1, Db::table('bulk_rows')->where('kind', 'b')->count(), 'and leaves the others');
+        // An OR stays inside the scope: `a OR b AND deleted_at IS NOT NULL` would take rows that aren't in the trash
+        Db::table('bulk_rows')->insert([['kind' => 'c', 'deleted_at' => null], ['kind' => 'd', 'deleted_at' => '2026-01-01 00:00:00']]);
+        $either = static fn (ModelQuery $q): ModelQuery => $q->where('kind', 'c')->orWhere('kind', 'd');
+        Assert::same(1, $either(BulkRow::query())->count(), 'the deleted row stays out of an OR');
+        Assert::same(1, $either(BulkRow::onlyTrashed())->forceDelete(), 'only the one in the trash');
+        Assert::same(1, Db::table('bulk_rows')->where('kind', 'c')->count(), 'the other one is still there');
     }
 
     /** @param callable(): int $write */
