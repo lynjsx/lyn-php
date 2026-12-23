@@ -124,7 +124,7 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
   `session_start()` then share one session:
 
   ```php
-  // bootstrap.php
+  // app/boot.php
   session_name('shop');                                        // the cookie's name (PHP's own is PHPSESSID)
   session_set_cookie_params(['lifetime' => 30 * 24 * 3600]);   // the browser keeps it for 30 days
   ```
