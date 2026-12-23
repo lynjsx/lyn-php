@@ -43,6 +43,10 @@ final class SqlProcess
         if (Db::driver($connection) !== 'sqlite' || !function_exists('proc_open')) {
             return null;
         }
+        // Out of WAL mode is only possible while nobody else has the file open, and the app's connection has
+        if ($write && preg_match('/^(?:\s|--[^\n]*\n|\/\*.*?\*\/)*PRAGMA\b.*\bjournal_mode\b/is', $sql) === 1) {
+            return null;
+        }
         $pdo = Db::pdo($connection);
         $files = self::files($pdo);
         if ($files === null || !self::canRunElsewhere($pdo, $write)) {
@@ -56,7 +60,7 @@ final class SqlProcess
             }
         }
         $mark = "\n" . bin2hex(random_bytes(12)) . "\n"; // php may print something of its own first
-        return self::answer(self::start(serialize([$sql, $write, $keep, $files, $settings, $mark])), $mark);
+        return self::answer(self::start(serialize([$sql, $write, $keep, $files, $settings, $mark, (string) ini_get('open_basedir')])), $mark);
     }
 
     /** @return ?array<string, string> the file of each database of the connection by its name; null when one has none */
@@ -160,7 +164,10 @@ final class SqlProcess
     public static function main(int $seconds): void
     {
         set_time_limit($seconds);
-        [$sql, $write, $keep, $files, $settings, $mark] = unserialize((string) stream_get_contents(STDIN), ['allowed_classes' => false]);
+        [$sql, $write, $keep, $files, $settings, $mark, $folders] = unserialize((string) stream_get_contents(STDIN), ['allowed_classes' => false]);
+        if ((string) ini_get('open_basedir') !== $folders && ini_set('open_basedir', $folders) === false) {
+            return; // (one given to the server alone holds for ATTACH too)
+        }
         try {
             $pdo = new PDO('sqlite:' . $files['main'], null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION, PDO::ATTR_TIMEOUT => 5]);
             foreach (array_diff_key($files, ['main' => '']) as $name => $file) {

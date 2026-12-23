@@ -30,7 +30,7 @@ final class StudioActionsTest
     /** @var list<string> a test each */
     public const CASES = [
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'aDatabaseThatIsDown', 'queriesKeepTheirCount',
-        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'anEndlessStatement', 'statementsInAProcessOfTheirOwn', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
+        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'anEndlessStatement', 'statementsInAProcessOfTheirOwn', 'aStatementStaysInTheServersFolders', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
         'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents', 'exportByAnotherCase',
         'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites', 'refusalsAreMasked',
     ];
@@ -382,6 +382,11 @@ final class StudioActionsTest
             Assert::same(false, Db::inTransaction());
         }
         Assert::same(500, $write('COMMIT')['status'], 'none is open');
+        // Another process can't take the file out of WAL mode while the app has it open
+        foreach (['WAL', 'DELETE'] as $mode) {
+            Assert::same(200, ($a = $write("/* as a server */ PRAGMA journal_mode = {$mode}"))['status'], $a['error'] ?? '');
+            Assert::same([['journal_mode' => strtolower($mode)]], $read('PRAGMA journal_mode'));
+        }
         // Only the app's connection has its functions, its transaction and its temporary tables
         @$pdo->sqliteCreateFunction('twice', static fn (int $n): int => $n * 2, 1);
         Assert::same(false, $elsewhere('SELECT twice(4) AS n'));
@@ -409,6 +414,26 @@ final class StudioActionsTest
         Assert::same(false, $elsewhere('SELECT 1'));
         Assert::same(422, $write('BEGIN')['status'], 'in memory too');
         Assert::same(false, Db::inTransaction());
+    }
+
+    /** An open_basedir that only the server has (php -d, or a pool's php_admin_value) holds for the statement too */
+    private function aStatementStaysInTheServersFolders(): void
+    {
+        $outside = $this->dir . '/outside.sqlite';
+        (new \PDO('sqlite:' . $outside))->exec('CREATE TABLE secrets (s); INSERT INTO secrets VALUES (42)');
+        mkdir($this->dir . '/inside');
+        $code = 'error_reporting(E_ALL & ~E_DEPRECATED); require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register();
+            \Lyn\Db\Db::connect("sqlite:" . $argv[2] . "/inside/shop.sqlite");
+            $said = [];
+            foreach (["CREATE TABLE t (i)", "ATTACH DATABASE \'" . $argv[2] . "/outside.sqlite\' AS o"] as $sql) {
+                try { $said[] = \Lyn\Dev\SqlProcess::run($sql, true, 0) !== null; } catch (\PDOException $e) { $said[] = $e->getMessage(); }
+            }
+            echo json_encode($said);';
+        $php = [Assert::php(), '-d', 'open_basedir=' . implode(PATH_SEPARATOR, [dirname(__DIR__), $this->dir . '/inside', '/dev']), '-d', 'sys_temp_dir=' . $this->dir . '/inside'];
+        exec(implode(' ', array_map(escapeshellarg(...), [...$php, '-r', $code, '--', dirname(__DIR__), $this->dir])) . ' 2>&1', $out);
+        $said = json_decode((string) end($out), true);
+        // (the second one isn't run there: the app's own connection refuses it)
+        Assert::same([true, false], $said, implode("\n", $out));
     }
 
     // ------------------------------------------------------------------------------------------ accounts
