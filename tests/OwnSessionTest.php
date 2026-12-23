@@ -237,7 +237,7 @@ final class OwnSessionTest
     private function testASessionTheAppCloses(): void
     {
         $calls = '';
-        foreach (['keep("a")', 'drop()', 'note()', 'say("a")', 'heard()', 'token()', 'valid("a")', 'enter(1)', 'leave()', 'me()', 'stays()'] as $call) {
+        foreach (['keep("a")', 'drop()', 'note()', 'say("a")', 'heard()', 'token()', 'valid("a")', 'enter(1)', 'leave()', 'me()', 'stays()', 'broken()'] as $call) {
             $calls .= "<p onClick={() => \$x = {$call}}>{\$x}</p>\n";
         }
         $dir = $this->app(['ui/Pages/Index.lyn' => <<<'PHP'
@@ -268,6 +268,16 @@ final class OwnSessionTest
             function enter(int $id): bool { readAndClose(); Auth::login(['id' => $id, 'name' => 'Ada']); return isFree(); }
             function leave(): bool { readAndClose(); Auth::logout(); return isFree(); }
             function stays(): bool { Session::put('note', 'open'); return !isFree(); }
+            /** Where sessions are kept is gone: a sign-in writes several times */
+            function broken(): ?int
+            {
+                ini_set('session.save_path', __DIR__ . '/gone');
+                ini_set('display_errors', '0'); // (PHP's warnings: in the log only)
+                Auth::login(7);
+                Auth::logout();
+                Auth::login(8);
+                return Auth::id();
+            }
             function me(): int|string|null { return Auth::id(); }
 
             #[Route('/late')]
@@ -313,7 +323,9 @@ final class OwnSessionTest
         [$token, $free] = $ask('token');
         Assert::same([true, true], [$free, $ask('valid', $token)], "a form's token counts when the form comes back");
 
-        Assert::same([true, 7], [$ask('enter', 7), $ask('me')], 'signing in lasts');
+        [$free, $cookies] = $this->call($port, 'Own\Ui\Pages\enter', [7], $jar);
+        Assert::same([true, 7], [$free, $ask('me')], 'signing in lasts');
+        Assert::same(1, count($cookies), 'one cookie for it: ' . implode(' | ', $cookies));
         $id = $jar['PHPSESSID'];
         Assert::same([true, null], [$ask('leave'), $ask('me')], 'and so does signing out');
         Assert::true($jar['PHPSESSID'] !== $id, 'with a new id');
@@ -330,6 +342,10 @@ final class OwnSessionTest
         Assert::contains('still reads: tea, Hello', $text, 'what it held can still be read');
         Assert::same('tea', $ask('note'), 'and is as it was');
         Assert::notContains('session_', (string) file_get_contents($log), 'PHP has nothing to say about it');
+
+        // A session that PHP couldn't open wasn't closed by the app: the writes don't try again, each waiting for it
+        Assert::same(8, $ask('broken'), 'what this request knows of');
+        Assert::same(1, substr_count((string) file_get_contents($log), 'Failed to read session data'), (string) file_get_contents($log));
     }
 
     /** The same states one after the other in one process, with a session PHP itself opened (coverage counts these) */
