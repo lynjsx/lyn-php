@@ -712,7 +712,7 @@ already are.
   characters, cut with `…`; 8 MiB in all, the sizes of the files; 24 hours. The oldest go first, when a mail is added
   and when the list is read.
 - Keeping never changes sending, nor delays a task: when it fails (a read-only folder), the mail goes out (or fails) as
-  before and the app doesn't notice; a lock is tried for at most 100 ms; a file that can't be read is replaced. A mail
+  before and the app doesn't notice; a lock is tried for at most half a second; a file that can't be read is replaced. A mail
   or an error of many megabytes is cut before it is checked or masked: running out of memory after the mail went out
   would send its job again. The dev server deletes mails older than 24 hours when it starts.
 - Nothing of a mail or an event goes to a log, the profiler or another store because of Studio. Studio's own requests

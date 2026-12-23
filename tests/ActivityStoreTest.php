@@ -328,7 +328,7 @@ final class ActivityStoreTest
         $store = new ActivityStore($this->dir);
         $store->renew();
         $keys = array_map(sha1(...), array_map(strval(...), range(0, 7)));
-        // (each until its run is noted: on a busy computer a lock can take longer than the tenth of a second it is waited for)
+        // (each until its run is noted: on a busy computer a lock can take longer than the half a second it is waited for)
         $this->together(8, '
             $keys = array_map(sha1(...), array_map(strval(...), range(0, 7)));
             for ($i = 0; $i < 5 || ($i < 200 && !isset($store->runs()[$keys[$n]]["last"])); $i++) { $run = $store->runStarted($keys[$n]); $store->runEnded($run, "ran", $i, null, $keys); }');
@@ -337,12 +337,19 @@ final class ActivityStoreTest
         foreach ($keys as $key) {
             Assert::same([false, 'ran'], [$runs[$key]['running'], $runs[$key]['last']['status']]);
         }
+        // Held for a fifth of a second, as on a busy computer: it is waited for
+        file_put_contents($this->dir . '/holds.php', '<?php $lock = fopen($argv[1], "c"); flock($lock, LOCK_EX); echo "held\n"; usleep(200_000);');
+        $holds = proc_open([Assert::php(), $this->dir . '/holds.php', $this->dir . '/studio/schedule.lock'], [1 => ['pipe', 'w']], $pipes);
+        Assert::contains('held', (string) fgets($pipes[1]));
+        $store->runEnded($store->runStarted($keys[1]), 'failed', 1, 'late', $keys);
+        Assert::same('late', $store->runs()[$keys[1]]['last']['error']);
+        proc_close($holds);
         // Held for good by one that hangs: the task isn't held up, and what it did isn't noted
         $lock = fopen($this->dir . '/studio/schedule.lock', 'c');
         flock($lock, LOCK_EX);
         $start = microtime(true);
         $store->runEnded($store->runStarted($keys[0]), 'failed', 1, 'x', $keys);
-        Assert::true(microtime(true) - $start < 1, 'a tenth of a second at most');
+        Assert::true(microtime(true) - $start < 2, 'half a second at most');
         Assert::same('ran', $store->runs()[$keys[0]]['last']['status']);
         fclose($lock);
     }

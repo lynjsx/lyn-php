@@ -23,7 +23,7 @@ use Throwable;
  *    a folder copied to a server would go on collecting mail there;
  *  - the process is a web server or one of the `lyn` commands (keepIn()), not a test run.
  *
- * Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than 100 ms.
+ * Keeping never changes what the app does: every failure here is silent, and no lock is waited for longer than half a second.
  *
  * @internal
  */
@@ -290,10 +290,12 @@ final class ActivityStore
             return;
         }
         @chmod($this->dir . '/schedule.lock', 0600);
-        for ($tries = 0; !flock($lock, LOCK_EX | LOCK_NB); $tries++) {
-            if ($tries === 20) {
+        // By the clock: half a second is enough on a busy computer too, and the task isn't held up for longer
+        $till = hrtime(true) + 500_000_000;
+        while (!flock($lock, LOCK_EX | LOCK_NB)) {
+            if (hrtime(true) >= $till) {
                 fclose($lock);
-                return; // the task isn't held up for this
+                return;
             }
             usleep(5_000);
         }
