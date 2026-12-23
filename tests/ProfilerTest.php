@@ -314,15 +314,16 @@ final class ProfilerTest
         foreach (["SELECT 1 # it's\n WHERE a = ?", 'SELECT 1 WHERE $x$ = $y$ AND a = ?'] as $sql) {
             Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($sql, 1), 'columns'), $sql);
         }
-        // Many values; and a statement that is too long to be read
-        $many = \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . implode(', ', array_fill(0, 5_000, '(?, ?)')) . " -- '" . str_repeat('x', 50_000), 10_000);
-        Assert::same([10_000, ['a'], ['secret']], [count($many), $many[9_998]['columns'], $many[9_999]['columns']]);
+        // Many values, in long statements. (Under tests/coverage.php, phpdbg notes every step it runs: gigabytes for these, so
+        // they are short there.)
+        $measured = PHP_SAPI !== 'phpdbg';
+        $rows = $measured ? 5_000 : 100;
+        $many = \Lyn\Dev\SqlPlaceholders::columns('INSERT INTO t (a, secret) VALUES ' . implode(', ', array_fill(0, $rows, '(?, ?)')) . " -- '" . str_repeat('x', 50_000), 2 * $rows);
+        Assert::same([2 * $rows, ['a'], ['secret']], [count($many), $many[2 * $rows - 2]['columns'], $many[2 * $rows - 1]['columns']]);
         foreach (["it''s ", "\\'"] as $part) {
             Assert::same([['secret']], array_column(\Lyn\Dev\SqlPlaceholders::columns("UPDATE t SET a = '" . str_repeat($part, 30_000) . "', secret = ?", 1), 'columns'));
         }
         // As many values as SQLite takes are read in a few megabytes: the request has its own work to do with the rest.
-        // (Under tests/coverage.php, phpdbg notes every step it runs: gigabytes for these, so they are short there.)
-        $measured = PHP_SAPI !== 'phpdbg';
         $rows = $measured ? 16_383 : 100;
         memory_reset_peak_usage();
         $before = memory_get_usage();
@@ -330,15 +331,15 @@ final class ProfilerTest
         $used = memory_get_peak_usage() - $before;
         Assert::true(!$measured || $used < 24 * 1024 * 1024, "{$used} bytes");
         // Brackets that nobody closes: nothing is known then
-        $length = $measured ? 190_000 : 5_000;
+        $length = $measured ? 190_000 : 600;
         foreach (['(' => '(', 'VALUES (' => '(', 'CASE ' => 'CASE ', 'x' => '[x'] as $start => $part) {
-            Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($start . str_repeat($part, intdiv($length, strlen($part))) . ' ?', 1), 'columns'), $part);
+            Assert::same([['?']], array_column(\Lyn\Dev\SqlPlaceholders::columns($start . str_repeat($part, $measured ? intdiv($length, strlen($part)) : 600) . ' ?', 1), 'columns'), $part);
         }
         // Nor do these take long: a request waits for them
         $names = implode(',', array_map(static fn (int $i): string => "b{$i}=?", range(1, $measured ? 20_000 : 200)));
         foreach ([
             '(' => '', 'CASE ' => '', '[x' => '', '? ' => '', '? a ' => '', ':a' => '', 'INSERT(' => '', 'INSERT(a ' => '', 'REPLACE(a,' => '', 'INSERT INTO t OUTPUT a ' => '', '$a ' => '', '(?)' => '',
-            'VALUES (?),' => '', '(VALUES (?)) AS s (a) ' => '', 'CASE a WHEN ? END ' => '', 'UNION SELECT ?, ? ' => 'INSERT INTO t (a, b) SELECT 1, 2 ', '?,' => str_repeat('a = (', 490), 'b' => str_repeat('? ', 40_000),
+            'VALUES (?),' => '', '(VALUES (?)) AS s (a) ' => '', 'CASE a WHEN ? END ' => '', 'UNION SELECT ?, ? ' => 'INSERT INTO t (a, b) SELECT 1, 2 ', '?,' => str_repeat('a = (', 490), 'b' => str_repeat('? ', $measured ? 40_000 : 100),
         ] as $part => $start) {
             self::soon($start . str_repeat($part, intdiv($length, strlen($part))), $measured);
         }
