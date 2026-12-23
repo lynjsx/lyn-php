@@ -30,7 +30,7 @@ final class StudioActionsTest
     /** @var list<string> a test each */
     public const CASES = [
         'oddTableNames', 'aTableThatCannotBeRead', 'valuesThatAreNotText', 'pagesOfRows', 'withoutADatabase', 'aDatabaseThatIsDown', 'queriesKeepTheirCount',
-        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'anEndlessStatement', 'statementsInAProcessOfTheirOwn', 'aStatementStaysInTheServersFolders', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
+        'aReadLeavesTheConnectionAsItWas', 'aReadThatEndsTheScript', 'anEndlessStatement', 'statementsInAProcessOfTheirOwn', 'whatTheProcessSays', 'aStatementStaysInTheServersFolders', 'impersonatingNobody', 'impersonatorWithEveryStore', 'accountsWithTwoIdColumns',
         'errorsOfJobsAreMasked', 'jobIdsComeBackAsTheyWere', 'sameJobTwice', 'bodiesOfTheWrongShape', 'exportWithTheProjectsComponents', 'exportByAnotherCase',
         'migratingTwiceAtOnce', 'readOnlyProject', 'aCacheThatFails', 'callsFromOtherSites', 'refusalsAreMasked',
     ];
@@ -414,6 +414,36 @@ final class StudioActionsTest
         Assert::same(false, $elsewhere('SELECT 1'));
         Assert::same(422, $write('BEGIN')['status'], 'in memory too');
         Assert::same(false, Db::inTransaction());
+    }
+
+    /** The process itself, started so that the coverage counts it: what it answers, and when it leaves the statement to the app. */
+    private function whatTheProcessSays(): void
+    {
+        $file = $this->dir . "/the 'shop'.sqlite";
+        $two = $this->dir . '/two.sqlite';
+        (new \PDO('sqlite:' . $file))->exec('CREATE TABLE t (id INTEGER PRIMARY KEY, v); INSERT INTO t VALUES (1, 1.5), (2, NULL), (3, 9223372036854775807)');
+        (new \PDO('sqlite:' . $two))->exec('CREATE TABLE other (n); INSERT INTO other VALUES (7)');
+        $script = $this->dir . '/process.php';
+        file_put_contents($script, '<?php require ' . var_export(dirname(__DIR__) . '/src/Dev/SqlProcess.php', true) . '; \Lyn\Dev\SqlProcess::main(20);');
+        // The answer; false when it was stopped before the statement was to run
+        $say = function (string $sql, bool $write = false, array $files = [], array $settings = ['foreign_keys' => 1], ?string $folders = null) use ($file, $script): mixed {
+            $in = $this->dir . '/request';
+            file_put_contents($in, serialize([$sql, $write, 2, $files + ['main' => $file], $settings, "\nMARK\n", $folders ?? (string) ini_get('open_basedir')]));
+            $parts = explode("\nMARK\n", (string) shell_exec(Assert::phpCommand() . ' ' . escapeshellarg($script) . ' < ' . escapeshellarg($in)));
+            return isset($parts[2]) ? unserialize($parts[2]) : isset($parts[1]);
+        };
+        Assert::same(['rows' => [['v' => 1.5], ['v' => null]], 'count' => 3, 'open' => false], $say('SELECT v FROM t ORDER BY id'), 'the first two, and how many there are');
+        Assert::same(['rows' => [], 'count' => 3, 'open' => false], $say('UPDATE t SET v = 0', true));
+        Assert::same(true, $say('BEGIN', true)['open']);
+        Assert::contains('readonly', $say('DELETE FROM t')['error'][0]);
+        Assert::same([1, 'UNIQUE'], [preg_match('/UNIQUE/', $said = $say('INSERT INTO t VALUES (1, 1)', true)['error'][0], $m), $m[0] ?? $said]);
+        Assert::same([['n' => 7]], $say('SELECT n FROM "the ""second""".other', false, ['the "second"' => $two])['rows']);
+        // Nothing was run: a table that isn't there, a file that can't be opened
+        Assert::same(false, $say('SELECT * FROM nothing_here'));
+        Assert::same(false, $say('SELECT 1', false, ['main' => $this->dir . '/no folder/x.sqlite']));
+        // The server's own folders hold here as well: this one lets it open neither the file nor another
+        Assert::same(false, $say('SELECT 1', false, [], [], $this->dir . '/inside'));
+        Assert::same(3, (int) (new \PDO('sqlite:' . $file))->query('SELECT count(*) FROM t WHERE v = 0')->fetchColumn(), 'only the update was kept');
     }
 
     /** An open_basedir that only the server has (php -d, or a pool's php_admin_value) holds for the statement too */
