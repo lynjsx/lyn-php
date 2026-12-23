@@ -226,6 +226,9 @@ final class StudioActionsTest
         foreach (['routes', 'graph', 'middlewares', 'cache', 'profiler', 'diagnostics', 'services', 'db/connections'] as $action) {
             Assert::same(200, $this->ask($action)['status'], $action);
         }
+        $catalog = $this->ask('ui/catalog');
+        Assert::same([200, []], [$catalog['status'], $catalog['tables'] ?? null], 'components can be added without it');
+        Assert::true($catalog['catalog'] !== []);
         // It is asked again: a server that is back is used
         unlink($this->dir . '/lyn.json');
         mkdir($this->dir . '/lyn.json');

@@ -135,7 +135,10 @@ final class TaskRuns
      */
     private static function collect(string $file, bool $running): mixed
     {
-        $handle = fopen($file, 'r+');
+        $handle = @fopen($file, 'r+');
+        if ($handle === false) {
+            return null; // the task cleared the folder for temporary files
+        }
         flock($handle, LOCK_EX);
         $said = json_decode((string) stream_get_contents($handle), true);
         $unread = $running && isset($said['id']);

@@ -1072,9 +1072,12 @@ final class Studio
             ];
         }
 
-        $tables = Db::hasConnection()
-            ? array_values(array_filter(Schema::tables(), static fn (string $t): bool => !str_starts_with($t, '_lyn_')))
-            : [];
+        try { // (the names are only suggestions for a page of rows: components can be added with the database down)
+            $tables = Db::hasConnection() ? Schema::tables() : [];
+        } catch (Throwable) {
+            $tables = [];
+        }
+        $tables = array_values(array_filter($tables, static fn (string $t): bool => !str_starts_with($t, '_lyn_')));
 
         $projectFiles = [];
         foreach ($this->project->files() as $abs) {

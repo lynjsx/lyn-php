@@ -573,11 +573,13 @@ final class StudioActivityTest
             Schedule::call(function () { \$x = null; \$x->go(); }, 'error');
             Schedule::call(function () { ini_set('display_errors', '0'); ini_set('log_errors', '0'); ini_set('memory_limit', '20M'); \$a = []; while (true) { \$a[] = str_repeat('x', 1000000); } }, 'memory');
             Schedule::call(function () { posix_kill(getmypid(), SIGKILL); }, 'killed');
+            Schedule::call(function () { unlink(substr(end(\$_SERVER['argv']), strlen('--studio='))); }, 'clears the temporary files');
         ");
         file_put_contents($this->dir . '/app/broken-syntax.php', '<?php function (');
         $says = [
             '0:quits' => 'The task ended its process (exit code 4)', '1:quits well' => 'The task ended its process (exit code 0)', '2:syntax' => null, '3:error' => 'Call to a member function go() on null',
             '4:memory' => 'The task ended its process (exit code 255)', '5:killed' => 'The task ended its process (signal 9)',
+            '6:clears the temporary files' => 'The task ended its process (exit code 0)', // (its result was in one)
         ];
         foreach ($says as $id => $error) {
             if ($id === '5:killed' && !function_exists('posix_kill')) {
@@ -780,6 +782,8 @@ final class StudioActivityTest
         unlink($file);
         TaskRuns::child($this->project, $file, TaskRuns::take($file));
         Assert::true(!file_exists($file), 'Studio stopped waiting and deleted it: it isn\'t made again');
+        file_put_contents($file, '{"id":"0:late","alone":true}');
+        Assert::same(['0:late', false], [TaskRuns::take($file), file_exists($file)], 'nobody waits any more: who reads it deletes it');
         // In this process, as the command does it
         Schedule::call(static fn () => throw new RuntimeException("\xff"), 'bytes');
         Schedule::call(static fn (): int => 1, 'fine')->withoutOverlapping();

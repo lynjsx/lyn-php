@@ -423,6 +423,7 @@ final class ActivityStoreTest
             '{"url":"app:s3cret@host"}' => "{\"url\":\"{$m}@host\"}",
             '{"id":7,"url":"app:S3cr/et@1@host"}' => "{\"id\":7,\"url\":\"{$m}@host\"}",
             '{"id":7,"url":":S3cr@host"}' => "{\"id\":7,\"url\":\"{$m}@host\"}",
+            '{\\"id\\":7,\\"url\\":\\":S3cr@host\\"}' => "{\\\"id\\\":7,\\\"url\\\":\\\"{$m}@host\\\"}",
             'app:S3cr/et@1@host' => "{$m}@host",
             'corp\\:S3cr@host' => "{$m}@host",
             'to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b' => 'to: ann@x.example, npm:@scope/x, @1:2, 12:30 @ home, a:b',
