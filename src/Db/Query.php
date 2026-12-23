@@ -476,6 +476,7 @@ final class Query
      */
     public function update(array $data): int
     {
+        $this->onlyWheres('update');
         if ($data === []) {
             return 0;
         }
@@ -503,6 +504,7 @@ final class Query
 
     public function increment(string $column, int|float $amount = 1): int
     {
+        $this->onlyWheres('increment');
         $qCol = Db::quoteIdentifier($column, $this->connection);
         [$whereSql, $whereBindings] = $this->compileWheres();
         $sql = 'UPDATE ' . $this->from() . " SET {$qCol} = {$qCol} + ?";
@@ -522,11 +524,13 @@ final class Query
 
     public function decrement(string $column, int|float $amount = 1): int
     {
+        $this->onlyWheres('decrement');
         return $this->increment($column, -$amount);
     }
 
     public function delete(): int
     {
+        $this->onlyWheres('delete');
         [$whereSql, $whereBindings] = $this->compileWheres();
         $sql = 'DELETE FROM ' . $this->from();
         if ($whereSql !== '') {
@@ -688,6 +692,25 @@ final class Query
             $sql .= " {$j['type']} JOIN {$j['table']} ON {$j['first']} {$j['op']} {$j['second']}";
         }
         return $sql;
+    }
+
+    /**
+     * An UPDATE or DELETE has only the where conditions: a limit, offset, join or group left out without a word
+     * would change every matching row.
+     */
+    private function onlyWheres(string $method): void
+    {
+        $part = match (true) {
+            $this->joins !== [] => 'join',
+            $this->groups !== [] => 'groupBy',
+            $this->limitValue !== null => 'limit',
+            $this->offsetValue !== null => 'offset',
+            default => null,
+        };
+        if ($part !== null) {
+            throw new InvalidArgumentException("{$method}() can't follow {$part}(), which it would leave out: "
+                . "pick the rows first, for example \$ids = \$query->pluck('id'), then whereIn('id', \$ids)->{$method}()");
+        }
     }
 
     /** @return array{0: string, 1: list<mixed>} */
