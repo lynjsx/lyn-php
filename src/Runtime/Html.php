@@ -127,6 +127,9 @@ final class Html
         if ($lowerTag === 'textarea' && array_key_exists('value', $attrs)) {
             $children = [$attrs['value'] === null || $attrs['value'] === false ? '' : $attrs['value']];
             unset($attrs['value']);
+            if (is_string($children[0]) && preg_match('/^[\r\n]/', $children[0]) === 1) {
+                array_unshift($children, "\n"); // browsers leave out the first line break after <textarea>
+            }
         }
         if ($lowerTag === 'select' && array_key_exists('value', $attrs)) {
             $selected = $attrs['value'];
