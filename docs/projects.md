@@ -100,6 +100,12 @@ configured id column, also when the table has another column called `id`.
 condition, in a list row) was empty as soon as the page had loaded. It now keeps its text, also what a visitor typed
 before the page's JavaScript ran, and a form's reset brings the text back. A value that starts with a line break keeps it.
 
+**Text typed before the page has started (lyn-php 0.14).** What a visitor typed or chose in an `<input>` (also a checkbox
+or a radio button) or a `<textarea>` before the page's JavaScript ran, or what the browser filled in after a reload, now
+stays in markup that the browser re-renders, when the server wrote the field for the value the state has. The state
+doesn't know it until an event reports it: the first handler that runs gets it from `$ev->target`, and a re-render of that
+markup before then shows the state again. A `<select>` shows the state from the start.
+
 **While you develop (lyn-php 0.14).** Studio's new **Activity** tab shows sent mail and scheduled tasks, so in
 development the last 50 mails and each task's last run are kept for a day in `.lyn-cache/studio`; in production nothing is
 ([what is kept](studio.md#what-is-kept-for-these-pages)). `lyn serve` ends with a message when its port is taken. Two processes that migrate the same folder on one machine no longer run a migration
