@@ -424,6 +424,16 @@ final class StudioActivityTest
             $sorted = $ids;
             rsort($sorted);
             Assert::same($sorted, $ids);
+            // Redis without its data: the next event is still newer than the last one an open page has seen
+            $last = Live::latestCursor();
+            (new \Lyn\Redis\Connection($dsn))->cmd(['DEL', "{$prefix}:seq"]);
+            (new \Lyn\Redis\Connection($dsn))->cmd(['DEL', "{$prefix}:ch:c1"]);
+            Assert::same(0, Live::latestCursor());
+            self::until(static fn (): bool => (int) (microtime(true) * 1000) > $last, 'the clock is past the last number');
+            $next = Live::publish('c1', ['n' => 1]);
+            Assert::true($next > $last, "{$next} after {$last}");
+            $new = Live::since(['c1', 'busy'], $last);
+            Assert::same([$next, [$next]], [$new['cursor'], array_column($new['events'], 'id')]);
             // Another app's channels on the same server aren't in the list
             Assert::same([], (new RedisTransport($dsn, 'lyn[test]*'))->recent(5)['channels']);
             for ($i = 0; $i < 1000; $i++) {

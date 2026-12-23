@@ -204,7 +204,7 @@ final class LiveQueueScheduleCoverageTest
         $dead = new RedisTransport("redis://127.0.0.1:{$deadPort}/0");
         Assert::throws(static fn () => $dead->latestCursor(), 'Redis connection failed');
 
-        // Start a tiny PHP loopback RESP server supporting AUTH (1 & 2 arg), SELECT, INCR, ZADD, ZREMRANGEBYRANK, EXPIRE, PUBLISH, ZRANGEBYSCORE, GET
+        // Start a tiny PHP loopback RESP server supporting AUTH (1 & 2 arg), SELECT, the script that publishes, ZRANGEBYSCORE, GET
         $srvDir = $this->tempDir();
         $srvScript = "{$srvDir}/redis_mock.php";
         $port = HmrBinary::freePort();
@@ -231,10 +231,11 @@ final class LiveQueueScheduleCoverageTest
                         \$args[] = \$val;
                     }
                     \$cmd = strtoupper(\$args[0] ?? '');
-                    if (\$cmd === 'AUTH' || \$cmd === 'SELECT' || \$cmd === 'ZREMRANGEBYRANK' || \$cmd === 'EXPIRE' || \$cmd === 'PUBLISH') {
+                    if (\$cmd === 'AUTH' || \$cmd === 'SELECT') {
                         fwrite(\$conn, "+OK\\r\\n");
-                    } elseif (\$cmd === 'INCR') {
-                        \$seq++;
+                    } elseif (\$cmd === 'EVAL') {
+                        \$seq = max(\$seq + 1, (int) \$args[9]);
+                        \$zsets[\$args[4]][] = '{"id":' . \$seq . ',' . substr(\$args[6], 1);
                         fwrite(\$conn, ":\$seq\\r\\n");
                     } elseif (\$cmd === 'GET') {
                         if (str_contains((string) (\$args[1] ?? ''), 'eof_bulk')) {
@@ -247,9 +248,6 @@ final class LiveQueueScheduleCoverageTest
                             \$v = (string) \$seq;
                             fwrite(\$conn, "\$" . strlen(\$v) . "\\r\\n\$v\\r\\n");
                         }
-                    } elseif (\$cmd === 'ZADD') {
-                        \$zsets[\$args[1]][] = \$args[3];
-                        fwrite(\$conn, ":1\\r\\n");
                     } elseif (\$cmd === 'ZRANGEBYSCORE') {
                         \$items = \$zsets[\$args[1]] ?? [];
                         \$out = '*' . count(\$items) . "\\r\\n";
@@ -273,15 +271,15 @@ final class LiveQueueScheduleCoverageTest
             $r1 = new RedisTransport("redis://alice:secret@127.0.0.1:{$port}/2", prefix: 't1');
             $r1->publish('room', 'msg', ['n' => 1]);
             $r1->publish('room', 'msg', ['n' => 2]);
-            $r1->publish('room', 'msg', ['n' => 3]);
+            $last = $r1->publish('room', 'msg', ['n' => 3]);
             $since = $r1->since(['room'], 0, 2);
             Assert::same(2, count($since['events']));
-            Assert::same(3, $r1->latestCursor());
+            Assert::same($last, $r1->latestCursor());
             $r1 = null;
 
             // With password-only AUTH (no username)
             $r2 = new RedisTransport("redis://:onlypass@127.0.0.1:{$port}/1", prefix: 't2');
-            Assert::same(3, $r2->latestCursor());
+            Assert::same($last, $r2->latestCursor());
             $r2 = null;
 
             // Nil bulk response (`$-1`) -> latestCursor returns 0 & bulk EOF error

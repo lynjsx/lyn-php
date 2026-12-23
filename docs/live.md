@@ -224,7 +224,9 @@ Live::useRedis(
 )->withHub('https://push.example.com', env('LIVE_HUB_SECRET'));
 ```
 
-Every `Live::publish()` writes to a capped sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK`) AND broadcasts on Redis `PUBLISH <prefix>:pubsub:<channel>` so external WebSocket/SSE gateways fan out immediately.
+Every `Live::publish()` writes to a capped sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK`) AND broadcasts on Redis `PUBLISH <prefix>:pubsub:<channel>` so external WebSocket/SSE gateways fan out immediately. It does so in one step, with a script: a Redis user whose rights are limited (ACL) needs `+eval`.
+
+Events are numbered from the clock's milliseconds up, so pages that are open keep updating when Redis has lost its data.
 
 ### Mercure Hub Transport (Caddy / FrankenPHP / Mercure)
 

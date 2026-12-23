@@ -107,11 +107,30 @@ while (true) {
                 }
                 return '*' . count($out) . "\r\n" . implode('', array_map($bulk, $out));
             })(),
+            // (from "(score" to the end, as Live asks for what came after an event)
+            'ZRANGEBYSCORE' => (static function () use ($data, $key, $args, $bulk): string {
+                $after = (int) ltrim($args[2], '(');
+                $out = array_keys(array_filter($data[$key][0] ?? [], static fn (int $score): bool => $score > $after));
+                $out = array_slice(array_map(strval(...), $out), 0, (int) ($args[6] ?? 50));
+                return '*' . count($out) . "\r\n" . implode('', array_map($bulk, $out));
+            })(),
             'INCR' => (static function () use (&$data, $key): string {
                 $data[$key] = [(string) ((int) ($data[$key][0] ?? 0) + 1), $data[$key][1] ?? null];
                 return ":{$data[$key][0]}\r\n";
             })(),
             'PUBLISH' => ":0\r\n",
+            // Lyn\Live\RedisTransport::PUBLISH, the only script it is asked to run: its steps in PHP
+            'EVAL' => (static function () use (&$data, $args): string {
+                [, , $keys, $counter, $events, , $json, $keep, $seconds, $clock] = $args + array_fill(0, 10, '');
+                if (count($args) !== 10 || $keys !== '3' || !str_contains($args[1], "redis.call('PUBLISH', KEYS[3]")) {
+                    return "-ERR this stand-in knows one script\r\n";
+                }
+                $id = max((int) ($data[$counter][0] ?? 0) + 1, (int) $clock);
+                $data[$counter] = [(string) $id, null];
+                $set = ($data[$events][0] ?? []) + ['{"id":' . $id . ',' . substr($json, 1) => $id];
+                $data[$events] = [array_slice($set, -(int) $keep, null, true), (int) $seconds > 0 ? microtime(true) + (int) $seconds : null];
+                return ":{$id}\r\n";
+            })(),
             default => "-ERR unknown command '{$args[0]}'\r\n",
         });
     }

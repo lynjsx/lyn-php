@@ -62,13 +62,18 @@ final class LiveTransportTest
         $seq = 0;
         $zsets = [];
         $published = [];
-        $fakeRedis = static function (array $cmd) use (&$seq, &$zsets, &$published): mixed {
+        $commands = [];
+        $fakeRedis = static function (array $cmd) use (&$seq, &$zsets, &$published, &$commands): mixed {
+            $commands[] = $cmd;
+            if ($cmd[0] === 'EVAL') {
+                [, , , , $events, $topic, $json, , , $clock] = $cmd;
+                $seq = max($seq + 1, (int) $clock);
+                $zsets[$events][$seq] = $event = '{"id":' . $seq . ',' . substr($json, 1);
+                $published[] = [$topic, $event];
+                return $seq;
+            }
             return match ($cmd[0]) {
-                'INCR' => ++$seq,
                 'GET' => $seq > 0 ? (string) $seq : null,
-                'ZADD' => ($zsets[$cmd[1]][(int) $cmd[2]] = $cmd[3]) ? 1 : 0,
-                'ZREMRANGEBYRANK', 'EXPIRE' => 1,
-                'PUBLISH' => ($published[] = [$cmd[1], $cmd[2]]) ? 1 : 0,
                 'ZRANGEBYSCORE' => array_values(array_filter(
                     $zsets[$cmd[1]] ?? [],
                     static fn (string $_v, int $score): bool => $score > (int) ltrim($cmd[2], '('),
@@ -85,20 +90,35 @@ final class LiveTransportTest
         Assert::same($redis, Live::transport());
         Assert::same(0, Live::latestCursor());
 
+        $before = (int) (microtime(true) * 1000);
         $id1 = Live::publish('orders', ['order' => 101], 'created', now: 1700000001);
         $id2 = Live::publish('chat', ['text' => 'hi'], 'msg', now: 1700000002);
         $id3 = Live::publish('orders', ['order' => 102], 'created', now: 1700000003);
 
-        Assert::same(1, $id1);
-        Assert::same(3, $id3);
-        Assert::same(3, Live::latestCursor());
+        Assert::true($id1 >= $before && $id1 < $before + 60_000, "numbers follow the clock: {$id1}");
+        Assert::true($id1 < $id2 && $id2 < $id3, 'and only go up');
+        Assert::same($id3, Live::latestCursor());
+        Assert::same(['EVAL', RedisTransport::PUBLISH, '3', 'app:live:seq', 'app:live:ch:orders', 'app:live:pubsub:orders',
+            '{"channel":"orders","event":"created","payload":{"order":101},"createdAt":1700000001}', '100', '3600'], array_slice($commands[1], 0, 9),
+            'an event is numbered, stored and announced in one step');
         Assert::same(3, count($published), 'PUBLISH called for every live event');
-        Assert::same('app:live:pubsub:orders', $published[0][0]);
+        Assert::same(['app:live:pubsub:orders', '{"id":' . $id1 . ',"channel":"orders","event":"created","payload":{"order":101},"createdAt":1700000001}'], $published[0]);
 
-        $batch = Live::since(['orders'], afterId: 1);
-        Assert::same(3, $batch['cursor']);
+        $batch = Live::since(['orders'], afterId: $id1);
+        Assert::same($id3, $batch['cursor']);
         Assert::same(1, count($batch['events']));
         Assert::same(['order' => 102], $batch['events'][0]['payload']);
+
+        // Redis lost its data, and a page that is open asks for what came after the last event it saw
+        [$seq, $zsets] = [0, []];
+        usleep(5000);
+        $id4 = Live::publish('orders', ['order' => 103], 'created');
+        $batch = Live::since(['orders'], afterId: $id3);
+        Assert::same([$id4, 1], [$batch['cursor'], count($batch['events'])], 'the next event is newer than what it saw');
+        Assert::same('0', (static function () use (&$commands, $fakeRedis): string {
+            (new RedisTransport('redis://127.0.0.1:6379', 'x', 10, -1, 1.0, $fakeRedis))->publish('a', 'b');
+            return end($commands)[8];
+        })(), 'no limit in time');
 
         $hub = Live::hubConnectionFor(['orders']);
         Assert::same('https://push.example.com', $hub['hub'] ?? null);

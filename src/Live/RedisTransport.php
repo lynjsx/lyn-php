@@ -13,13 +13,39 @@ use RuntimeException;
  * Zero-dependency pure-PHP Redis transport for `Lyn\Live\Live` (no `ext-redis` required).
  *
  * Uses raw RESP2 over `stream_socket_client` (TCP or Unix socket):
- * - Monotonic cursor via `INCR <prefix>:seq`
+ * - Monotonic cursor via `INCR <prefix>:seq`, never below the clock's milliseconds
  * - Instant fan-out via `PUBLISH <prefix>:pubsub:<channel> <json>` (for external SSE/WS gateways)
  * - Rolling per-channel sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK` + `EXPIRE`) so `since()`
  *   serves cursor polling with O(log N) Redis reads and zero SQL database queries.
+ * An event is published with one `EVAL`, so that nobody sees half of it.
  */
 final class RedisTransport implements TransportInterface, Listing
 {
+    /**
+     * Numbers an event and stores it in one step. In several, a page that asks in between could get a later event
+     * first, and would then never ask for this one. The number is at least the clock's milliseconds: when Redis has
+     * lost its data (a restart without a saved file, FLUSHALL), pages that are open ask for what came after the last
+     * number they saw, and numbers from 1 again would be older than that.
+     *
+     * KEYS: the counter, the channel's events, its Pub/Sub channel. ARGV: the event as JSON without its id, how many
+     * events the channel keeps, for how many seconds (0: for good), the clock.
+     */
+    public const PUBLISH = <<<'LUA'
+        local id = redis.call('INCR', KEYS[1])
+        if id < tonumber(ARGV[4]) then
+            id = tonumber(ARGV[4])
+            redis.call('SET', KEYS[1], string.format('%.0f', id))
+        end
+        local event = '{"id":' .. string.format('%.0f', id) .. ',' .. string.sub(ARGV[1], 2)
+        redis.call('ZADD', KEYS[2], string.format('%.0f', id), event)
+        redis.call('ZREMRANGEBYRANK', KEYS[2], 0, -(tonumber(ARGV[2]) + 1))
+        if tonumber(ARGV[3]) > 0 then
+            redis.call('EXPIRE', KEYS[2], ARGV[3])
+        end
+        redis.call('PUBLISH', KEYS[3], event)
+        return id
+        LUA;
+
     private readonly Connection $connection;
 
     /** @var ?Closure(list<string>): mixed */
@@ -61,30 +87,17 @@ final class RedisTransport implements TransportInterface, Listing
 
     public function publish(string $channel, string $event, mixed $payload = null, ?int $now = null): int
     {
-        $ts = $now ?? time();
-        $id = (int) $this->cmd(['INCR', "{$this->prefix}:seq"]);
-        $record = [
-            'id' => $id,
+        $json = json_encode([
             'channel' => $channel,
             'event' => $event,
             'payload' => $payload,
-            'createdAt' => $ts,
-        ];
-        $json = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-
-        $chKey = "{$this->prefix}:ch:{$channel}";
-        $this->cmd(['ZADD', $chKey, (string) $id, $json]);
-        // Trim oldest entries beyond $maxEventsPerChannel
-        $trimStop = -($this->maxEventsPerChannel + 1);
-        $this->cmd(['ZREMRANGEBYRANK', $chKey, '0', (string) $trimStop]);
-        if ($this->ttlSeconds > 0) {
-            $this->cmd(['EXPIRE', $chKey, (string) $this->ttlSeconds]);
-        }
-
-        // Instant Pub/Sub broadcast for any connected SSE/WebSocket fan-out gateways
-        $this->cmd(['PUBLISH', "{$this->prefix}:pubsub:{$channel}", $json]);
-
-        return $id;
+            'createdAt' => $now ?? time(),
+        ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
+        return (int) $this->cmd([
+            'EVAL', self::PUBLISH, '3',
+            "{$this->prefix}:seq", "{$this->prefix}:ch:{$channel}", "{$this->prefix}:pubsub:{$channel}",
+            $json, (string) $this->maxEventsPerChannel, (string) max(0, $this->ttlSeconds), (string) (int) (microtime(true) * 1000),
+        ]);
     }
 
     public function latestCursor(): int
