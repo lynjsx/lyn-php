@@ -70,6 +70,12 @@ jobs:
           go-version-file: hmr/go.mod
       - name: Node packages
         run: npm ci --ignore-scripts
+      # TEMPORARY: why the preview of UI kit components crashed here. Delete this step and tests/windows-diagnosis.php with it
+      - name: TEMPORARY diagnosis
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        run: php tests/windows-diagnosis.php
       - name: Tests
         run: php tests/run.php
 
