@@ -222,7 +222,7 @@ final class ClearTest
         $app = $this->app(null);
         self::lyn('cache', $app);
         chmod($app . '/.lyn-cache/compiled', 0500);
-        if (!is_writable($app . '/.lyn-cache/compiled')) { // root and Windows write anyway
+        if (PHP_OS_FAMILY !== 'Windows' && !is_writable($app . '/.lyn-cache/compiled')) { // root writes anyway, and Windows deletes from a read-only folder
             [$file] = glob($app . '/.lyn-cache/compiled/*.php') ?: [''];
             Assert::same("1 Couldn't delete {$file}", self::lyn('clear', $app));
             Assert::true(!is_file($app . '/.lyn-cache/manifest.php'), 'the rest is gone');
