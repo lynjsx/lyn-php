@@ -70,6 +70,13 @@ jobs:
           go-version-file: hmr/go.mod
       - name: Node packages
         run: npm ci --ignore-scripts
+      # TEMPORARY: why lyn serve closes the connection. Delete this step
+      - name: TEMPORARY only this group, three times
+        if: always()
+        continue-on-error: true
+        timeout-minutes: 10
+        shell: bash
+        run: for i in 1 2 3; do php tests/run.php StudioActivity || true; done
       - name: Tests
         run: php tests/run.php
 
