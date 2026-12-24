@@ -51,7 +51,7 @@ final class RemoteDemoTest
         } finally {
             RemoteRegistry::reset();
             Env::reset();
-            exec('chmod -R u+rwX ' . escapeshellarg($this->dir) . '; rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -378,7 +378,8 @@ final class RemoteDemoTest
     private function theCommandItRuns(): void
     {
         // The rules for macOS, looked at on every system: a folder's name can't add one of its own
-        $odd = $this->dir . '/a "quoted") (allow network*) \\ name';
+        // (Windows has no such names)
+        $odd = $this->dir . (Os::WINDOWS ? '/a (quoted) (allow network) name' : '/a "quoted") (allow network*) \\ name');
         mkdir($odd);
         [$program, $flag, $rules] = $this->inside('macSandbox', $odd, 'Darwin', PHP_BINARY);
         Assert::same([PHP_BINARY, '-p'], [$program, $flag]);
@@ -397,8 +398,9 @@ final class RemoteDemoTest
         // PHP can't load, as these, is a warning, and no reason to run nothing)
         $folder = $this->dir . '/ext';
         mkdir($folder);
+        $library = static fn (string $name): string => Os::WINDOWS ? "php_{$name}.dll" : "{$name}.so";
         foreach (['mbstring', 'posix', 'soap', 'notloaded'] as $name) {
-            file_put_contents("{$folder}/{$name}.so", '');
+            file_put_contents($folder . '/' . $library($name), '');
         }
         file_put_contents($this->dir . '/command.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register();'
             . ' $demo = new \Lyn\Dev\RemoteDemo(seconds: 1.2, memoryMb: 32); echo json_encode([(new ReflectionMethod($demo, "extensionFiles"))->invoke(null), (new ReflectionMethod($demo, "command"))->invoke($demo, $argv[1]),'
@@ -407,9 +409,9 @@ final class RemoteDemoTest
         $options = ' -n -d extension_dir=' . escapeshellarg($folder) . ' ';
         $php = Assert::phpCommand();
         $php = str_contains($php, ' -qrr ') ? str_replace(' -qrr ', $options . '-qrr ', $php) : $php . $options;
-        $said = (string) shell_exec($php . ' ' . escapeshellarg($this->dir . '/command.php') . ' ' . escapeshellarg($this->dir) . ' 2>/dev/null');
+        $said = (string) shell_exec($php . ' ' . escapeshellarg($this->dir . '/command.php') . ' ' . escapeshellarg($this->dir) . ' 2>' . Os::NOTHING);
         [$files, $command, $left, $loaded] = json_decode(substr($said, (int) strpos($said, '[')), true);
-        $expected = array_map(static fn (string $name): string => realpath($folder) . "/{$name}.so", array_values(array_intersect(['mbstring', 'posix'], $loaded)));
+        $expected = array_map(static fn (string $name): string => realpath($folder) . '/' . $library($name), array_values(array_intersect(['mbstring', 'posix'], $loaded)));
         Assert::same($expected, $files, 'those that are loaded and that a render uses');
         foreach ($files as $file) {
             Assert::true(in_array("extension={$file}", $command, true), $file);
@@ -424,7 +426,7 @@ final class RemoteDemoTest
     private function aProcessThatDoesNotStart(): void
     {
         // A program that answers something else than PHP would, and none at all
-        foreach ([['echo', 'no JSON'], [$this->dir . '/not-there']] as $program) {
+        foreach ([Os::WINDOWS ? ['where', '/?'] : ['echo', 'no JSON'], [$this->dir . '/not-there']] as $program) {
             $why = '';
             try {
                 @$this->inside('ask', $program);

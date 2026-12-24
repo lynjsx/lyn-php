@@ -58,7 +58,7 @@ PHP;
     public function run(): void
     {
         $this->urlsInObjectData();
-        $this->node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $this->node = Os::node();
         if ($this->node === '') {
             echo "  (HardeningRound2RuntimeTest skipped: node not found)\n";
             return;

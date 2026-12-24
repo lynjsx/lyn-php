@@ -7,6 +7,7 @@ namespace Lyn\Tests;
 use Lyn\Dev\Hmr;
 use Lyn\Dev\HmrBinary;
 use Lyn\Project;
+use Lyn\Runtime\Program;
 
 /**
  * Pushed hot reloading: the lyn-hmr binary in front of `php -S`, as `lyn serve` runs it. Pages and files go
@@ -108,7 +109,7 @@ final class HmrPushTest
         try {
             Assert::true(self::waitFor("127.0.0.1:{$port}", 60), 'mirror server starts');
             $path = HmrBinary::install(null, $this->dir . '/bin', 'linux', 'arm64');
-            Assert::same($this->dir . '/bin' . DIRECTORY_SEPARATOR . $name, $path);
+            Assert::same($this->dir . '/bin/' . $name, $path);
             Assert::same('binary latest/download', file_get_contents($path));
             if (PHP_OS_FAMILY !== 'Windows') {
                 Assert::true(is_executable($path), 'the binary is executable');
@@ -139,14 +140,13 @@ final class HmrPushTest
         if ($found !== null && HmrBinary::version($found) !== null) {
             return $found;
         }
-        $go = trim((string) shell_exec((PHP_OS_FAMILY === 'Windows' ? 'where go' : 'command -v go') . ' 2>' . (PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null')));
-        if ($go === '') {
+        $go = Program::find('go');
+        if ($go === null) {
             return null;
         }
         $out = $this->dir . '/lyn-hmr' . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
-        $cmd = 'cd ' . escapeshellarg(dirname(__DIR__) . '/hmr') . ' && ' . escapeshellarg(strtok($go, "\n")) . ' build -o ' . escapeshellarg($out) . ' . 2>&1';
-        exec($cmd, $lines, $rc);
-        Assert::same(0, $rc, "building lyn-hmr failed:\n" . implode("\n", $lines));
+        [$said, $code] = Os::run([$go, 'build', '-o', $out, '.'], in: dirname(__DIR__) . '/hmr');
+        Assert::same(0, $code, "building lyn-hmr failed:\n{$said}");
         return $out;
     }
 

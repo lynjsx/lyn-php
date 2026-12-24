@@ -366,7 +366,7 @@ final class LocalVisitorTest
         // As behind lyn-hmr, which connects from this computer and says who for in X-Forwarded-For
         foreach (['polling' => [], 'behind lyn-hmr' => [HmrBinary::PROXY_ENV => '1']] as $mode => $env) {
             $server = proc_open([Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, "--port={$port}", '--poll'],
-                [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, $env + getenv());
+                [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, $dir, $env + getenv());
             Assert::true(is_resource($server));
             try {
                 $status = static fn (string ...$headers): int => (int) (explode(' ', self::raw($port, $headers))[1] ?? 0);
@@ -395,8 +395,7 @@ final class LocalVisitorTest
                 Assert::same(403, $status('X-A: b', ' c', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a folded line");
                 Assert::same(403, $status('X-A', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a line without a colon");
             } finally {
-                proc_terminate($server);
-                proc_close($server);
+                Os::stop($server);
             }
             $port = HmrBinary::freePort();
         }
@@ -439,7 +438,7 @@ final class LocalVisitorTest
         $port = HmrBinary::freePort();
         $this->files($dir);
         $command = [Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, '--host=0.0.0.0', "--port={$port}"];
-        $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
+        $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
         Assert::true(is_resource($server));
         $out = '';
         while (!str_contains($out, 'Press Ctrl+C') && ($line = fgets($pipes[1])) !== false) {

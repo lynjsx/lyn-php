@@ -130,7 +130,7 @@ final class MailAndStorageCoverageTest
         $srvDir = $this->tempDir();
         file_put_contents("{$srvDir}/mail.php", "<?php http_response_code(200); echo '{\"id\":\"real-msg-1\"}'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/mail.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/mail.php"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         $postRef = new \ReflectionMethod(HttpApiTransport::class, 'post');
         try {
             Assert::true(self::waitForPort($port), 'mail test server started');
@@ -189,7 +189,7 @@ final class MailAndStorageCoverageTest
             }
             PHP);
 
-        $proc = proc_open([Assert::php(), $srvScript], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), $srvScript], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         try {
             Assert::true(self::waitForPort($port), 'smtp mock started');
 
@@ -229,7 +229,7 @@ final class MailAndStorageCoverageTest
         $srvDir = $this->tempDir();
         file_put_contents("{$srvDir}/s3.php", "<?php http_response_code(200); header('Content-Length: 5'); echo 'hello'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/s3.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/s3.php"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         try {
             Assert::true(self::waitForPort($port), 's3 test server started');
             $realS3 = new S3Disk('testbucket', 'us-east-1', 'ak', 'sk', endpoint: "http://127.0.0.1:{$port}", pathStyle: true);

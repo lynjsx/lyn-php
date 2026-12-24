@@ -43,7 +43,7 @@ final class ProfilerTest
         try {
             $this->$name();
         } finally {
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -186,7 +186,7 @@ final class ProfilerTest
             $this->profiler->recordRequest(new Request('GET', "/p{$i}", [], [], '', [], '127.0.0.1'), new Response(200, [], 'x'), 1.0);
         }
         Assert::same([80, '/p84'], [count($this->profiler->entries()), $this->profiler->entries()[0]['uri']], 'the last 80');
-        Assert::same('0600', substr(sprintf('%o', fileperms($this->dir . '/studio-profiler.json')), -4));
+        Os::assertMode(0600, $this->dir . '/studio-profiler.json');
         file_put_contents($this->dir . '/studio-profiler.json', '{"cut off');
         Assert::same([], $this->profiler->entries());
         file_put_contents($this->dir . '/studio-profiler.json', '');

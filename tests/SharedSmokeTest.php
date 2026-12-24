@@ -20,7 +20,7 @@ final class SharedSmokeTest
         mkdir($this->dir);
         try {
             $this->readsOfAnEmptyDatabase();
-            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            $node = Os::node();
             if ($node === '') {
                 Assert::true(getenv('CI') === false, 'CI has Node to run the pages with');
                 return;
@@ -35,10 +35,10 @@ final class SharedSmokeTest
             $this->cases($node, '');
             $this->commandLine($node);
             if (is_dir(dirname(__DIR__) . '/node_modules/jsdom')) {
-                $this->cases($node, 'LYN_TEST_DOM=./jsdom.js ', ['everything', 'nothing']);
+                $this->cases($node, './jsdom.js', ['everything', 'nothing']);
             }
         } finally {
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -59,17 +59,17 @@ final class SharedSmokeTest
     }
 
     /** @param list<string> $only */
-    private function cases(string $node, string $environment, array $only = []): void
+    private function cases(string $node, string $dom, array $only = []): void
     {
         preg_match_all('/^  async (\w+)\(\) \{/m', (string) file_get_contents(__DIR__ . '/js/smoke-cases.js'), $m);
         Assert::true(count($m[1]) > 5);
-        $command = array_map('escapeshellarg', [$node, __DIR__ . '/js/smoke-cases.js', $this->dir . '/answers.json', $this->dir . '/nothing.json', $this->dir . '/empty.json', ...$only]);
-        exec($environment . implode(' ', $command) . ' 2>&1', $lines);
+        [$said] = Os::run([$node, __DIR__ . '/js/smoke-cases.js', $this->dir . '/answers.json', $this->dir . '/nothing.json', $this->dir . '/empty.json', ...$only], $dom === '' ? [] : ['LYN_TEST_DOM' => $dom]);
+        $lines = explode("\n", trim($said));
         $seen = [];
         foreach ($lines as $line) {
             $case = json_decode($line, true);
             Assert::true(is_array($case), 'js/smoke-cases.js: ' . implode("\n", $lines));
-            Assert::true($case['ok'], "{$environment}{$case['name']}: {$case['message']}");
+            Assert::true($case['ok'], trim("{$dom} {$case['name']}: {$case['message']}"));
             $seen[] = $case['name'];
         }
         Assert::same($only ?: $m[1], $seen, 'every case ran');

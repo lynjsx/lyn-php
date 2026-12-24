@@ -276,7 +276,7 @@ final class ErrorDetailsTest
     /** Runs $work without its log lines among the tests' own. */
     private static function quietly(callable $work): mixed
     {
-        $log = ini_set('error_log', '/dev/null');
+        $log = ini_set('error_log', Os::NOTHING);
         try {
             return $work();
         } finally {
@@ -290,7 +290,7 @@ final class ErrorDetailsTest
         $port = HmrBinary::freePort();
         $log = $router . ($proxied ? '.hmr' : '') . '.log';
         $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', $log, 'w'], 2 => ['file', $log, 'a']], $pipes, null,
-            [HmrBinary::PROXY_ENV => $proxied ? '1' : '0'] + ($proxied ? ['TMPDIR' => "{$this->dir}/tmp"] : []) + getenv());
+            [HmrBinary::PROXY_ENV => $proxied ? '1' : '0'] + ($proxied ? Os::temp("{$this->dir}/tmp") : []) + getenv());
         Assert::true(is_resource($server));
         for ($i = 0; $i < 200; $i++) {
             $socket = @fsockopen('127.0.0.1', $port, $no, $error, 0.1);

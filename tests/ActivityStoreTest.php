@@ -42,7 +42,7 @@ final class ActivityStoreTest
             ActivityStore::keepIn(null);
             Schedule::reset();
             self::environment(null);
-            exec('chmod -R u+rwx ' . escapeshellarg($this->dir) . '; rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

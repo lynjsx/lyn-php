@@ -478,10 +478,6 @@ final class CliCommandsCoverageTest
 
     private function testSplitPlanAndServeSplitAndService(): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
         // split:plan on a single file (no project) -> error
         $singleDir = $this->tempDir();
         file_put_contents("{$singleDir}/Solo.lyn", "<?php\nfunction CliSplitSolo(): mixed { return <p>hi</p>; }\n");

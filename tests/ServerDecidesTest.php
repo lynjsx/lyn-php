@@ -252,7 +252,7 @@ PHP;
     /** @param list<array{name: string, html: string, texts: list<string>, titles: list<string>|null}> $pages */
     private function click(string $dir, array $pages): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             echo "  (ServerDecidesTest: browser scenarios skipped, node not found)\n";
             return;

@@ -325,7 +325,7 @@ final class DocChallengeTest
         $port = self::freePort();
         $server = proc_open(
             [Assert::php(), '-S', "127.0.0.1:{$port}", $this->dir . '/public.php'],
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']],
             $pipes,
         );
         try {

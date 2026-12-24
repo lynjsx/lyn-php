@@ -52,7 +52,7 @@ final class StudioConnectionsTest
         } finally {
             Db::reset();
             Live::reset();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

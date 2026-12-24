@@ -65,7 +65,7 @@ final class StudioActionsTest
             $this->$name();
         } finally {
             self::clear();
-            exec('chmod -R u+w ' . escapeshellarg($this->dir) . '; rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -309,7 +309,7 @@ final class StudioActionsTest
         $socket = stream_socket_server('tcp://127.0.0.1:0');
         $address = (string) stream_socket_get_name($socket, false);
         fclose($socket);
-        $server = proc_open([Assert::php(), '-d', 'max_execution_time=1', '-d', 'hard_timeout=1', '-S', $address, $this->dir . '/router.php'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', $this->dir . '/server.log', 'w']], $pipes);
+        $server = proc_open([Assert::php(), '-d', 'max_execution_time=1', '-d', 'hard_timeout=1', '-S', $address, $this->dir . '/router.php'], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', $this->dir . '/server.log', 'w']], $pipes);
         $ask = static fn (string $sql, bool $write): array => (array) json_decode((string) @file_get_contents("http://{$address}/", false, stream_context_create(['http' => [
             'method' => 'POST', 'content' => json_encode(['sql' => $sql, 'allowWrite' => $write]), 'timeout' => 20, 'ignore_errors' => true]])), true);
         try {
@@ -459,8 +459,8 @@ final class StudioActionsTest
                 try { $said[] = \Lyn\Dev\SqlProcess::run($sql, true, 0) !== null; } catch (\PDOException $e) { $said[] = $e->getMessage(); }
             }
             echo json_encode($said);';
-        $php = [Assert::php(), '-d', 'open_basedir=' . implode(PATH_SEPARATOR, [dirname(__DIR__), $this->dir . '/inside', '/dev']), '-d', 'sys_temp_dir=' . $this->dir . '/inside'];
-        exec(implode(' ', array_map(escapeshellarg(...), [...$php, '-r', $code, '--', dirname(__DIR__), $this->dir])) . ' 2>&1', $out);
+        $php = [Assert::php(), '-d', 'open_basedir="' . implode(PATH_SEPARATOR, [dirname(__DIR__), $this->dir . '/inside', '/dev']) . '"', '-d', 'sys_temp_dir=' . $this->dir . '/inside'];
+        $out = explode("\n", trim(Os::run([...$php, '-r', $code, '--', dirname(__DIR__), $this->dir])[0]));
         $said = json_decode((string) end($out), true);
         // (the second one isn't run there: the app's own connection refuses it)
         Assert::same([true, false], $said, implode("\n", $out));
@@ -693,9 +693,12 @@ final class StudioActionsTest
         foreach (['../lyn.json', '/etc/hosts', 'ui/pages/None.lyn', 'ui', 'lyn.json', ''] as $file) {
             Assert::same(true, in_array($this->ask('ui/export', ['file' => $file])['status'], [400, 404], true), $file);
         }
-        symlink('/etc/hosts', $this->dir . '/ui/pages/Link.lyn');
-        Assert::same(404, $this->ask('ui/export', ['file' => 'ui/pages/Link.lyn'])['status'], 'a link out of the project');
-        unlink($this->dir . '/ui/pages/Link.lyn');
+        $outside = (string) tempnam(sys_get_temp_dir(), 'lyn');
+        if (Os::link($outside, $this->dir . '/ui/pages/Link.lyn')) {
+            Assert::same(404, $this->ask('ui/export', ['file' => 'ui/pages/Link.lyn'])['status'], 'a link out of the project');
+            unlink($this->dir . '/ui/pages/Link.lyn');
+        }
+        unlink($outside);
 
         // The same from the command line
         $out = $this->dir . '/dist/Index.lyn-ui.json';
@@ -768,14 +771,13 @@ final class StudioActionsTest
         }
         Assert::same('x', file_get_contents($this->dir . '/ran'), 'it ran once');
         // A container whose disk can't be written, with its database elsewhere: no lock, and it migrates all the same
-        exec('TMPDIR=' . escapeshellarg($this->dir . '/not there') . ' ' . escapeshellarg(Assert::php()) . ' ' . escapeshellarg($this->dir . '/migrate.php') . ' up 2>&1', $lines);
-        Assert::same(['["2026_01_01_000001_notes.php"]'], $lines);
+        Assert::same(['["2026_01_01_000001_notes.php"]', 0], Os::run([Assert::php(), $this->dir . '/migrate.php', 'up'], Os::temp($this->dir . '/not there')));
     }
 
     private function readOnlyProject(): void
     {
-        if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
-            return; // root writes anywhere
+        if (Os::WINDOWS || (function_exists('posix_geteuid') && posix_geteuid() === 0)) {
+            return; // root writes anywhere, and on Windows a mode closes no folder
         }
         $this->project->refresh();
         foreach (['ui/components', 'ui/pages', 'ui', ''] as $dir) {

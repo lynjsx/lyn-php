@@ -53,7 +53,7 @@ final class AdminDocsTest
             $this->$name();
         } finally {
             SharedUiFixture::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

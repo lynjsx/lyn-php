@@ -76,7 +76,7 @@ final class LaravelInProcessTest
                 pcntl_signal(SIGINT, SIG_DFL);
                 pcntl_signal(SIGTERM, SIG_DFL);
             }
-            exec('rm -rf ' . escapeshellarg($this->base));
+            Os::remove($this->base);
         }
     }
 
@@ -492,11 +492,13 @@ final class LaravelInProcessTest
         [$code] = $this->artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123', 'upstream' => 'localhost:9000'], [], $project);
         Assert::same(1, $code);
 
-        putenv("LYN_HMR_BIN={$this->base}/fake-hmr");
-        [$code, $printed, $lines] = $this->artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123', 'upstream' => ''], [], $project);
-        Assert::same(0, $code);
-        Assert::contains('Server running on [http://127.0.0.1:8123]', implode("\n", $lines));
-        Assert::contains('Ctrl+C', $printed);
+        if (!Os::WINDOWS) { // (the stand-in for lyn-hmr is a shell script)
+            putenv("LYN_HMR_BIN={$this->base}/fake-hmr");
+            [$code, $printed, $lines] = $this->artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123', 'upstream' => ''], [], $project);
+            Assert::same(0, $code);
+            Assert::contains('Server running on [http://127.0.0.1:8123]', implode("\n", $lines));
+            Assert::contains('Ctrl+C', $printed);
+        }
 
         // config('lyn.extension'): what make:lyn names its files; anything else than the two is the default
         foreach (['lphp' => 'lphp', 'lyn' => 'lyn', 'php' => 'lyn'] as $setting => $extension) {

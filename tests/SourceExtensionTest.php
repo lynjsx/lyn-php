@@ -48,7 +48,7 @@ final class SourceExtensionTest
             $this->testEditor();
         } finally {
             RemoteRegistry::reset();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

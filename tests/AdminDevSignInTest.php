@@ -71,7 +71,7 @@ final class AdminDevSignInTest
             $_SERVER = $server;
             Db::reset();
             self::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

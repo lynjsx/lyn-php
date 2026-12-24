@@ -369,7 +369,7 @@ final class LiveEventsTest
         $router = $log . '.php';
         file_put_contents($router, '<?php file_put_contents(' . var_export($log, true) . ', file_get_contents("php://input") . "\n", FILE_APPEND);');
         $port = self::freePort();
-        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [['pipe', 'r'], ['file', '/dev/null', 'w'], ['file', '/dev/null', 'w']], $pipes);
+        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [['pipe', 'r'], ['file', Os::NOTHING, 'w'], ['file', Os::NOTHING, 'w']], $pipes);
         try {
             for ($i = 0; $i < 100 && @stream_socket_client("tcp://127.0.0.1:{$port}", $_, $_, 0.2) === false; $i++) {
                 usleep(50_000);

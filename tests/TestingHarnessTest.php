@@ -94,7 +94,7 @@ final class TestingHarnessTest
                 ->assertHeader('Content-Type', 'text/event-stream');
 
             // 3. Headless BrowserSession E2E interaction on ShiftGrid
-            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            $node = Os::node();
             if ($node !== '') {
                 $snap = $t->browser('/')
                     ->mockFetch('/api/roster/forecast', $forecastRes->body())

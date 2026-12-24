@@ -460,7 +460,7 @@ final class StudioApiDocTest
                 self::matches($action, SharedUiFixture::data($app->handle('GET', Studio::PREFIX . '/api/' . $action, $call), $action));
             }
         } finally {
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
         }
     }
 

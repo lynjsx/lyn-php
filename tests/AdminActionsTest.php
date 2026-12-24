@@ -54,7 +54,7 @@ final class AdminActionsTest
             $this->$name();
         } finally {
             self::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

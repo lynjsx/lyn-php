@@ -78,7 +78,7 @@ final class LiveQueueScheduleCoverageTest
         $router = "{$srvDir}/hub.php";
         file_put_contents($router, "<?php file_put_contents(" . var_export($logFile, true) . ", file_get_contents('php://input') . \"\\n\", FILE_APPEND); echo 'ok'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
 
         try {
             Assert::true(self::waitForPort($port), 'live hub server started');
@@ -181,7 +181,7 @@ final class LiveQueueScheduleCoverageTest
         $srvDir = $this->tempDir();
         file_put_contents("{$srvDir}/mercure.php", "<?php http_response_code(200); echo 'urn:uuid:ok'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/mercure.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/mercure.php"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         try {
             Assert::true(self::waitForPort($port), 'mercure test server started');
             $realT = new MercureTransport("http://127.0.0.1:{$port}/.well-known/mercure", 'pub-key');
@@ -263,7 +263,7 @@ final class LiveQueueScheduleCoverageTest
             }
             PHP);
 
-        $proc = proc_open([Assert::php(), $srvScript], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), $srvScript], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         try {
             Assert::true(self::waitForPort($port), 'mock redis server started');
 

@@ -489,7 +489,7 @@ PHP,
         $port = HmrBinary::freePort();
         $server = proc_open(
             [Assert::php(), '-d', 'display_errors=1', '-S', "127.0.0.1:{$port}", '-t', $this->dir . '/public', $this->dir . '/public/index.php'],
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']],
             $pipes,
         );
         try {

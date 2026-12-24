@@ -168,9 +168,9 @@ final class ConfigEnvTest
                 Env::load("{$dir}/env", override: true);
                 Assert::same([true, null], [Env::isProduction(), Env::unknownStage()], $what);
             }
-            symlink("{$dir}/nothing", "{$dir}/link");
+            $link = Os::link("{$dir}/nothing", "{$dir}/link");
             file_put_contents("{$dir}/utf16", mb_convert_encoding("APP_ENV=production\n", 'UTF-16LE', 'UTF-8'));
-            foreach (['utf16' => 'UTF-16', 'link' => 'Could not read env file', '' => 'Could not read env file'] as $name => $says) {
+            foreach (['utf16' => 'UTF-16', ...($link ? ['link' => 'Could not read env file'] : []), '' => 'Could not read env file'] as $name => $says) {
                 Env::reset();
                 Assert::throws(static fn () => Env::load("{$dir}/{$name}"), $says);
                 Assert::true(Env::isProduction(), "'{$name}' can't be read, so it may say production");

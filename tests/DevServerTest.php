@@ -83,7 +83,7 @@ final class DevServerTest
 
             putenv('LYN_HMR_BIN=');
             putenv('PATH=' . PATH_SEPARATOR . $this->dir . '/nothing' . PATH_SEPARATOR . $this->dir);
-            $bundled = HmrBinary::installDir() . DIRECTORY_SEPARATOR . HmrBinary::fileName();
+            $bundled = HmrBinary::installDir() . '/' . HmrBinary::fileName();
             // (with lyn-hmr installed in this checkout, its build wins over the PATH)
             Assert::same(is_file($bundled) ? $bundled : $fake, HmrBinary::find());
             putenv('PATH=' . $this->dir . '/nothing');
@@ -121,7 +121,7 @@ final class DevServerTest
         file_put_contents("{$mirror}/download/v2.0.0/" . HmrBinary::CHECKSUMS, hash('sha256', 'binary') . "  lyn-hmr-darwin-arm64\n");
 
         $port = HmrBinary::freePort();
-        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', $mirror], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', $mirror], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         $previous = getenv('LYN_HMR_RELEASES');
         putenv("LYN_HMR_RELEASES=http://127.0.0.1:{$port}/");
         try {

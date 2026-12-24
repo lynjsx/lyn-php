@@ -195,7 +195,7 @@ final class SecurityAndConcurrencyTest
             $profiler->recordRequest(new Request('GET', '/test'), Response::text('ok'), 1.2);
             $profFile = $project->cacheDir() . '/studio-profiler.json';
             Assert::true(is_file($profFile), 'profiler file written');
-            Assert::same(0600, fileperms($profFile) & 0777, 'profiler file restricted to 0600');
+            Os::assertMode(0600, $profFile, 'profiler file restricted to 0600');
         } finally {
             self::rmDir($dir);
             Db::reset();
@@ -250,7 +250,7 @@ final class SecurityAndConcurrencyTest
             $command = 'PHP_INI_SCAN_DIR=:' . escapeshellarg($root) . ' TMPDIR=' . escapeshellarg($root) . ' ' . Assert::phpCommand() . ' ' . escapeshellarg("{$root}/temp.php");
             Assert::same("{$root}/lyn-" . fileowner($root) . '/x', (string) shell_exec($command . ' 2>&1'));
         } finally {
-            exec('rm -rf ' . escapeshellarg($root));
+            Os::remove($root);
         }
     }
 }

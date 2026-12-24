@@ -25,7 +25,7 @@ final class UploadAndStorageTest
             $this->testUploadedFileAndLocalDisk();
             $this->testMultipartRequestAndEndpoint();
             $this->testS3DiskSigV4();
-            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            $node = Os::node();
             if ($node !== '') {
                 $this->testBrowserUploadProgress($node);
             }

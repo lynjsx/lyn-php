@@ -253,7 +253,7 @@ final class UiKitAndCrudGeneratorTest
     /** The page in the small DOM: Edit and Save, then Delete, on the row whose id JavaScript has no number for */
     private static function clickThrough(string $dir, string $page, string $table): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             return;
         }

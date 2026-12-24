@@ -49,7 +49,7 @@ final class EdgeCasesTest
             $this->$name();
         } finally {
             SharedUiFixture::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -90,14 +90,15 @@ final class EdgeCasesTest
     /** @return array{0: int, 1: string} the exit code, and what it printed */
     private static function lyn(string $in, string ...$args): array
     {
-        exec('cd ' . escapeshellarg($in) . ' && ' . Assert::phpCommand() . ' ' . implode(' ', array_map(escapeshellarg(...), [dirname(__DIR__) . '/bin/lyn', ...$args])) . ' 2>&1', $out, $code);
-        return [$code, implode("\n", $out)];
+        [$out, $code] = Os::php([dirname(__DIR__) . '/bin/lyn', ...$args], in: $in);
+        return [$code, rtrim($out)];
     }
 
     /** `lyn new` in a folder with spaces, quotes and other letters: the name is right everywhere, and the app runs. */
     private function aNewAppInAnyFolder(): void
     {
-        foreach (["Zoë's \"big\" shop ☕", 'plain', '$HOME #1 \\n', '東京'] as $folder) {
+        // (a name on Windows can't have \" or \\)
+        foreach (Os::WINDOWS ? ["Zoë's big shop ☕ & %PATH%", 'plain', '$HOME #1 (x86)', '東京'] : ["Zoë's \"big\" shop ☕", 'plain', '$HOME #1 \\n', '東京'] as $folder) {
             SharedUiFixture::clear();
             [$code, $said] = self::lyn($this->dir, 'new', $folder, '--minimal');
             Assert::same(0, $code, $said);
@@ -214,7 +215,9 @@ final class EdgeCasesTest
     private function aProjectBehindALink(): void
     {
         $real = $this->files($this->app(), 'really here');
-        symlink($real, $this->dir . '/current');
+        if (!Os::link($real, $this->dir . '/current')) {
+            return;
+        }
         Db::connect('sqlite::memory:');
         Db::statement('CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)');
         $app = $this->open($this->dir . '/current');
@@ -359,7 +362,7 @@ final class EdgeCasesTest
     private static function tree(string $dir): array
     {
         $out = [];
-        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)) as $file) {
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::UNIX_PATHS)) as $file) {
             if (!str_contains($file->getPathname(), '.lyn-cache')) {
                 $out[] = $file->getPathname();
             }

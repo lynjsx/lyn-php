@@ -1285,7 +1285,7 @@ PHP);
             Assert::same(500, $ask('db/query', [], ['sql' => 'SELECT nothing FROM nowhere'])['status']);
             Assert::same(200, $ask('db/query', [], ['sql' => 'SELECT 1 AS one'])['status'], 'and works after one that failed');
         } finally {
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
             foreach ($names as $name) {
                 Db::pdo()->exec('DROP TABLE ' . $quoted($name));
             }
@@ -1308,7 +1308,7 @@ PHP);
             Assert::same('dd_studio', $live['channels'][0]['name']);
         } finally {
             Live::reset();
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
         }
     }
 
@@ -1347,7 +1347,7 @@ PHP);
             Assert::same([['_lyn_migrations'], $tables], [Schema::tables('reports'), Schema::tables()]);
         } finally {
             TestDb::close('reports');
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
         }
     }
 

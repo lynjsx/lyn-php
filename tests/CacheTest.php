@@ -49,7 +49,7 @@ final class CacheTest
             $dsn = getenv('LYN_TEST_REDIS_DSN');
             if (!is_string($dsn) || $dsn === '') {
                 $port = HmrBinary::freePort();
-                $redis = proc_open([Assert::php(), __DIR__ . '/redis-server.php', (string) $port], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+                $redis = proc_open([Assert::php(), __DIR__ . '/redis-server.php', (string) $port], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
                 for ($i = 0; $i < 100 && !($up = @fsockopen('127.0.0.1', $port)); $i++) {
                     usleep(50_000);
                 }
@@ -76,7 +76,7 @@ final class CacheTest
                 proc_terminate($redis);
                 proc_close($redis);
             }
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -144,10 +144,10 @@ final class CacheTest
         $store->put('../../escape', 'kept', null);
         Assert::same('kept', $store->get('../../escape'));
         Assert::same([], glob("{$this->dir}/*escape*"));
-        Assert::same(0700, fileperms("{$this->dir}/a/files") & 0777);
+        Os::assertMode(0700, "{$this->dir}/a/files");
         $hash = hash('sha256', '../../escape');
         $file = "{$this->dir}/a/files/" . substr($hash, 0, 2) . "/{$hash}";
-        Assert::same(0600, fileperms($file) & 0777);
+        Os::assertMode(0600, $file);
 
         // A damaged file is a miss, and the next value replaces it
         foreach (['', 'garbage', "- 999\nshort", "- 12\n"] as $text) {
@@ -167,7 +167,9 @@ final class CacheTest
         // A folder others can write to could hold their values
         mkdir("{$this->dir}/open");
         chmod("{$this->dir}/open", 0777);
-        Assert::throws(fn () => (new FileStore("{$this->dir}/open"))->get('k'), "can't be used");
+        if (!Os::WINDOWS) { // (no folder is open to others by its mode there)
+            Assert::throws(fn () => (new FileStore("{$this->dir}/open"))->get('k'), "can't be used");
+        }
 
         // prune() deletes what is over, and only that
         $now = 1000;
@@ -333,7 +335,7 @@ final class CacheTest
     /** Whole rows of a users table don't show their secrets in the admin console. */
     private function testAdminColumns(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             return;
         }

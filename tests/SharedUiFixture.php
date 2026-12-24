@@ -250,7 +250,7 @@ final class SharedUiFixture
     public function remove(): void
     {
         self::clear();
-        exec('rm -rf ' . escapeshellarg($this->dir));
+        Os::remove($this->dir);
     }
 
     public function studio(string $action, ?array $body = null): Response
@@ -340,7 +340,7 @@ final class SharedUiFixture
             return $answers;
         } finally {
             self::clear();
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
         }
     }
 

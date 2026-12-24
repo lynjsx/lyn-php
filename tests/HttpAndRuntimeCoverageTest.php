@@ -285,7 +285,7 @@ final class HttpAndRuntimeCoverageTest
             $u2 = new UploadedFile('src2.txt', $src2, 'text/plain', 3, UPLOAD_ERR_OK);
             Assert::throws(static fn () => $u2->moveTo("{$tmp}/asdir"), 'Failed to move uploaded file');
         } finally {
-            exec('rm -rf ' . escapeshellarg($tmp));
+            Os::remove($tmp);
         }
     }
 
@@ -442,7 +442,7 @@ final class HttpAndRuntimeCoverageTest
                 ServerRegistry::reset();
             }
         } finally {
-            exec('rm -rf ' . escapeshellarg($tmp));
+            Os::remove($tmp);
         }
     }
 
@@ -520,7 +520,7 @@ final class HttpAndRuntimeCoverageTest
             Permissions::reset();
             Db::disconnect();
             RateLimiter::useDefaultDirectory(is_string($savedRlDir) ? $savedRlDir : null);
-            exec('rm -rf ' . escapeshellarg($rlDir));
+            Os::remove($rlDir);
         }
     }
 

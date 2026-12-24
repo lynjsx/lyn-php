@@ -30,7 +30,7 @@ final class ClientCompilerTest
 
     public function run(): void
     {
-        $this->node = trim((string) shell_exec('which node 2>/dev/null'));
+        $this->node = Os::node();
 
         $this->testParserErrors();
         $this->testTruncatedCode();

@@ -343,8 +343,8 @@ final class ProjectCoverageTest
             "Cannot create the Lyn cache directory {$dir}/not-a-folder/cache/compiled",
         );
 
-        if (function_exists('posix_getuid') && posix_getuid() === 0) {
-            return; // root writes anywhere
+        if (Os::WINDOWS || (function_exists('posix_getuid') && posix_getuid() === 0)) {
+            return; // root writes anywhere, and on Windows a mode closes no folder
         }
         mkdir("{$dir}/cache/compiled", 0777, true);
         chmod("{$dir}/cache/compiled", 0555);

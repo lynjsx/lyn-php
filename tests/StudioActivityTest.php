@@ -79,7 +79,7 @@ final class StudioActivityTest
             $this->$name();
         } finally {
             self::clear();
-            exec('chmod -R u+w ' . escapeshellarg($this->dir) . '; rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -143,7 +143,7 @@ final class StudioActivityTest
     /** What `lyn` prints for a command in the app's folder. */
     private function lyn(string $command): string
     {
-        return (string) shell_exec('cd ' . escapeshellarg($this->dir) . ' && ' . escapeshellarg(Assert::php()) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/lyn') . ' ' . $command . ' 2>&1');
+        return Os::run([Assert::php(), dirname(__DIR__) . '/bin/lyn', ...explode(' ', $command)], in: $this->dir)[0];
     }
 
     private function noted(string $file): string
@@ -398,7 +398,7 @@ final class StudioActivityTest
         $server = null;
         if (!is_string($dsn) || $dsn === '') {
             $port = HmrBinary::freePort();
-            $server = proc_open([Assert::php(), __DIR__ . '/redis-server.php', (string) $port], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            $server = proc_open([Assert::php(), __DIR__ . '/redis-server.php', (string) $port], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
             self::until(static fn (): bool => @fsockopen('127.0.0.1', $port) !== false, 'the test server starts');
             $dsn = "redis://127.0.0.1:{$port}/0";
         }
@@ -566,7 +566,7 @@ final class StudioActivityTest
         $answer = $this->ask('schedules/run', ['id' => '1:broken']);
         Assert::same([200, false, 'failed', 'redis://••••••••@cache.internal is down'], [$answer['http'], $answer['ok'], $answer['status'], $answer['error']], 'not asked: when(), and who claims the minute');
         Assert::same(['failed', 'redis://••••••••@cache.internal is down'], array_values(array_intersect_key($this->ask('schedules')['tasks'][1]['lastRun'], ['status' => 1, 'error' => 1])));
-        Assert::notContains('S3cr', (string) shell_exec('cat ' . escapeshellarg($this->dir) . '/.lyn-cache/studio/*.json'), 'nor is it kept');
+        Assert::notContains('S3cr', Os::contents($this->dir . '/.lyn-cache/studio/*.json'), 'nor is it kept');
         Assert::same('The task failed', $this->ask('schedules/run', ['id' => '2:silent'])['error']);
         Assert::same('The task failed', $this->ask('schedules')['tasks'][2]['lastRun']['error'], 'the list says the same');
 
@@ -642,7 +642,7 @@ final class StudioActivityTest
         $first = proc_open([Assert::php(), '-r', '
             require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; Lyn\Autoloader::register();
             $p = Lyn\Project::fromConfigFile(' . var_export($this->dir . '/lyn.json', true) . '); $p->runBootstrap();
-            echo json_encode((new Lyn\Dev\TaskRuns())->run($p, "0:slow"));'], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            echo json_encode((new Lyn\Dev\TaskRuns())->run($p, "0:slow"));'], [1 => ['pipe', 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         self::until(fn (): bool => $this->noted('started') !== '', 'the first run starts');
         Assert::same(['ok' => false, 'status' => 'skipped', 'durationMs' => null, 'error' => 'Not run: it is still running'], array_diff_key($this->ask('schedules/run', ['id' => '0:slow']), ['http' => 1]));
         $task = $this->ask('schedules')['tasks'][0];
@@ -700,8 +700,10 @@ final class StudioActivityTest
     /** The lock is the process's: it goes with it, also when a program that the task started goes on, and only its own does */
     private function aCrashGivesTheLockBack(): void
     {
+        // (cmd.exe can't leave a program running and say its number: there the task only ends)
+        $goesOn = Os::WINDOWS ? '' : "exec('sleep 20 > /dev/null 2>&1 & echo $!', \$out); \$note('pid', \$out[0]);";
         $this->boot("
-            Schedule::call(function () use (\$note) { \$note('started'); exec('sleep 20 > /dev/null 2>&1 & echo $!', \$out); \$note('pid', \$out[0]); exit(3); }, 'crashes')->withoutOverlapping();
+            Schedule::call(function () use (\$note) { \$note('started'); {$goesOn} exit(3); }, 'crashes')->withoutOverlapping();
         ");
         try {
             Assert::same('The task ended its process (exit code 3)', $this->ask('schedules/run', ['id' => '0:crashes'])['error']);
@@ -841,7 +843,7 @@ final class StudioActivityTest
         $worker = proc_open([Assert::php(), '-r', '
             require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; Lyn\Autoloader::register();
             $p = Lyn\Project::fromConfigFile(' . var_export($this->dir . '/lyn.json', true) . '); $p->runBootstrap();
-            Lyn\Dev\ActivityStore::keepIn($p->cacheDir()); Lyn\Schedule\Schedule::runNow(Lyn\Schedule\Schedule::all()[1]);'], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            Lyn\Dev\ActivityStore::keepIn($p->cacheDir()); Lyn\Schedule\Schedule::runNow(Lyn\Schedule\Schedule::all()[1]);'], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         self::until(fn (): bool => $this->ask('schedules')['tasks'][1]['running'] === true, 'it runs');
         proc_terminate($worker, 9);
         proc_close($worker);
@@ -894,7 +896,7 @@ final class StudioActivityTest
             'headers' => [['name' => 'X-Order', 'value' => '7']], 'attachments' => [['name' => 'päper "1".pdf', 'type' => 'application/pdf', 'bytes' => 26]],
         ], $mail);
         Assert::notContains('secret content', $answer->body);
-        Assert::notContains('secret content', (string) shell_exec('cat ' . escapeshellarg($this->dir) . '/.lyn-cache/studio/mail/*'), 'nor is it on the disk');
+        Assert::notContains('secret content', Os::contents($this->dir . '/.lyn-cache/studio/mail/*'), 'nor is it on the disk');
         $one = json_decode($this->send('mail/message', null, ['id' => $list[1]['id']])->body, true);
         Assert::same([null, null, [], []], [$one['replyTo'], $one['html'], $one['cc'], $one['attachments']]);
         Assert::same(['http' => 200, 'ok' => true], $this->ask('mail/clear', []));
@@ -937,7 +939,7 @@ final class StudioActivityTest
         chmod($this->dir . '/.lyn-cache/studio/mail', 0500);
         Assert::true(Mailer::send(self::message('Unkept')) !== '');
         chmod($this->dir . '/.lyn-cache/studio/mail', 0700);
-        if (!function_exists('posix_geteuid') || posix_geteuid() !== 0) { // (root writes everywhere)
+        if (!Os::WINDOWS && (!function_exists('posix_geteuid') || posix_geteuid() !== 0)) { // (root writes everywhere, and a mode closes no folder on Windows)
             Assert::notContains('Unkept', (string) json_encode($this->ask('mail')));
         }
         // The app's test helper isn't the app's mail
@@ -969,7 +971,7 @@ final class StudioActivityTest
         Assert::same([['PigeonTransport', 'failed', '� bytes'], ['PigeonTransport', 'failed', 'smtp://••••••••@mail.internal: password=•••••••• refused']], array_map(static fn (array $m): array => [$m['transport'], $m['status'], $m['error']], array_slice($list, 0, 2)));
         Assert::same(['smtp', 'failed'], [$list[2]['transport'], $list[2]['status']]);
         Assert::same('', $list[1]['subject']);
-        Assert::notContains('S3cr', (string) shell_exec('cat ' . escapeshellarg($this->dir) . '/.lyn-cache/studio/mail/*'));
+        Assert::notContains('S3cr', Os::contents($this->dir . '/.lyn-cache/studio/mail/*'));
     }
 
     private function file(string $path, string $contents): string
@@ -1042,10 +1044,10 @@ final class StudioActivityTest
         // The files, for nobody else on this computer
         $studio = $this->dir . '/.lyn-cache/studio';
         foreach (['', '/mail'] as $folder) {
-            Assert::same('0700', sprintf('%04o', fileperms($studio . $folder) & 07777), $folder);
+            Os::assertMode(0700, $studio . $folder);
         }
         foreach ([...glob($studio . '/mail/*') ?: [], $studio . '/on.json'] as $file) {
-            Assert::same('0600', sprintf('%04o', fileperms($file) & 07777), $file);
+            Os::assertMode(0600, $file);
         }
     }
 
@@ -1225,7 +1227,7 @@ final class StudioActivityTest
             try {
                 self::until(static fn (): bool => ($up = @fsockopen('127.0.0.1', $port)) !== false && fclose($up), 'lyn serve starts', 30);
             } catch (Throwable $e) {
-                self::stop($server);
+                Os::stop($server);
                 throw new RuntimeException($e->getMessage() . ': ' . file_get_contents($this->dir . '/serve.log'));
             }
             return $server;
@@ -1246,11 +1248,17 @@ final class StudioActivityTest
             $took = microtime(true) - $start;
             Assert::true($took > 2.5 && $took < 8, "php -S answers nobody else meanwhile, so it isn't kept waiting for long: {$took} s");
             // The dev server is restarted while the task runs: its port is free, and nothing is lost
-            self::stop($server);
+            Os::stop($server);
+            if (Os::WINDOWS) {
+                touch($this->dir . '/go'); // (php hands its open port on to the task there, and nothing can keep it from that)
+                self::until(fn (): bool => $this->noted('long') !== '', 'the task goes on without the server');
+            }
             self::until(static fn (): bool => ($up = @fsockopen('127.0.0.1', $port)) === false || !fclose($up), 'the port is free: the task doesn\'t hold it');
             $server = $serve();
-            Assert::same(true, $ask('/_lyn/studio/api/schedules')['tasks'][0]['running'], 'the task goes on');
-            touch($this->dir . '/go');
+            if (!Os::WINDOWS) {
+                Assert::same(true, $ask('/_lyn/studio/api/schedules')['tasks'][0]['running'], 'the task goes on');
+                touch($this->dir . '/go');
+            }
             self::until(static fn (): bool => ($ask('/_lyn/studio/api/schedules')['tasks'][0]['running'] ?? null) === false, 'and ends');
             Assert::same('ran', $ask('/_lyn/studio/api/schedules')['tasks'][0]['lastRun']['status']);
             Assert::same($messages, $ask('/_lyn/studio/api/mail')['messages'], 'the mails are still there');
@@ -1258,23 +1266,8 @@ final class StudioActivityTest
             Assert::same('{"id":1}', $ask('/_lyn/studio/api/live')['events'][0]['payload'] ?? null);
         } finally {
             touch($this->dir . '/go');
-            self::stop($server);
+            Os::stop($server);
         }
-    }
-
-    /** Ends `lyn serve` and the php -S it started, and only those. @param resource $server */
-    private static function stop($server): void
-    {
-        if (!is_resource($server)) {
-            return; // stopped already
-        }
-        $status = proc_get_status($server);
-        $children = $status['running'] ? array_filter(explode("\n", trim((string) shell_exec('pgrep -P ' . $status['pid'])))) : [];
-        foreach ($children as $pid) {
-            exec('kill ' . (int) $pid . ' 2>/dev/null');
-        }
-        proc_terminate($server);
-        proc_close($server);
     }
 }
 

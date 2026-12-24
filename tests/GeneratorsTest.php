@@ -47,7 +47,7 @@ final class GeneratorsTest
             $this->$name();
         } finally {
             Db::reset();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 

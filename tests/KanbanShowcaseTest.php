@@ -147,7 +147,7 @@ final class KanbanShowcaseTest
             $t->live(['tasks'], 0, stream: true)->assertOk()->assertHeader('Content-Type', 'text/event-stream');
 
             // 7. Headless Browser Hydration + Real HTML5 Drag-and-Drop + Filter Back History!
-            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            $node = Os::node();
             if ($node !== '') {
                 $freshBoard = $t->rpc('Kanban\\Ui\\Actions\\load_kanban_board', ['SFL'])->assertRpcOk()->rpcResult();
                 $snap = $t->browser('/')

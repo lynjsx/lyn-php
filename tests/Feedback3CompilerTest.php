@@ -144,7 +144,7 @@ PHP;
             Assert::same(['name' => 'Ann', 'token' => 'tok-whole'], $props['user'], 'implode() reads all of it');
             Assert::same([['id' => 1, 'secret' => 'row-secret']], $props['rows'], 'a row changed in place is sent whole');
 
-            $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+            $nodeBin = Os::node();
             if ($nodeBin === '') {
                 echo "  (Feedback3CompilerTest: browser scenarios skipped, node not found)\n";
                 return;

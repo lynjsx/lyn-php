@@ -314,7 +314,7 @@ final class HardeningBaselineTest
     /** H-09, H-25 in the browser runtime: Page::redirect() to another origin, srcset and data: URLs */
     private function browserRedirectsAndAttributes(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             echo "  (HardeningBaselineTest browser part skipped: node not found)\n";
             return;
@@ -472,14 +472,12 @@ final class HardeningBaselineTest
         Assert::same("..\r\n..x\r\n", SmtpTransport::dataSection(".\r\n.x"), 'a first line too');
 
         // A real send over a socket pair ends the message once
-        [$client, $server] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
+        [$client, $server] = Os::sockets();
         stream_set_timeout($client, 3);
         fwrite($server, "220 mail.test ESMTP\r\n250 mail.test\r\n250 OK\r\n250 OK\r\n354 Go\r\n250 Queued\r\n");
         (new SmtpTransport(host: 'mail.test', port: 25, encryption: 'none', streamFactory: static fn () => $client))
             ->send(Message::make()->from('a@lyn.test')->to('b@lyn.test')->subject('Hi')->text("a\r.\rb"));
-        stream_set_blocking($server, false);
-        $wire = (string) stream_get_contents($server);
-        fclose($server);
+        $wire = Os::received($server);
         Assert::same(1, substr_count($wire, "\r\n.\r\n"), 'one end of message');
 
         $tls = SmtpTransport::tlsOptions('mail.test');
@@ -506,18 +504,20 @@ final class HardeningBaselineTest
         $root = $this->tempDir();
         $outside = $this->tempDir();
         file_put_contents("{$outside}/secret.txt", 'top secret');
-        symlink($outside, "{$root}/out");
+        $linked = Os::link($outside, "{$root}/out");
         $disk = new LocalDisk($root, '/s');
         Assert::true($disk->put('in/a.txt', 'ok') && $disk->get('in/a.txt') === 'ok', 'normal paths work');
-        Assert::throws(static fn () => $disk->get('out/secret.txt'), 'outside the disk');
-        Assert::throws(static fn () => $disk->put('out/new.txt', 'x'), 'outside the disk');
-        Assert::true(!is_file("{$outside}/new.txt"), 'nothing written outside');
+        if ($linked) {
+            Assert::throws(static fn () => $disk->get('out/secret.txt'), 'outside the disk');
+            Assert::throws(static fn () => $disk->put('out/new.txt', 'x'), 'outside the disk');
+            Assert::true(!is_file("{$outside}/new.txt"), 'nothing written outside');
+        }
         Assert::same(null, (new LocalDisk($root . '/not-yet', '/s'))->get('a.txt'), 'a root that does not exist yet');
 
         $log = $this->tempDir() . '/logs/mail.log';
         (new LogTransport($log))->send(Message::make()->from('a@lyn.test')->to('b@lyn.test')->subject('Reset')->text('https://app.test/reset/abc'));
-        Assert::same('0600', substr(sprintf('%o', fileperms($log)), -4), 'the mail log (reset links) is private');
-        Assert::same('0700', substr(sprintf('%o', fileperms(dirname($log))), -4));
+        Os::assertMode(0600, $log, 'the mail log (reset links) is private');
+        Os::assertMode(0700, dirname($log));
     }
 
     /** H-31, H-08: outgoing requests check TLS, never follow redirects, and refuse header injection */
@@ -566,7 +566,7 @@ final class HardeningBaselineTest
         $port = HmrBinary::freePort();
         $server = proc_open(
             [Assert::php(), ...$options, '-S', "127.0.0.1:{$port}", ...($router !== null ? [$router] : [])],
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']],
             $pipes,
         );
         Assert::true(is_resource($server), 'php -S started');

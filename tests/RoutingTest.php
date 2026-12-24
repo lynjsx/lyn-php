@@ -371,7 +371,7 @@ final class RoutingTest
     /** PHP renders every page the scenario visits; Node clicks through them with the real runtime. */
     private function testBrowserNavigation(App $app): void
     {
-        $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+        $nodeBin = Os::node();
         if ($nodeBin === '') {
             echo "  (browser navigation skipped: node not found)\n";
             return;

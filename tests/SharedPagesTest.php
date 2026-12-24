@@ -16,7 +16,7 @@ final class SharedPagesTest
 {
     public function run(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             Assert::true(getenv('CI') === false, 'CI has Node to run the pages with');
             return;
@@ -52,8 +52,8 @@ final class SharedPagesTest
      */
     private function pages(string $node, string $answers, string $only, array $cases): void
     {
-        $command = implode(' ', array_map('escapeshellarg', [$node, __DIR__ . '/js/pages.js', dirname(__DIR__) . '/src/Dev/ui', $answers, ...($only === '' ? [] : [$only])]));
-        exec(($only === '' ? '' : 'LYN_TEST_DOM=./jsdom.js ') . $command . ' 2>&1', $lines);
+        [$said] = Os::run([$node, __DIR__ . '/js/pages.js', dirname(__DIR__) . '/src/Dev/ui', $answers, ...($only === '' ? [] : [$only])], $only === '' ? [] : ['LYN_TEST_DOM' => './jsdom.js']);
+        $lines = explode("\n", trim($said));
         $in = $only === '' ? 'the pages' : 'the pages in jsdom';
         $seen = [];
         foreach ($lines as $line) {
