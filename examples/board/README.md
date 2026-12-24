@@ -22,5 +22,7 @@ Things to try:
 - `ownerName()` (`ui/Board/team.lyn`) reads `data/team.json`, so it runs on the server. The page carries the
   names the first render needed; reassign a task and the browser asks the server for the new name.
 - Add a task: a new card, rendered by the browser.
+- Choose a size under the board and click "Check the size": `SizeCheck` (`ui/components/SizeCheck.lyn`) asks the
+  server with `checkTaskSize()`, and its `if` on the answer switches to the other markup in the browser.
 
 `public/index.php` serves it in production, as in `examples/site`.
