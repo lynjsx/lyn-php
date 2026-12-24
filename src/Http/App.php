@@ -91,9 +91,11 @@ final class App
         if ($this->admin === null) {
             $this->admin = new AdminPanel(
                 project: $this->project,
+                title: $this->adminTitle(),
                 allowLoopbackDev: true,
                 rpcPath: $this->rpcPath,
                 studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+                development: true,
             );
         }
         return $this;
@@ -118,7 +120,7 @@ final class App
         ?callable $guard = null,
         ?string $ability = null,
         ?callable $authenticate = null,
-        string $title = 'Lyn Admin',
+        ?string $title = null,
         bool $builtInLogin = true,
         ?bool $requireLogin = null,
         bool $autoDiscover = true,
@@ -131,7 +133,8 @@ final class App
         }
         $this->admin = new AdminPanel(
             project: $this->project,
-            title: $title,
+            // Default: "name" in lyn.json
+            title: $title ?? $this->adminTitle(),
             guard: $guard !== null ? Closure::fromCallable($guard) : null,
             ability: $ability,
             authenticate: $authenticate !== null ? Closure::fromCallable($authenticate) : null,
@@ -144,8 +147,16 @@ final class App
             prefix: $prefix,
             rpcPath: $this->rpcPath,
             studioUrl: fn (): ?string => $this->studio !== null ? Studio::PREFIX : null,
+            development: fn (): bool => $this->hmr !== null, // (hot() may be called before or after admin())
         );
         return $this;
+    }
+
+    /** "<name in lyn.json> Admin", or "Lyn Admin" */
+    private function adminTitle(): string
+    {
+        $name = $this->project->name();
+        return $name !== null ? $name . ' Admin' : 'Lyn Admin';
     }
 
     /**
@@ -166,7 +177,8 @@ final class App
         $this->studio = new Studio(
             $this->project,
             $this->profiler,
-            $migrationsDir,
+            // "migrations" in lyn.json, else database/migrations
+            $migrationsDir ?? $this->project->migrationsDir(),
             $guard !== null ? Closure::fromCallable($guard) : null,
             fn (): array => $this->describeMiddlewares(),
             $allowedHosts,
@@ -200,10 +212,13 @@ final class App
      * Handles the current request from PHP's globals and sends the response. An exception nothing answered
      * is logged (ServerRegistry's logger, else error_log) and the visitor gets a plain 500 page: with
      * display_errors on, PHP would print its message and stack trace with status 200. In debug mode, or with
-     * hot(), it is thrown, for PHP and the error page to show.
+     * hot() for a visitor at this computer, it is thrown, for PHP and the error page to show.
      */
     public function run(): void
     {
+        if ($this->studio !== null) {
+            \Lyn\Dev\ActivityStore::keepIn($this->project->cacheDir()); // the app's mails, for Studio's page
+        }
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
         try {
@@ -217,11 +232,11 @@ final class App
                 $response = $this->handle($method, $uri, $request->headers, $request->body);
             }
         } catch (Throwable $e) {
-            if ($this->hmr !== null || ServerRegistry::isDebug()) {
+            if (ServerRegistry::isDebug() || ($this->hmr !== null && ErrorPage::isAllowed())) {
                 throw $e;
             }
             ServerRegistry::report($e, $method . ' ' . Request::pathOf($uri));
-            $response = new Response(500, [
+            $response = $this->hmr !== null || ErrorPage::onDevServer() ? $this->withSecurityHeaders(ErrorPage::plain()) : new Response(500, [
                 'Content-Type' => 'text/html; charset=utf-8',
                 'Cache-Control' => 'no-store',
             ] + SecurityHeaders::defaults(), "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Server error</title></head>\n"
@@ -234,7 +249,8 @@ final class App
     private static function refuseInProduction(string $what): void
     {
         if (\Lyn\Config\Env::isProduction()) {
-            throw new \LogicException("{$what} is for development, and APP_ENV is production (or LYN_ENV)."
+            $why = \Lyn\Config\Env::unknownStage() ?? 'APP_ENV is production (or LYN_ENV)';
+            throw new \LogicException("{$what} is for development, and {$why}."
                 . ' Remove the call from the production entry point (or set APP_ENV to something else where you develop).');
         }
     }
@@ -422,7 +438,7 @@ final class App
             $json = $request->json();
             return [
                 'kind' => 'rpc',
-                'handler' => is_array($json) && isset($json['fn']) ? (string) $json['fn'] : 'batch',
+                'handler' => is_array($json) && is_string($json['fn'] ?? null) ? $json['fn'] : 'batch',
                 'params' => [],
             ];
         }

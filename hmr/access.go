@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 )
 
@@ -68,10 +69,14 @@ func local(name string) bool {
 	return name == "localhost" || strings.HasSuffix(name, ".localhost") || strings.HasSuffix(name, ".test")
 }
 
-// hostName is a Host without its port and brackets, in lower case.
+// hostAndPort is a name or address, or an IPv6 address in brackets, and maybe a port.
+var hostAndPort = regexp.MustCompile(`^(?:\[([^\[\]]*:[^\[\]]*)\]|([^:\[\]]*))(?::\d*)?$`)
+
+// hostName is a Host without its port and brackets, in lower case. What is no such thing stays as it is and names
+// nothing: localhost:80@evil.test isn't localhost, and [::1].evil.test isn't ::1.
 func hostName(host string) string {
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
+	if m := hostAndPort.FindStringSubmatch(host); m != nil {
+		host = m[1] + m[2]
 	}
-	return strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	return strings.ToLower(strings.TrimSuffix(host, "."))
 }

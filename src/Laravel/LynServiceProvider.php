@@ -7,6 +7,7 @@ namespace Lyn\Laravel;
 use Illuminate\Contracts\Http\Kernel;
 use Illuminate\Support\Facades\Blade;
 use Illuminate\Support\ServiceProvider;
+use Lyn\Compiler\SourceFile;
 use Lyn\Integration\Islands;
 use Lyn\Laravel\Http\InjectAssets;
 use Lyn\Project;
@@ -62,6 +63,7 @@ final class LynServiceProvider extends ServiceProvider
                 $watch,
                 $pages === false || $pages === null ? $pages : (string) $pages,
                 (string) ($config['pages']['navigation'] ?? 'spa'),
+                settings: in_array($config['extension'] ?? null, SourceFile::EXTENSIONS, true) ? ['extension' => $config['extension']] : [],
             );
         });
 

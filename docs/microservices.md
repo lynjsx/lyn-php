@@ -42,7 +42,7 @@ Generate the exact worker commands and environment variables for systemd, Docker
 vendor/bin/lyn split:plan --replicas 2 --port 8080
 ```
 
-Set these environment variables on your nodes (no `bootstrap.php` wiring needed — `Mesh::bootFromEnv()` auto-configures on boot):
+Set these environment variables on your nodes (no `app/boot.php` wiring needed — `Mesh::bootFromEnv()` auto-configures on boot):
 
 - **On each service worker**:
   ```bash
@@ -95,7 +95,8 @@ Set these environment variables on your nodes (no `bootstrap.php` wiring needed 
 Every node holds `INTERNAL_SERVICE_KEY`, so one compromised worker can sign calls to every other node, as any
 caller and any user. Per-service keys remove that: each caller signs with its own Ed25519 secret key, and each
 node lists the public keys it accepts, by caller name. A node that holds only public keys can verify calls but
-can't make one. (Needs the `sodium` extension, which PHP bundles.)
+can't make one. (Needs the `sodium` extension, which PHP bundles; on Windows, put
+`extension=sodium` in php.ini.)
 
 Make a keypair for each node that calls others: the gateway, and any worker that calls on to another.
 
@@ -149,7 +150,7 @@ nothing changes: calls are signed and checked with `INTERNAL_SERVICE_KEY` as bef
 ### Manual Mesh Registration (Custom Timeouts, Retries & Prefixes)
 
 ```php
-// bootstrap.php
+// app/boot.php
 use Lyn\Config\Env;
 use Lyn\Service\Mesh;
 

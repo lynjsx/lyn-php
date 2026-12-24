@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Compiler\SourceFile;
+use Lyn\Ui\UiKit;
 use RuntimeException;
 
 /**
@@ -18,7 +20,16 @@ final class AppScaffold
     private const KEPT = ['composer.json', 'composer.lock', 'vendor', '.git', '.gitignore', 'README.md', 'LICENSE'];
 
     /**
-     * Scaffolds a ready-to-run Lyn app using one of the built-in presets:
+     * The folders every preset creates (the standard project layout shared by every Lyn port, see
+     * docs/project-structure.md). Empty ones get a .gitkeep.
+     *
+     * @var list<string>
+     */
+    public const STANDARD_DIRS = ['app', 'ui/pages', 'ui/components', 'public', 'database', 'database/migrations'];
+
+    /**
+     * Scaffolds a ready-to-run Lyn app using one of the built-in presets, all in the standard layout
+     * (lyn.json, .env, .gitignore, app/boot.php, ui/pages, ui/components, public/, database/migrations):
      * - `default`: Full-stack app (.env, SQLite DB, migrations, Auth, Validation, SecurityHeaders, Pages, Studio)
      * - `minimal`: Lean starter with zero DB/Auth boilerplate (Layout + reactive Index page)
      * - `api`: Headless JSON REST API starter (SQLite, migrations, Cors, RateLimit, CRUD endpoints)
@@ -26,34 +37,39 @@ final class AppScaffold
      *
      * @return list<string> created relative file paths
      */
-    public static function createApp(string $targetDir, string $preset = 'default'): array
+    public static function createApp(string $targetDir, string $preset = 'default', string $extension = SourceFile::EXTENSIONS[0]): array
     {
         $preset = strtolower(trim($preset));
         if (!in_array($preset, self::PRESETS, true)) {
             throw new RuntimeException("Unknown starter preset '{$preset}'. Valid presets: " . implode(', ', self::PRESETS));
         }
 
+        if (!in_array($extension, SourceFile::EXTENSIONS, true)) {
+            throw new RuntimeException("Unknown extension '{$extension}': Lyn's source files end in ." . implode(' or .', SourceFile::EXTENSIONS));
+        }
+
         $targetDir = rtrim($targetDir, '/\\');
         if ($targetDir === '') {
             throw new RuntimeException('Name a directory for the app.');
+        }
+        if (is_file($targetDir)) {
+            throw new RuntimeException("'{$targetDir}' is a file, not a folder.");
         }
         // A folder where `composer require` or `git init` ran first is fine: their files stay as they are
         if (is_dir($targetDir) && array_diff(scandir($targetDir) ?: [], ['.', '..', ...self::KEPT]) !== []) {
             throw new RuntimeException("Directory '{$targetDir}' already exists and is not empty.");
         }
 
+        $name = self::appName($targetDir, $preset === 'api' ? 'Lyn API' : 'Lyn App');
+        $files = self::standardFiles($name, $extension);
         if ($preset === 'minimal') {
-            return self::writeFiles($targetDir, self::minimalFiles());
+            return self::writeFiles($targetDir, $extension, array_merge($files, self::minimalFiles()));
         }
         if ($preset === 'api') {
-            return self::writeFiles($targetDir, self::apiFiles());
+            return self::writeFiles($targetDir, $extension, array_merge($files, self::apiFiles()));
         }
 
-        $appKey = bin2hex(random_bytes(32));
-        $files = [
-            '.env' => "APP_NAME=\"Lyn App\"\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_KEY={$appKey}\nDB_DSN=sqlite:database/app.sqlite\n",
-            '.gitignore' => ".lyn-cache/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\n.env\nvendor/\n",
-            'lyn.json' => "{\n    \"sources\": {\n        \"ui\": \"App\\\\Ui\"\n    },\n    \"cache\": \".lyn-cache\",\n    \"pages\": \"ui/Pages\",\n    \"navigation\": \"spa\",\n    \"bootstrap\": \"app/boot.php\"\n}\n",
+        $files = array_merge($files, [
             'app/boot.php' => <<<'PHP'
 <?php
 
@@ -73,8 +89,10 @@ if (str_starts_with($dsn, 'sqlite:') && !str_starts_with($dsn, 'sqlite:/') && $d
 }
 
 if (!Db::hasConnection()) {
-    Db::connect($dsn);
-    (new Migrator($root . '/database/migrations'))->migrate();
+    Db::register($dsn); // opened by the first query: a page that asks nothing of the database doesn't wait for it
+    if (!Env::isProduction()) {
+        (new Migrator($root . '/database/migrations'))->migrate(); // in production, when you deploy: vendor/bin/lyn migrate
+    }
 }
 
 Auth::configure(
@@ -119,7 +137,7 @@ require __DIR__ . '/../vendor/autoload.php';
     ->use(new \Lyn\Http\SecurityHeaders())
     ->run();
 PHP,
-            'ui/Pages/Index.lyn' => <<<'PHP'
+            'ui/pages/Index.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
@@ -127,11 +145,12 @@ namespace App\Ui\Pages;
 use Lyn\Auth;
 use Lyn\Page;
 
+use function App\Ui\Components\Counter;
+
 function Index(): mixed
 {
     Page::title((string) env('APP_NAME', 'Lyn App'));
     $user = Auth::user();
-    $count = state(0);
 
     return (
         <main style="max-width:640px;margin:48px auto;font-family:system-ui,sans-serif;padding:0 16px">
@@ -140,7 +159,7 @@ function Index(): mixed
                 {$user !== null ? 'Signed in as ' . $user['email'] : 'Full-stack PHP without the bloat.'}
             </p>
             <div style="display:flex;gap:12px;align-items:center;margin:20px 0">
-                <button onClick={() => $count++}>Clicked {$count} times</button>
+                <Counter />
                 <a href="/login">Sign in</a>
                 <a href="/dashboard">Dashboard</a>
                 <a href="/_lyn/studio">Lyn Studio</a>
@@ -149,7 +168,19 @@ function Index(): mixed
     );
 }
 PHP,
-            'ui/Pages/Login.lyn' => <<<'PHP'
+            'ui/components/Counter.lyn' => <<<'PHP'
+<?php
+
+namespace App\Ui\Components;
+
+function Counter(int $start = 0): mixed
+{
+    $count = state($start);
+
+    return <button type="button" onClick={() => $count++}>Clicked {$count} times</button>;
+}
+PHP,
+            'ui/pages/Login.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
@@ -220,7 +251,7 @@ function Login(): mixed
     );
 }
 PHP,
-            'ui/Pages/Dashboard.lyn' => <<<'PHP'
+            'ui/pages/Dashboard.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
@@ -250,25 +281,39 @@ function Dashboard(): mixed
     );
 }
 PHP,
-        ];
+        ]);
 
         if ($preset === 'saas') {
             $files = array_merge($files, self::saasOverlayFiles());
         }
 
-        return self::writeFiles($targetDir, $files);
+        return self::writeFiles($targetDir, $extension, $files);
     }
 
     /**
      * @param array<string, string> $files
      * @return list<string>
      */
-    private static function writeFiles(string $targetDir, array $files): array
+    private static function writeFiles(string $targetDir, string $extension, array $files): array
     {
         $created = [];
         $files = ['composer.json' => self::composerJson($targetDir)] + $files;
+        // Every standard folder exists, even when the preset puts nothing in it
+        foreach (array_reverse(self::STANDARD_DIRS) as $dir) { // database/migrations before database
+            $has = false;
+            foreach (array_keys($files) as $rel) {
+                if (str_starts_with($rel, $dir . '/')) {
+                    $has = true;
+                    break;
+                }
+            }
+            if (!$has) {
+                $files[$dir . '/.gitkeep'] = '';
+            }
+        }
         foreach ($files as $rel => $content) {
-            $full = $targetDir . DIRECTORY_SEPARATOR . $rel;
+            $rel = SourceFile::is($rel) ? dirname($rel) . '/' . SourceFile::name($rel) . '.' . $extension : $rel;
+            $full = $targetDir . '/' . $rel;
             if ($rel === '.gitignore' && is_file($full)) {
                 // .env holds the app's key: it must be ignored in a repository that was there first, too
                 $has = preg_split('/\R/', (string) file_get_contents($full)) ?: [];
@@ -281,14 +326,53 @@ PHP,
             if (is_file($full)) {
                 continue;
             }
-            $dir = dirname($full);
-            if (!is_dir($dir)) {
-                mkdir($dir, 0775, true);
-            }
-            file_put_contents($full, $content);
+            UiKit::writeNew($full, $content, false, 'nothing was changed', 'File');
             $created[] = $rel;
         }
         return $created;
+    }
+
+    /**
+     * lyn.json with every standard key, .env and .gitignore: the same in every preset.
+     *
+     * @return array<string, string>
+     */
+    private static function standardFiles(string $name, string $extension): array
+    {
+        $appKey = bin2hex(random_bytes(32));
+        return [
+            'lyn.json' => self::lynJson($name, $extension),
+            '.env' => 'APP_NAME=' . json_encode($name, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_KEY={$appKey}\n"
+                . "DB_DSN=sqlite:database/app.sqlite\n",
+            '.gitignore' => ".lyn-cache/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\n.env\nvendor/\n",
+        ];
+    }
+
+    /** The standard lyn.json (docs/project-structure.md), every key written out so it is easy to change. */
+    public static function lynJson(string $name, string $extension = SourceFile::EXTENSIONS[0]): string
+    {
+        return json_encode([
+            'name' => $name,
+            'sources' => ['ui' => 'App\\Ui'],
+            'pages' => 'ui/pages',
+            'components' => 'ui/components',
+            'extension' => $extension,
+            'public' => 'public',
+            'cache' => '.lyn-cache',
+            'navigation' => 'spa',
+            'bootstrap' => 'app/boot.php',
+            'database' => 'database/app.sqlite',
+            'migrations' => 'database/migrations',
+            'port' => 8080,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
+    }
+
+    /** The app's name from its folder: "my-shop" => "My Shop"; $default for a name without letters or digits. */
+    private static function appName(string $targetDir, string $default): string
+    {
+        $base = basename((string) (realpath($targetDir) ?: $targetDir));
+        $words = trim((string) preg_replace('/[^A-Za-z0-9]+/', ' ', $base));
+        return $words === '' ? $default : ucwords($words);
     }
 
     private static function composerJson(string $targetDir): string
@@ -308,8 +392,14 @@ PHP,
     private static function minimalFiles(): array
     {
         return [
-            '.gitignore' => ".lyn-cache/\nvendor/\n",
-            'lyn.json' => "{\n    \"sources\": {\n        \"ui\": \"App\\\\Ui\"\n    },\n    \"cache\": \".lyn-cache\",\n    \"pages\": \"ui/Pages\",\n    \"navigation\": \"spa\"\n}\n",
+            // No database code: "database" in lyn.json gives Db a SQLite file the first time a query runs
+            'app/boot.php' => <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+\Lyn\Config\Env::load(dirname(__DIR__) . '/.env');
+PHP,
             'public/index.php' => <<<'PHP'
 <?php
 
@@ -323,7 +413,7 @@ if (is_file($vendor)) {
     ->use(new \Lyn\Http\SecurityHeaders())
     ->run();
 PHP,
-            'ui/Pages/Layout.lyn' => <<<'PHP'
+            'ui/pages/Layout.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
@@ -335,7 +425,7 @@ function Layout(mixed $children): mixed
             <head>
                 <meta charset="utf-8" />
                 <meta name="viewport" content="width=device-width, initial-scale=1" />
-                <title>Lyn App</title>
+                <title>{env('APP_NAME', 'Lyn App')}</title>
             </head>
             <body style="margin:0;font-family:system-ui,-apple-system,sans-serif;background:#f8fafc;color:#0f172a">
                 <main style="max-width:720px;margin:56px auto;padding:0 20px">{$children}</main>
@@ -344,25 +434,39 @@ function Layout(mixed $children): mixed
     );
 }
 PHP,
-            'ui/Pages/Index.lyn' => <<<'PHP'
+            'ui/pages/Index.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
 
+use function App\Ui\Components\Counter;
+
 function Index(): mixed
 {
-    $count = state(0);
-
     return (
         <section style="background:#fff;border:1px solid #e2e8f0;border-radius:8px;padding:28px">
             <h1 style="margin:0 0 8px">Welcome to Lyn</h1>
             <p style="margin:0 0 18px;color:#475569">Minimal zero-dependency PHP 8.2+ reactive starter.</p>
-            <div style="display:flex;align-items:center;gap:12px">
-                <button type="button" onClick={() => { if ($count > 0) { $count--; } }} style="padding:8px 14px;cursor:pointer">− 1</button>
-                <strong style="font-size:20px;min-width:32px;text-align:center">{$count}</strong>
-                <button type="button" onClick={() => { $count++; }} style="padding:8px 14px;cursor:pointer">+ 1</button>
-            </div>
+            <Counter />
         </section>
+    );
+}
+PHP,
+            'ui/components/Counter.lyn' => <<<'PHP'
+<?php
+
+namespace App\Ui\Components;
+
+function Counter(int $start = 0): mixed
+{
+    $count = state($start);
+
+    return (
+        <div style="display:flex;align-items:center;gap:12px">
+            <button type="button" onClick={() => { if ($count > 0) { $count--; } }} style="padding:8px 14px;cursor:pointer">− 1</button>
+            <strong style="font-size:20px;min-width:32px;text-align:center">{$count}</strong>
+            <button type="button" onClick={() => { $count++; }} style="padding:8px 14px;cursor:pointer">+ 1</button>
+        </div>
     );
 }
 PHP,
@@ -372,11 +476,7 @@ PHP,
     /** @return array<string, string> */
     private static function apiFiles(): array
     {
-        $appKey = bin2hex(random_bytes(32));
         return [
-            '.env' => "APP_NAME=\"Lyn API\"\nAPP_ENV=local\nAPP_DEBUG=true\nAPP_KEY={$appKey}\nDB_DSN=sqlite:database/api.sqlite\n",
-            '.gitignore' => ".lyn-cache/\ndatabase/*.sqlite\ndatabase/*.sqlite-*\n.env\nvendor/\n",
-            'lyn.json' => "{\n    \"sources\": {\n        \"ui\": \"App\\\\Api\"\n    },\n    \"cache\": \".lyn-cache\",\n    \"pages\": false,\n    \"bootstrap\": \"app/boot.php\"\n}\n",
             'app/boot.php' => <<<'PHP'
 <?php
 
@@ -389,13 +489,15 @@ use Lyn\Db\Migrator;
 $root = dirname(__DIR__);
 Env::load($root . '/.env');
 
-$dsn = (string) Env::get('DB_DSN', 'sqlite:' . $root . '/database/api.sqlite');
+$dsn = (string) Env::get('DB_DSN', 'sqlite:' . $root . '/database/app.sqlite');
 if (str_starts_with($dsn, 'sqlite:') && !str_starts_with($dsn, 'sqlite:/') && $dsn !== 'sqlite::memory:') {
     $dsn = 'sqlite:' . $root . '/' . substr($dsn, 7);
 }
 if (!Db::hasConnection()) {
-    Db::connect($dsn);
-    (new Migrator($root . '/database/migrations'))->migrate();
+    Db::register($dsn); // opened by the first query: a page that asks nothing of the database doesn't wait for it
+    if (!Env::isProduction()) {
+        (new Migrator($root . '/database/migrations'))->migrate(); // in production, when you deploy: vendor/bin/lyn migrate
+    }
 }
 PHP,
             'database/migrations/2026_01_01_000001_create_items_table.php' => <<<'PHP'
@@ -434,10 +536,11 @@ if (is_file($vendor)) {
     ->use(new \Lyn\Http\Cors(['*']))
     ->run();
 PHP,
-            'ui/Api/Health.lyn' => <<<'PHP'
+            // JSON endpoints only: ui/pages and ui/components start empty
+            'ui/api/Health.lyn' => <<<'PHP'
 <?php
 
-namespace App\Api\Api;
+namespace App\Ui\Api;
 
 use Lyn\Route;
 
@@ -448,10 +551,10 @@ function health(): array
     return ['ok' => true, 'service' => 'lyn-api'];
 }
 PHP,
-            'ui/Api/Items.lyn' => <<<'PHP'
+            'ui/api/Items.lyn' => <<<'PHP'
 <?php
 
-namespace App\Api\Api;
+namespace App\Ui\Api;
 
 use Lyn\Db\Db;
 use Lyn\RateLimit;
@@ -533,7 +636,7 @@ final class ProjectRecord extends Model
     protected static array $fillable = ['name', 'plan', 'status'];
 }
 PHP,
-            'ui/Pages/Projects.lyn' => <<<'PHP'
+            'ui/pages/Projects.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
@@ -602,7 +705,7 @@ function Projects(): mixed
     );
 }
 PHP,
-            'ui/Pages/Settings.lyn' => <<<'PHP'
+            'ui/pages/Settings.lyn' => <<<'PHP'
 <?php
 
 namespace App\Ui\Pages;
@@ -635,11 +738,8 @@ PHP,
         if ($slug === '') {
             throw new RuntimeException("Invalid migration name: '{$name}'");
         }
-        if (!is_dir($migrationsDir)) {
-            mkdir($migrationsDir, 0775, true);
-        }
         $filename = date('Y_m_d_His') . '_' . $slug . '.php';
-        $path = rtrim($migrationsDir, '/\\') . DIRECTORY_SEPARATOR . $filename;
+        $path = rtrim(\Lyn\Runtime\Path::slashes($migrationsDir), '/\\') . '/' . $filename;
         $tableGuess = preg_replace('/^(create_|add_.*_to_|drop_)/', '', $slug);
         $tableGuess = preg_replace('/_table$/', '', (string) $tableGuess) ?: 'items';
 
@@ -664,7 +764,7 @@ return [
 ];
 PHP;
 
-        file_put_contents($path, $stub);
+        UiKit::writeNew($path, $stub, false, 'run it again in a second', 'Migration');
         return $path;
     }
 
@@ -678,13 +778,7 @@ PHP;
             throw new RuntimeException("Invalid model name: '{$name}'");
         }
         $class = ucfirst($class);
-        if (!is_dir($modelsDir)) {
-            mkdir($modelsDir, 0775, true);
-        }
-        $path = rtrim($modelsDir, '/\\') . DIRECTORY_SEPARATOR . $class . '.php';
-        if (is_file($path)) {
-            throw new RuntimeException("Model already exists: {$path}");
-        }
+        $path = rtrim(\Lyn\Runtime\Path::slashes($modelsDir), '/\\') . '/' . $class . '.php';
 
         $stub = <<<PHP
 <?php
@@ -707,7 +801,7 @@ final class {$class} extends Model
 }
 PHP;
 
-        file_put_contents($path, $stub);
+        UiKit::writeNew($path, $stub, false, 'nothing was changed', 'Model');
         return $path;
     }
 }

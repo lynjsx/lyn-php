@@ -162,7 +162,7 @@ final class BrowserFunctionsTest
     /** The selected code runs, also when a page brings functions the browser already has. */
     private function theCodeRuns(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             echo "  (browser functions run check skipped: node not found)\n";
             return;

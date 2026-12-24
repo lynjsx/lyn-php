@@ -162,7 +162,7 @@ final class FileStore implements Store, Listing
         } finally {
             umask($old);
         }
-        if ($written !== strlen($text) || !@rename($tmp, $file)) {
+        if ($written !== strlen($text) || !\Lyn\Runtime\Path::move($tmp, $file)) {
             @unlink($tmp);
             throw new RuntimeException("Can't write the cache file {$file}");
         }

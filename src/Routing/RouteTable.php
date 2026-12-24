@@ -8,6 +8,8 @@ use Closure;
 use Lyn\Compiler\CompileError;
 use Lyn\Compiler\Project\Symbol;
 use Lyn\Compiler\Project\SymbolTable;
+use Lyn\Compiler\SourceFile;
+use Lyn\Runtime\Path;
 
 /**
  * The pages of a project and their URLs.
@@ -50,8 +52,8 @@ final class RouteTable
     {
         $self = new self();
         $self->load = $load;
-        $pagesDir = $pagesDir !== null ? rtrim($pagesDir, DIRECTORY_SEPARATOR) : null;
-        $inPages = static fn (string $path): bool => $pagesDir !== null && str_starts_with($path, $pagesDir . DIRECTORY_SEPARATOR);
+        $pagesDir = $pagesDir !== null ? rtrim(Path::slashes($pagesDir), '/') : null;
+        $inPages = static fn (string $path): bool => $pagesDir !== null && str_starts_with($path, $pagesDir . '/');
 
         $components = array_values(array_filter($table->all(), static fn (Symbol $s): bool => $s->isComponent()));
         usort($components, static fn (Symbol $a, Symbol $b): int => [$a->path, $a->offset] <=> [$b->path, $b->offset]);
@@ -66,11 +68,11 @@ final class RouteTable
             if (!$inPages($path)) {
                 continue;
             }
-            $base = basename($path, '.lyn');
+            $base = SourceFile::name($path);
             if ($base === 'Layout') {
                 $layout = $byName['layout'] ?? null;
                 if ($layout === null) {
-                    $self->problem('Layout.lyn in the pages folder must declare the component Layout', $path, 0, $displayPath);
+                    $self->problem(basename($path) . ' in the pages folder must declare the component Layout', $path, 0, $displayPath);
                     continue;
                 }
                 if (!in_array('children', array_column($layout->params, 'name'), true)) {
@@ -85,7 +87,7 @@ final class RouteTable
             } elseif ($base === 'NotFound' && dirname($path) === $pagesDir && isset($byName['notfound'])) {
                 $self->notFound = $byName['notfound']->fqn;
             } elseif (preg_match('/^[A-Z][A-Za-z0-9]*$/', $base) && !isset($byName[strtolower($base)])) {
-                $self->problem("{$base}.lyn is in the pages folder, so it should declare the page component {$base}", $path, 0, $displayPath);
+                $self->problem(basename($path) . " is in the pages folder, so it should declare the page component {$base}", $path, 0, $displayPath);
             }
         }
 
@@ -102,8 +104,8 @@ final class RouteTable
                 $chain[] = $layouts[$dir];
             }
             $rel = substr(dirname($file), strlen($pagesDir));
-            foreach (array_filter(explode(DIRECTORY_SEPARATOR, $rel), static fn (string $s): bool => $s !== '') as $part) {
-                $dir .= DIRECTORY_SEPARATOR . $part;
+            foreach (array_filter(explode('/', $rel), static fn (string $s): bool => $s !== '') as $part) {
+                $dir .= '/' . $part;
                 if (isset($layouts[$dir])) {
                     $chain[] = $layouts[$dir];
                 }
@@ -111,7 +113,7 @@ final class RouteTable
             return $chain;
         };
         if ($self->notFound !== null) {
-            $self->notFoundLayouts = $layoutsFor($pagesDir . DIRECTORY_SEPARATOR . 'NotFound.lyn');
+            $self->notFoundLayouts = $layoutsFor($pagesDir . '/NotFound.lyn');
         }
 
         $byShape = [];
@@ -119,7 +121,7 @@ final class RouteTable
             $explicit = $symbol->route !== null;
             if ($explicit) {
                 $path = $symbol->route;
-            } elseif ($inPages($symbol->path) && basename($symbol->path, '.lyn') === $symbol->shortName()
+            } elseif ($inPages($symbol->path) && SourceFile::name($symbol->path) === $symbol->shortName()
                 && !in_array($symbol->shortName(), ['Layout', 'NotFound'], true)) {
                 $path = self::autoPath($symbol, $pagesDir);
             } else {
@@ -334,7 +336,7 @@ final class RouteTable
     private static function autoPath(Symbol $symbol, string $pagesDir): string
     {
         $rel = substr(dirname($symbol->path), strlen($pagesDir));
-        $parts = array_values(array_filter(explode(DIRECTORY_SEPARATOR, $rel), static fn (string $s): bool => $s !== ''));
+        $parts = array_values(array_filter(explode('/', $rel), static fn (string $s): bool => $s !== ''));
         if ($symbol->shortName() !== 'Index') {
             $parts[] = $symbol->shortName();
         }

@@ -143,7 +143,7 @@ final class HmrTest
     /** @param list<array<string, mixed>> $stages */
     private function browser(array $stages, bool $push = false): void
     {
-        $node = trim((string) shell_exec('which node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             echo "  (hot reload browser scenario skipped: node not found)\n";
             return;

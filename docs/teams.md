@@ -36,7 +36,7 @@ ui/                      App\Ui
   ```
   /ui/Design/          @acme/design-system
   /ui/Cart/            @acme/checkout
-  /ui/Pages/Layout.lyn  @acme/web-platform
+  /ui/pages/Layout.lyn  @acme/web-platform
   **/actions.lyn    @acme/security-reviewers
   ```
 

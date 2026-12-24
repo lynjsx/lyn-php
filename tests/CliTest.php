@@ -468,14 +468,20 @@ final class CliTest
      */
     private function testServe(): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return; // the stand-in binary is a shell script
-        }
         $bin = $this->tempDir();
         $fake = "{$bin}/lyn-hmr";
+        if (PHP_OS_FAMILY === 'Windows') {
+            file_put_contents($fake, 'never started');
+            try {
+                $this->servePolling("{$bin}/missing", $fake);
+            } finally {
+                putenv("LYN_HMR_BIN={$bin}/missing");
+            }
+            return; // the rest is behind the stand-in binary, a shell script
+        }
         file_put_contents($fake, <<<'SH'
             #!/bin/sh
-            if [ "$1" = "-version" ]; then echo "lyn-hmr v0.0.0-test (protocol 2)"; exit 0; fi
+            if [ "$1" = "-version" ]; then echo "lyn-hmr v0.0.0-test (protocol 3)"; exit 0; fi
             printf '%s\n' "$@" > "$0.args"
             for a in "$@"; do last="$a"; done
             cp "$last" "$0.router"
@@ -499,12 +505,13 @@ final class CliTest
                 function Home(string $who = 'world'): mixed { $n = state(0); return <main><h1>Hello {$who}</h1><button onClick={() => $n++}>{$n}</button></main>; }
                 PHP]);
             chdir($dir);
-            [$code, $out, $err] = self::lyn('serve', 'app.lyn', '--host=0.0.0.0', '--port=9123', '--root=CliServe\Home', '--title=Served');
+            [$port, $other] = [HmrBinary::freePort(), HmrBinary::freePort()]; // (it doesn't start on a port in use)
+            [$code, $out, $err] = self::lyn('serve', 'app.lyn', '--host=0.0.0.0', "--port={$port}", '--root=CliServe\Home', '--title=Served');
             Assert::same(3, $code, 'the exit code of lyn-hmr: ' . $err);
             Assert::same("[Sat Dec  5 17:15:12 2026] [404]: GET /x.png - No such file or directory\n[lyn] Compile error: something\n", $err, 'the server\'s log without its connections and ports');
-            Assert::same("Lyn dev server running at http://0.0.0.0:9123 (entry: app.lyn, root: <CliServe\\Home />, hot reloading: push)\nPress Ctrl+C to stop.\n", $out);
+            Assert::same("Lyn dev server running at http://0.0.0.0:{$port} (entry: app.lyn, root: <CliServe\\Home />, hot reloading: push)\nPress Ctrl+C to stop.\n", $out);
             $args = file("{$fake}.args", FILE_IGNORE_NEW_LINES);
-            Assert::same(['-listen', '0.0.0.0:9123', '-upstream'], array_slice($args, 0, 3));
+            Assert::same(['-listen', "0.0.0.0:{$port}", '-upstream'], array_slice($args, 0, 3));
             Assert::matches('#^127\.0\.0\.1:\d+$#', $args[3], 'PHP listens on a free port behind it');
             Assert::same(['-quiet', '-code', "{$dir}/app.lyn"], array_slice($args, 4, 3), 'it watches the file');
             $server = array_slice($args, (int) array_search('--', $args, true) + 1);
@@ -515,35 +522,31 @@ final class CliTest
             // The router renders the root component
             $router = "{$fake}.router";
             Assert::contains('$hot = true;', (string) file_get_contents($router));
-            $page = shell_exec('REQUEST_URI=/ ' . escapeshellarg(Assert::php()) . ' ' . escapeshellarg($router) . ' 2>&1');
+            $page = Os::run([Assert::php(), $router], ['REQUEST_URI' => '/'])[0];
             Assert::contains('<title>Served</title>', (string) $page);
             Assert::contains('<h1>Hello world</h1>', (string) $page);
             Assert::contains('<meta name="lyn-hmr" content="/_lyn/hmr">', (string) $page);
             Assert::contains('//# sourceURL=lyn:///app.lyn.Home.js', (string) $page, 'components\' code for debugging');
-            $notFound = shell_exec('REQUEST_URI=/nope ' . escapeshellarg(Assert::php()) . ' ' . escapeshellarg($router) . ' 2>&1');
+            $notFound = Os::run([Assert::php(), $router], ['REQUEST_URI' => '/nope'])[0];
             Assert::same('Not Found', $notFound);
 
             // A project without pages: --root by its short name
-            $widgets = $this->tempDir();
-            self::write($widgets, [
-                'lyn.json' => '{"sources": {"ui": "CliW\\\\Ui"}}',
-                'ui/Widget.lyn' => "<?php\nnamespace CliW\\Ui;\nfunction Widget(): mixed { return <p>widget</p>; }\n",
-            ]);
-            [$code, $out] = self::lyn('serve', $widgets, '--root=Widget');
+            $widgets = $this->widgets();
+            [$code, $out] = self::lyn('serve', $widgets, '--root=Widget', "--port={$port}");
             Assert::same(3, $code);
-            Assert::same("Lyn dev server running at http://127.0.0.1:8080 (project {$widgets}/.lyn-cache, root: <CliW\\Ui\\Widget />, hot reloading: push)\nPress Ctrl+C to stop.\n", $out);
+            Assert::same("Lyn dev server running at http://127.0.0.1:{$port} (project {$widgets}/.lyn-cache, root: <CliW\\Ui\\Widget />, hot reloading: push)\nPress Ctrl+C to stop.\n", $out);
             Assert::contains("rootComponent: 'CliW\\\\Ui\\\\Widget'", (string) file_get_contents($router));
             Assert::contains('\Lyn\Project::fromConfigFile(' . var_export("{$widgets}/lyn.json", true) . ')', (string) file_get_contents($router));
-            [$code, , $err] = self::lyn('serve', $widgets, '--root=Nope');
+            [$code, , $err] = self::lyn('serve', $widgets, '--root=Nope', "--port={$port}");
             Assert::same([1, "[lyn] Error: No component named Nope in the project\n"], [$code, $err]);
 
             // A project with pages and a public/ folder: the whole app, static files from public/
             $site = $this->site();
             mkdir("{$site}/public");
             chdir($site);
-            [$code, $out] = self::lyn('serve');
+            [$code, $out] = self::lyn('serve', "--port={$port}");
             Assert::same(3, $code);
-            Assert::same("Lyn dev server running at http://127.0.0.1:8080 (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: push)\nLyn Studio UI: http://127.0.0.1:8080/_lyn/studio\nLyn Admin UI:  http://127.0.0.1:8080/_lyn/admin\nPress Ctrl+C to stop.\n", $out);
+            Assert::same("Lyn dev server running at http://127.0.0.1:{$port} (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: push)\nLyn Studio UI: http://127.0.0.1:{$port}/_lyn/studio\nLyn Admin UI:  http://127.0.0.1:{$port}/_lyn/admin\nPress Ctrl+C to stop.\n", $out);
             $args = file("{$fake}.args", FILE_IGNORE_NEW_LINES);
             Assert::contains("-css\n{$site}/public\n", implode("\n", $args) . "\n", 'it watches public/');
             $server = array_slice($args, (int) array_search('--', $args, true) + 1);
@@ -551,7 +554,7 @@ final class CliTest
             $routerCode = (string) file_get_contents($router);
             Assert::contains('new \Lyn\Http\App(\Lyn\Project::fromConfigFile(', $routerCode);
             Assert::contains('$app->hot(' . var_export("{$site}/public", true) . ')', $routerCode);
-            Assert::contains('\Lyn\Runtime\ComponentRegistry::debug();', $routerCode, 'components\' code for debugging');
+            Assert::contains('\Lyn\Dev\ErrorPage::startRequest();', $routerCode, 'components\' code for debugging');
             exec(escapeshellarg(Assert::php()) . ' -l ' . escapeshellarg($router), $lint, $rc);
             Assert::same(0, $rc, 'the router is valid PHP: ' . implode("\n", $lint));
 
@@ -561,32 +564,26 @@ final class CliTest
                 'lyn.json' => '{"sources": {"ui": "CliP\\\\Ui"}, "navigation": "ssr"}',
                 'ui/Pages/Index.lyn' => "<?php\nnamespace CliP\\Ui\\Pages;\nfunction Index(): mixed { return <h1>home</h1>; }\n",
             ]);
-            [, $out] = self::lyn('serve', "{$one}/lyn.json");
+            [, $out] = self::lyn('serve', "{$one}/lyn.json", "--port={$port}");
             Assert::contains('(1 page, navigation: ssr, hot reloading: push)', $out);
             Assert::contains("\$app->hot(NULL)", (string) file_get_contents($router));
 
+            // Without either, the port is 8080, said even when another program on this machine has it
+            [, $out, $err] = self::lyn('serve', "{$one}/lyn.json");
+            Assert::matches('#running at http://127\.0\.0\.1:8080 |Port 8080 is already in use on 127\.0\.0\.1#', $out . $err);
+            // "port" in lyn.json is the default port, --port wins; "mpa" is "ssr"
+            self::write($one, ['lyn.json' => '{"sources": {"ui": "CliP\\\\Ui"}, "navigation": "mpa", "port": ' . $port . '}']);
+            [, $out] = self::lyn('serve', "{$one}/lyn.json");
+            Assert::contains("running at http://127.0.0.1:{$port} (1 page, navigation: ssr,", $out);
+            [, $out] = self::lyn('serve', "{$one}/lyn.json", "--port={$other}");
+            Assert::contains("running at http://127.0.0.1:{$other} (", $out);
+
             // No target and no lyn.json: the example app
             chdir(dirname(__DIR__));
-            [, $out] = self::lyn('serve');
+            [, $out] = self::lyn('serve', "--port={$port}");
             Assert::contains('(entry: examples/app.lyn, root: <App />, hot reloading: push)', $out);
 
-            // Without the binary, pages poll; php -S itself is started (and refuses the port at once)
-            putenv('LYN_HMR_BIN=' . $bin . '/missing');
-            chdir($site);
-            [$code, $out] = self::lyn('serve', '--port=99999');
-            Assert::same(1, $code, 'the exit code of php -S');
-            Assert::same("Lyn dev server running at http://127.0.0.1:99999 (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: polling)\n"
-                . "Lyn Studio UI: http://127.0.0.1:99999/_lyn/studio\n"
-                . "Lyn Admin UI:  http://127.0.0.1:99999/_lyn/admin\n"
-                . "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\nPress Ctrl+C to stop.\n", $out);
-            Assert::true(glob(sys_get_temp_dir() . '/lyn_dev_router_' . getmypid() . '.php') === [], 'the router is removed');
-            // --poll and --no-hot don't look for the binary (it would be used if they did)
-            putenv("LYN_HMR_BIN={$fake}");
-            [, $out] = self::lyn('serve', $widgets, '--root=Widget', '--poll', '--port=99999');
-            Assert::contains('hot reloading: polling)', $out);
-            Assert::notContains('lyn hmr install', $out);
-            [, $out] = self::lyn('serve', $widgets, '--root=Widget', '--no-hot', '--port=99999');
-            Assert::contains("root: <CliW\\Ui\\Widget />)\n", $out, 'no hot reloading');
+            $this->servePolling($bin . '/missing', $fake);
         } finally {
             // HmrBinary::run() handles Ctrl+C and SIGTERM for the command it waits for: give them back
             if (function_exists('pcntl_signal')) {
@@ -596,11 +593,44 @@ final class CliTest
         }
     }
 
+    /** A project without pages. */
+    private function widgets(): string
+    {
+        $widgets = $this->tempDir();
+        self::write($widgets, [
+            'lyn.json' => '{"sources": {"ui": "CliW\\\\Ui"}}',
+            'ui/Widget.lyn' => "<?php\nnamespace CliW\\Ui;\nfunction Widget(): mixed { return <p>widget</p>; }\n",
+        ]);
+        return $widgets;
+    }
+
+    /** `lyn serve` without the lyn-hmr binary, and with one ($binary) that it isn't to use. */
+    private function servePolling(string $missing, string $binary): void
+    {
+        // Without the binary, pages poll; php -S itself is started (and refuses the port at once)
+        $site = $this->site();
+        mkdir("{$site}/public");
+        $widgets = $this->widgets();
+        putenv("LYN_HMR_BIN={$missing}");
+        chdir($site);
+        [$code, $out] = self::lyn('serve', '--port=99999');
+        Assert::same(1, $code, 'the exit code of php -S');
+        Assert::same("Lyn dev server running at http://127.0.0.1:99999 (2 pages, 4 endpoints, navigation: spa, static files from public, hot reloading: polling)\n"
+            . "Lyn Studio UI: http://127.0.0.1:99999/_lyn/studio\n"
+            . "Lyn Admin UI:  http://127.0.0.1:99999/_lyn/admin\n"
+            . "Run `lyn hmr install` to push changes to the browser the moment you save, instead of polling.\nPress Ctrl+C to stop.\n", $out);
+        Assert::true(glob(sys_get_temp_dir() . '/lyn_dev_router_' . getmypid() . '.php') === [], 'the router is removed');
+        // --poll and --no-hot don't look for the binary (it would be used if they did)
+        putenv("LYN_HMR_BIN={$binary}");
+        [, $out] = self::lyn('serve', $widgets, '--root=Widget', '--poll', '--port=99999');
+        Assert::contains('hot reloading: polling)', $out);
+        Assert::notContains('lyn hmr install', $out);
+        [, $out] = self::lyn('serve', $widgets, '--root=Widget', '--no-hot', '--port=99999');
+        Assert::contains("root: <CliW\\Ui\\Widget />)\n", $out, 'no hot reloading');
+    }
+
     private function testHmr(): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return; // the stand-in binaries are shell scripts
-        }
         Assert::same([1, '', "Usage: lyn hmr [status] | lyn hmr install [--release=v1.0.0] [--to=dir]\n"], self::lyn('hmr', 'upgrade'));
 
         $bin = $this->tempDir();
@@ -609,13 +639,16 @@ final class CliTest
         Assert::same(1, $code);
         Assert::same('No lyn-hmr binary for this machine (' . HmrBinary::fileName() . "): pages poll for changes.\nInstall it with `lyn hmr install`, or set LYN_HMR_BIN to its path.\n", $out);
 
+        if (PHP_OS_FAMILY === 'Windows') {
+            return; // the stand-in binaries are shell scripts
+        }
         file_put_contents("{$bin}/other-machine", "#!/bin/sh\nexit 126\n");
         chmod("{$bin}/other-machine", 0755);
         putenv("LYN_HMR_BIN={$bin}/other-machine");
         Assert::same([1, "{$bin}/other-machine doesn't run on this machine. Run `lyn hmr install` for this machine's build.\n", ''], self::lyn('hmr', 'status'));
 
         // Installed from a mirror laid out like GitHub releases
-        $binary = "#!/bin/sh\necho 'lyn-hmr v9.9.9 (protocol 2)'\n";
+        $binary = "#!/bin/sh\necho 'lyn-hmr v9.9.9 (protocol 3)'\n";
         $older = "#!/bin/sh\necho 'lyn-hmr v0.13.0 (protocol 1)'\n";
         $mirror = "{$bin}/mirror/latest/download";
         mkdir($mirror, 0777, true);
@@ -625,7 +658,7 @@ final class CliTest
         file_put_contents("{$bin}/mirror/download/v0.13.0/lyn-hmr-linux-arm64", $older);
         file_put_contents("{$bin}/mirror/download/v0.13.0/" . HmrBinary::CHECKSUMS, hash('sha256', $older) . "  lyn-hmr-linux-arm64\n");
         $port = HmrBinary::freePort();
-        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', "{$bin}/mirror"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', "{$bin}/mirror"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         putenv("LYN_HMR_RELEASES=http://127.0.0.1:{$port}");
         try {
             Assert::true(self::waitFor("127.0.0.1:{$port}"), 'the mirror starts');
@@ -633,7 +666,7 @@ final class CliTest
             [$code, $out, $err] = self::lyn('hmr', 'install', "--to={$bin}/installed", '--os=linux', '--arch=arm64');
             Assert::same(0, $code, $err);
             Assert::same('Downloading lyn-hmr-linux-arm64 from ' . HmrBinary::RELEASES . " (latest)...\n"
-                . "Installed {$bin}/installed/lyn-hmr-linux-arm64 (lyn-hmr v9.9.9 (protocol 2))\n`lyn serve` now pushes changes to the browser.\n", $out);
+                . "Installed {$bin}/installed/lyn-hmr-linux-arm64 (lyn-hmr v9.9.9 (protocol 3))\n`lyn serve` now pushes changes to the browser.\n", $out);
             putenv("LYN_HMR_BIN={$bin}/other-machine");
             [$code, $out] = self::lyn('hmr', 'install', "--to={$bin}/installed", '--os=linux', '--arch=arm64');
             Assert::same(0, $code);
@@ -654,7 +687,7 @@ final class CliTest
         }
 
         putenv("LYN_HMR_BIN={$bin}/installed/lyn-hmr-linux-arm64");
-        Assert::same([0, "{$bin}/installed/lyn-hmr-linux-arm64\nlyn-hmr v9.9.9 (protocol 2)\n", ''], self::lyn('hmr'));
+        Assert::same([0, "{$bin}/installed/lyn-hmr-linux-arm64\nlyn-hmr v9.9.9 (protocol 3)\n", ''], self::lyn('hmr'));
         putenv("LYN_HMR_BIN={$bin}/older/lyn-hmr-linux-arm64");
         [$code, $out] = self::lyn('hmr');
         Assert::same(1, $code);

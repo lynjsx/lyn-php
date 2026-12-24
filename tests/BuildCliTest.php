@@ -39,7 +39,7 @@ final class BuildCliTest
             Assert::contains('window.__lyn.register("TodoList"', $appJs);
 
             // If node is installed, syntax-check generated JS files
-            $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+            $nodeBin = Os::node();
             if ($nodeBin !== '') {
                 exec(escapeshellarg($nodeBin) . ' --check ' . escapeshellarg($distDir . '/lyn.js') . ' 2>&1', $out1, $rc1);
                 Assert::same(0, $rc1, 'lyn.js JS syntax error: ' . implode("\n", $out1));

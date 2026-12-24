@@ -225,17 +225,16 @@ final class Feedback3AuthTest
 
         // Warm up: the first unknown login makes the dummy hash
         Auth::attempt(['email' => 'nobody@example.com', 'password' => 'x']);
-        $time = static function (string $email): float {
-            $runs = [];
-            for ($i = 0; $i < 5; $i++) {
+        // In turns, and the fastest of each: what else the machine does then slows neither of the two
+        $fastest = ['nobody@example.com' => INF, 'known@example.com' => INF];
+        for ($i = 0; $i < 7; $i++) {
+            foreach ($fastest as $email => $best) {
                 $t = hrtime(true);
                 Auth::attempt(['email' => $email, 'password' => 'wrong']);
-                $runs[] = hrtime(true) - $t;
+                $fastest[$email] = min($best, (float) (hrtime(true) - $t));
             }
-            sort($runs);
-            return (float) $runs[2];
-        };
-        $ratio = $time('nobody@example.com') / $time('known@example.com');
+        }
+        $ratio = $fastest['nobody@example.com'] / $fastest['known@example.com'];
         // About 1 when fixed; the old fixed bcrypt-10 dummy against an argon2id hash was about 0.4. The wide band
         // keeps a busy machine (CI, parallel runs) from failing it
         Assert::true($ratio > 0.6 && $ratio < 1 / 0.6, 'an unknown user takes about as long as a wrong password (ratio ' . round($ratio, 2) . ')');

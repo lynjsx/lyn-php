@@ -1,6 +1,6 @@
 # Pages, Layouts & Navigation
 
-A `Pages` folder inside your first source directory (`ui/Pages`, or `resources/lyn/Pages` in Laravel) automatically maps `.lyn` files to URLs.
+A `pages` folder inside your first source directory (`ui/pages`; older projects' `ui/Pages` and Laravel's `resources/lyn/Pages` work too) automatically maps `.lyn` files to URLs. `"pages"` in lyn.json names another folder ([Project structure](project-structure.md)).
 
 ## File-Based Routing
 
@@ -87,7 +87,7 @@ function Layout(mixed $children = null): mixed
 | `Page::title('Orders')` | Sets `<title>` (child page overrides parent layouts) | **Reactive** — updates `document.title` when state, `context()`, `live()`, or `Page::path()` changes (and restores prior title when a conditional branch turns false). Also works in event handlers. |
 | `Page::head('<link ...>')` | Injects HTML into `<head>` as it is (automatically deduplicated): escape any value you put in it with `htmlspecialchars()` | **Reactive** — updates `<meta name/property>`, `<link rel="canonical/icon">` in place, replaces unkeyed tags (like `<style>`), and removes conditional tags when false. Also works in event handlers. |
 | `Page::meta('description', $post['summary'])` | Adds `<meta name="..." content="...">` with both values escaped; Open Graph names (`og:title`, `article:author`, `fb:app_id`) are written as `property="..."` | Server-only (for a tag that follows state, `Page::head()` with `htmlspecialchars()`) |
-| `Page::redirect('/login', 302)` | Stops rendering and sends an HTTP redirect | **Reactive** — triggers SPA `navigate($url, replace: true)` when a guarded condition becomes true (or directly from event handlers). Like `navigate()`, it goes only to URLs a link could go to (see below), so `Page::redirect($_GET['next'])` can't run a `javascript:` URL. It also stays on this site: a URL naming another host (`https://evil.test`, `//evil.test`, `/\evil.test`) throws on the server and is refused in the browser, unless you pass `external: true` (`Page::redirect($checkoutUrl, external: true)`). |
+| `Page::redirect('/login', 302)` | Stops rendering and sends an HTTP redirect | **Reactive** — triggers SPA `navigate($url, replace: true)` when a guarded condition becomes true (or directly from event handlers). Like `navigate()`, it goes only to URLs a link could go to (see below), so `Page::redirect($_GET['next'])` can't run a `javascript:` URL. It also stays on this site: a URL naming another host (`https://evil.test`, `//evil.test`, `/\evil.test`) throws on the server and is refused in the browser, unless you pass `external: true` (`Page::redirect($checkoutUrl, external: true)`). On the server a URL that starts with a space counts as another host's too, and one with a control character is always refused. |
 | `Page::path()` | Returns the current request path (`'/products/hat'`) | **Reactive** in interactive components — returns `location.pathname` and re-renders automatically on SPA navigations and shallow URL updates. |
 | `Page::status(410)` | Sets the HTTP response status code | Server-only |
 | `Page::notFound()` | Stops rendering and renders `NotFound.lyn` (`404`) | Server-only |
@@ -151,7 +151,7 @@ Configure `"navigation"` in `lyn.json`:
     link must not change anything: that is what GET means. Links whose path has a `logout`, `logoff`, `signout`
     or `signoff` segment (`log-out` too) are never prefetched; mark any other such link `data-no-prefetch`, or
     better, make the action a button that posts.
-- **`"ssr"`**:
+- **`"mpa"`** (lyn-php also accepts `"ssr"`, its earlier name):
   - Every link is a standard full-page navigation. Static pages ship **0 bytes of JavaScript**.
 
 ### Programmatic Navigation (`navigate()`)

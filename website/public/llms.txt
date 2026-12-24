@@ -1,6 +1,6 @@
-# Lyn PHP (.lyn · v0.13.6)
+# Lyn PHP (.lyn · v0.14.0)
 
-> Version: v0.13.6 · Canonical: https://lynjsx.com/php/llms.txt · Pinned: https://lynjsx.com/php/v0.13.6/llms.txt · Umbrella: https://lynjsx.com/llms.txt
+> Version: v0.14.0 · Canonical: https://lynjsx.com/php/llms.txt · Pinned: https://lynjsx.com/php/v0.14.0/llms.txt · Umbrella: https://lynjsx.com/llms.txt
 > Reclaiming Old Glory of PHP. Lyn is a PHP framework for interactive web apps: components are PHP functions that return JSX, in `.lyn` files. The server renders the HTML; the parts that change with state are compiled to small JavaScript; a PHP function called from an event handler runs on the server, with no API or routes to write. It works standalone or inside Laravel. Requires PHP 8.2+; Node.js is not needed to build or run apps.
 
 Install from Packagist:
@@ -16,7 +16,7 @@ A project has a `lyn.json`: `{"sources": {"ui": "App\\Ui"}, "cache": ".lyn-cache
 
 ```php
 <?php
-// ui/Pages/Index.lyn: the page at /
+// ui/pages/Index.lyn: the page at /
 namespace App\Ui\Pages;
 
 use Lyn\Page;
@@ -69,8 +69,8 @@ Rules that matter when writing Lyn code:
   - Realtime `live()` Subscriptions: `Live::channel($pattern, $guard)` (auto-watches tables), `$rows = live(list_orders())` (auto-tracks queried tables & `where('id', ...)` row channels), explicit `live('channel', $initial)`, APCu zero-DB fast path, ETag 304, native SSE (`/_lyn/live?stream=1`), and scale-out **Redis** (`Live::useRedis()`) & **Mercure** (`Live::useMercure()`) transports.
   - Microservices & `--split` Mode: annotate functions with `#[Service('billing')]`, run `lyn serve --split [--replicas 2]` or `lyn split:plan`, auto-wired via `LYN_SERVICE` + `LYN_SPLIT_SERVICES` with signed JWT propagation, round-robin load balancing, and failover.
   - Built-in LSP 3.17 & Testing: `lyn lsp` (stdio LSP server for VS Code, Neovim, Zed, Helix, PhpStorm); `Lyn\Testing\AppTester` (HTTP/RPC/multipart assertions) and `Lyn\Testing\BrowserSession` (Lyn's browser runtime in Node with a small DOM: click, type, drag-and-drop, history `back()`).
-  - Dev UI & Application Admin Console: `lyn serve` enables Lyn Studio at `/_lyn/studio` (Overview, Routes & RPC Playground, Auth & Middleware with Account Impersonation, Database & Migrations, Queue & Jobs Monitor, Request & SQL Profiler, Diagnostics) and a `.lyn`-mapped dev error page. Enable `/_lyn/admin` with `$app->admin()` (fail-closed in production unless `guard`, `ability`, `authenticate`, or `LYN_ADMIN_PASSWORD*` is set) to auto-discover `#[Admin]` endpoints/RPCs and `Lyn\Admin::group()`/`Admin::register()` callables into grouped tabbed workspaces (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`) with built-in rate-limited login, localhost Quick Admin Sign-In, interactive CSV Import/Export, SVG-only icons, contextual `Tab Docs`, fixed 9-guide `Documentation` dock, and full Granular RBAC.
-  - Granular RBAC & Permission Objects: define permissions directly in `.lyn` JSX (`<div permission="tasks.create">`, `<Card permission="tasks.manage" />`), component/endpoint attributes (`#[Permission('tasks.delete', label: '...', group: 'Tasks')]`), top component body or JSX flow (`isAllowed('tasks.create')` / `is_allowed('tasks.create')`), or `Lyn\Permissions::define(...)` / `createRole()` / `setRolePermissions()` / `createUserGroup()` / `assignRoleToGroup()` / `addUserToGroup()` / `check()` — auto-discovered into `/_lyn/admin#rbac/*` where admins create Roles, assign Permission Objects (`*`, `prefix.*`, `prefix:*`, `a|b`), manage User Groups & members, and inspect effective user permissions (persists to 7 `lyn_*` SQL tables + in-memory fallback; `Auth::can()` delegates to `Permissions`; enforced in SSR and browser hydration via `<meta name="lyn-permissions">` without leaking `permission=` to HTML).
+  - Dev UI & Application Admin Console: `lyn serve` enables Lyn Studio at `/_lyn/studio` (Overview, Routes & RPC Playground, Auth & Middleware with Account Impersonation, Database & Migrations, Queue & Jobs Monitor, Live Hub, Schedules, Sent Mail, Request & SQL Profiler, Diagnostics) and a `.lyn`-mapped dev error page. Enable `/_lyn/admin` with `$app->admin()` (fail-closed in production unless `guard`, `ability`, `authenticate`, or `LYN_ADMIN_PASSWORD*` is set) to auto-discover `#[Admin]` endpoints/RPCs and `Lyn\Admin::group()`/`Admin::register()` callables into grouped tabbed workspaces (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`) with built-in rate-limited login, localhost Quick Admin Sign-In, interactive CSV Import/Export, SVG-only icons, contextual `Tab Docs`, fixed 9-guide `Documentation` dock, and full Granular RBAC.
+  - Granular RBAC & Permission Objects: define permissions directly in `.lyn` JSX (`<div permission="tasks.create">`, `<Card permission="tasks.manage" />`), component/endpoint attributes (`#[Permission('tasks.delete', label: '...', group: 'Tasks')]`), top component body or JSX flow (`isAllowed('tasks.create')` / `is_allowed('tasks.create')`), or `Lyn\Permissions::define(...)` / `createRole()` / `setRolePermissions()` / `createUserGroup()` / `setGroupRoles()` / `setGroupMembers()` / `allowed()` — auto-discovered into `/_lyn/admin#rbac/*` where admins create Roles, assign Permission Objects (`*`, `prefix.*`, `prefix:*`, `a|b`), manage User Groups & members, and inspect effective user permissions (persists to 7 `lyn_*` SQL tables + in-memory fallback; `Auth::can()` delegates to `Permissions`; enforced in SSR and browser hydration via `<meta name="lyn-permissions">` without leaking `permission=` to HTML).
 - PHP function names ignore case: don't name a component after a PHP built-in or a function you import (`Time` vs `time()`, `Leaderboard` vs `use function ...\leaderboard`), and not after a reserved word (`New`, `List`, `Match`). `lyn check` reports these.
 - State and values captured by handlers must be JSON: scalars and arrays, no objects or closures. `NAN`/`INF` arrive as `null`. Integers are exact in the browser only up to ±(2^53 − 1): keep 64-bit ids in strings.
 - `$_SESSION` works in `.lyn` functions (they start the session, unless they call `session_start()` themselves); plain `.php` files call `Lyn\Auth\Session::start()` first. Name the session once, in the bootstrap file: `session_name('shop')`.
@@ -103,6 +103,7 @@ Rules that matter when writing Lyn code:
 - [Lyn in Laravel](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/laravel.md): Blade `@lyn(...)`, pages as routes, middleware, validation, configuration
 - [Running Lyn without a framework](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/standalone.md): `public/index.php`, keeping server functions safe
 - [The lyn command](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/cli.md): `new`, `check`, `list`, `serve`, `migrate`, `queue:*`, `schedule:*`, `lsp`, `make`, `make:model`, `make:migration`, `build`, `cache`, `compile`, `hmr`
+- [Project structure](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/project-structure.md): the layout and `lyn.json` keys every Lyn port shares
 - [Projects](https://raw.githubusercontent.com/lynjsx/lyn-php/main/docs/projects.md): `lyn.json`, namespaces, cross-file checks
 
 ## Optional

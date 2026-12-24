@@ -47,9 +47,13 @@ jobs:
           cd hmr && go build -o "../bin/hmr/lyn-hmr-$(go env GOOS)-$(go env GOARCH)$(go env GOEXE)" .
       - name: Lyn finds and runs it
         run: php bin/lyn hmr
+      # esbuild for the next step, and jsdom for the tests of Studio's page
+      - name: Node packages
+        if: runner.os != 'Windows'
+        run: npm ci --ignore-scripts
       - name: runtime/dist is what the sources build to
         if: runner.os == 'Linux'
-        run: npm ci --ignore-scripts && npm run build && git diff --exit-code runtime/dist
+        run: npm run build && git diff --exit-code runtime/dist
       - name: Lyn tests, with the binary in front of php -S
         if: runner.os != 'Windows'
         run: php tests/run.php

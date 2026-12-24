@@ -39,6 +39,26 @@ final class Connection
         return $this->roundTrip($this->connect(), $args);
     }
 
+    /**
+     * Sends several commands at once and gives their answers in order. One that fails throws, and the connection is
+     * opened anew for the next command.
+     *
+     * @param list<list<string>> $commands
+     * @return list<mixed>
+     */
+    public function cmds(array $commands): array
+    {
+        $answers = [];
+        foreach (array_chunk($commands, 100) as $some) { // (few enough that neither side waits for the other to read)
+            $sock = $this->connect();
+            $this->write($sock, implode('', array_map(self::encodeResp(...), $some)));
+            foreach ($some as $_) {
+                $answers[] = $this->read($sock);
+            }
+        }
+        return $answers;
+    }
+
     /** Encodes a Redis command array into a RESP2 wire payload. */
     public static function encodeResp(array $args): string
     {
@@ -75,21 +95,34 @@ final class Connection
     }
 
     /**
-     * Sends one command and reads its reply. Any failure closes the socket: after a timeout or a reply read
-     * halfway, the rest of that reply is still on its way, and the next command on the same socket would
-     * read it as its own answer.
-     *
      * @param resource $sock
      * @param list<string> $args
      */
     private function roundTrip($sock, array $args): mixed
     {
-        $payload = self::encodeResp($args);
+        $this->write($sock, self::encodeResp($args));
+        return $this->read($sock);
+    }
+
+    /** @param resource $sock */
+    private function write($sock, string $payload): void
+    {
         $written = @fwrite($sock, $payload);
         if ($written === false || $written < strlen($payload)) {
             $this->close();
             throw new RuntimeException('Failed to write command to Redis');
         }
+    }
+
+    /**
+     * Reads the reply of a command that was sent. Any failure closes the socket: after a timeout or a reply read
+     * halfway, the rest of that reply is still on its way, and the next command on the same socket would read it as its
+     * own answer.
+     *
+     * @param resource $sock
+     */
+    private function read($sock): mixed
+    {
         try {
             return self::readResp($sock);
         } catch (\Throwable $e) {
@@ -153,7 +186,8 @@ final class Connection
         }
         $parts = parse_url($dsn);
         if (!is_array($parts) || !isset($parts['host'])) {
-            throw new InvalidArgumentException("Invalid Redis DSN: {$dsn}");
+            // (the address isn't repeated: it can hold a password)
+            throw new InvalidArgumentException('Invalid Redis DSN: it looks like redis://user:password@host:6379/0, with /, @, : and % in the password written as %2F, %40, %3A and %25');
         }
         $scheme = strtolower((string) ($parts['scheme'] ?? 'redis'));
         $proto = ($scheme === 'rediss' || $scheme === 'tls') ? 'tls' : 'tcp';

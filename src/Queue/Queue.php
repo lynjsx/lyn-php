@@ -44,7 +44,7 @@ final class Queue
 
     private static int $progressTtlSeconds = 3600;
 
-    /** @var array<string, bool> connection => tables ensured */
+    /** @var array<string, bool> connection => its tables are there; false: made in a transaction that may roll back */
     private static array $ensured = [];
 
     /** @var array<string, array<int, bool>> connection => [jobId => tracked] */
@@ -92,28 +92,29 @@ final class Queue
     /** Ensures `_lyn_jobs` and `_lyn_failed_jobs` tables exist on $connection (idempotent). */
     public static function ensureTables(?string $connection = null): void
     {
-        $conn = $connection ?? self::$connection;
-        if (isset(self::$ensured[$conn])) {
+        $conn = Db::real($connection ?? self::$connection); // (in a migration that runs on another connection: that one)
+        if (self::$ensured[$conn] ?? false) {
             return;
         }
-        if (Db::driver($conn) === 'mysql' && Db::pdo($conn)->inTransaction()) {
-            // MySQL commits the open transaction on any CREATE or ALTER TABLE, even CREATE TABLE IF NOT EXISTS of a
-            // table that is there, which would take the caller's rollback away: only look
-            $tables = Schema::tables($conn);
-            $missing = array_values(array_diff([self::JOBS_TABLE, self::UNIQUE_TABLE, self::FAILED_TABLE, self::PROGRESS_TABLE], $tables));
-            foreach ([self::JOBS_TABLE, self::PROGRESS_TABLE] as $table) {
-                if (!in_array($table, $missing, true)
-                    && !in_array('owner', array_map('strtolower', array_column(Schema::columns($table, $conn), 'name')), true)) {
-                    $missing[] = $table . '.owner';
-                }
+        // Looked for, not left to CREATE TABLE IF NOT EXISTS: PostgreSQL and MySQL refuse that to a user who may only
+        // read and write rows, also when the table is there
+        $missing = array_values(array_diff([self::JOBS_TABLE, self::UNIQUE_TABLE, self::FAILED_TABLE, self::PROGRESS_TABLE], Schema::tables($conn)));
+        foreach ([self::JOBS_TABLE, self::PROGRESS_TABLE] as $table) {
+            // (a table from before jobs had an owner)
+            if (!in_array($table, $missing, true)
+                && !in_array('owner', array_map('strtolower', array_column(Schema::columns($table, $conn), 'name')), true)) {
+                $missing[] = $table . '.owner';
             }
-            if ($missing !== []) {
-                throw new RuntimeException('Queue: ' . implode(', ', $missing) . ' must be created first, and creating them '
-                    . 'inside a transaction would commit the transaction on MySQL. Call Queue::ensureTables() once outside a '
-                    . 'transaction (at deploy time, in a migration or at boot).');
-            }
-            self::$ensured[$conn] = true;
+        }
+        if ($missing === []) {
+            self::$ensured[$conn] = !isset(self::$ensured[$conn]) || !Db::inTransaction($conn);
             return;
+        }
+        if (Db::driver($conn) === 'mysql' && Db::inTransaction($conn)) {
+            // MySQL commits the open transaction on any CREATE or ALTER TABLE, which would take the caller's rollback away
+            throw new RuntimeException('Queue: ' . implode(', ', $missing) . ' must be created first, and creating them '
+                . 'inside a transaction would commit the transaction on MySQL. Call Queue::ensureTables() once outside a '
+                . 'transaction (at deploy time, in a migration or at boot).');
         }
         Schema::create(self::JOBS_TABLE, static function (Table $t): void {
             $t->id();
@@ -175,15 +176,10 @@ final class Queue
             $t->index(['expires_at']);
         }, ifNotExists: true, connection: $conn);
 
-        // Tables created before job owners existed
         self::addMissingColumn(self::JOBS_TABLE, 'owner', $conn);
         self::addMissingColumn(self::PROGRESS_TABLE, 'owner', $conn);
-
-        // Inside a transaction the CREATEs can still be rolled back (SQLite and PostgreSQL DDL is transactional),
-        // so only remember them once they can't be
-        if (!Db::inTransaction($conn)) {
-            self::$ensured[$conn] = true;
-        }
+        // Made inside a transaction, they can still be rolled back: look again the next time
+        self::$ensured[$conn] = !Db::inTransaction($conn);
     }
 
     /**
@@ -644,8 +640,8 @@ final class Queue
      * Returns live progress & status for a job ID, or `null` if unknown/expired.
      * Works even before the worker starts (falls back to `_lyn_jobs` for `'pending'` / `'running'`).
      *
-     * Pages show this, so outside debug mode `error` is "The job failed" unless the job threw an RpcError, whose
-     * message is written for visitors. The exception itself is in Queue::failed() and Queue::recentProgress().
+     * Pages show this, so `error` is "The job failed" unless the job threw an RpcError, whose message is written for
+     * visitors. The exception itself is in Studio, Queue::failed() and Queue::recentProgress().
      *
      * @return array{jobId: int, queue: string, name: string, status: string, progress: int, message: ?string, result: mixed, error: ?string, updatedAt: int}|null
      */
@@ -744,14 +740,14 @@ final class Queue
         };
     }
 
-    /** A stored "Class: message", or what visitors may see of it. */
+    /** What visitors may see of a stored "Class: message", in development too: who asks isn't known here, and live events go to everybody. */
     private static function publicError(mixed $error): ?string
     {
-        if (!is_string($error) || \Lyn\Runtime\ServerRegistry::isDebug()) {
-            return $error === null ? null : (string) $error;
+        if (!is_string($error)) {
+            return null;
         }
         $class = explode(': ', $error, 2)[0];
-        return is_a($class, \Lyn\Runtime\RpcError::class, true) ? $error : 'The job failed';
+        return is_a($class, \Lyn\Runtime\RpcError::class, true) ? \Lyn\Dev\Mask::secrets($error) : 'The job failed';
     }
 
     /** Resets in-memory handler registry & ensured-table cache (for tests). */
@@ -1003,15 +999,26 @@ final class Queue
         if (!Live::hasChannels() || !Live::hasChannelMatching($channel)) {
             return;
         }
-        try {
-            $snap = self::progress($jobId, $conn);
-            if ($snap !== null) {
-                Live::publish($channel, $snap, 'progress', $conn, $ts);
-            }
-        } catch (Throwable $e) {
+        $report = static function (Throwable $e) use ($jobId): void {
             // The progress is already stored, and pages can still poll it: a Redis or Mercure outage
             // mustn't fail (and so retry) the job
             \Lyn\Runtime\ErrorLog::write("[lyn] Queue: publishing progress for job #{$jobId} failed: " . get_class($e) . ': ' . $e->getMessage());
+        };
+        try {
+            $snap = self::progress($jobId, $conn);
+        } catch (Throwable $e) {
+            $report($e);
+            return;
+        }
+        if ($snap !== null) {
+            // Where pages ask for it, which may be another connection than the queue's, and once it can be read there
+            Db::afterCommit(static function () use ($channel, $snap, $ts, $report): void {
+                try {
+                    Live::publish($channel, $snap, 'progress', now: $ts);
+                } catch (Throwable $e) {
+                    $report($e);
+                }
+            }, $conn);
         }
     }
 

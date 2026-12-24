@@ -4,9 +4,13 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Compiler\SourceFile;
 use Lyn\Db\Db;
 use Lyn\Db\Model;
 use Lyn\Db\Schema;
+use Lyn\Dev\Profiler;
+use Lyn\Project;
+use Lyn\Ui\UiKit;
 use ReflectionClass;
 use RuntimeException;
 
@@ -20,6 +24,9 @@ final class UiScaffold
      * Generates a complete `.lyn` CRUD page with server functions (list/search/sort/paginate, save with validate(),
      * delete) and reactive UI.
      *
+     * $modelOrName is an ORM model's class, a table's name, or a new thing's name. A table that is there is used as
+     * it is: its own name and columns. In $project, a page that would break the build is not left behind.
+     *
      * @param list<array{name: string, type: string, label: string, required: bool}>|null $fields
      * @return array{path: string, component: string, table: string, fields: list<array{name: string, type: string, label: string, required: bool}>}
      */
@@ -31,17 +38,23 @@ final class UiScaffold
         bool $virtual = false,
         bool $auth = false,
         bool $overwrite = false,
+        ?Project $project = null,
     ): array {
-        [$singular, $table, $resolvedFields, $secret] = self::introspect($modelOrName, $fields);
-        $plural = self::pluralize($singular);
-        $component = ucfirst($plural);
-        $slug = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $singular) ?? $singular);
-        $pluralSlug = strtolower(preg_replace('/(?<!^)[A-Z]/', '_$0', $plural) ?? $plural);
-
-        if (!is_dir($pagesDir)) {
-            mkdir($pagesDir, 0775, true);
+        foreach ([$modelOrName, ...array_column($fields ?? [], 'name')] as $name) {
+            if (strlen($name) > self::MAX_NAME) { // (it is in the page dozens of times)
+                throw new RuntimeException('A name is ' . number_format(strlen($name)) . ' characters long: ' . self::MAX_NAME . ' is the most');
+            }
         }
-        $path = rtrim($pagesDir, '/\\') . DIRECTORY_SEPARATOR . $component . '.lyn';
+        if (count($fields ?? []) > self::MAX_FIELDS) {
+            throw new RuntimeException('A page for ' . number_format(count($fields)) . ' fields: ' . self::MAX_FIELDS . ' is the most');
+        }
+        [$singular, $plural, $table, $resolvedFields, $secret] = self::introspect($modelOrName, $fields);
+        // A table called list or match: PHP has no function of that name
+        $component = \PhpToken::tokenize("<?php {$plural}")[1]->id === T_STRING ? $plural : "{$plural}Page";
+        $slug = self::snake($singular);
+        $pluralSlug = self::snake($plural);
+
+        $path = SourceFile::target($pagesDir, $component, $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         if (is_file($path) && !$overwrite) {
             throw new RuntimeException("CRUD page already exists: {$path} (pass --force to overwrite)");
         }
@@ -60,7 +73,7 @@ final class UiScaffold
             secret: $secret,
         );
 
-        file_put_contents($path, $code);
+        self::write($path, $code, $overwrite, $project);
         return [
             'path' => $path,
             'component' => trim($namespace, '\\') . '\\' . $component,
@@ -68,6 +81,30 @@ final class UiScaffold
             'fields' => $resolvedFields,
         ];
     }
+
+    /** Writes the page, unless the project doesn't compile with it or another page has its URL. */
+    private static function write(string $path, string $code, bool $overwrite, ?Project $project): void
+    {
+        $project?->refresh();
+        $project?->compileFile($path, $code); // a helper of the same name in another page, say
+        $before = $overwrite && is_file($path) ? (string) file_get_contents($path) : null;
+        $known = count($project?->routes()->problems() ?? []);
+        UiKit::writeNew($path, $code, $overwrite, 'pass --force to overwrite', 'CRUD page');
+        if ($project === null) {
+            return;
+        }
+        $project->refresh();
+        $problem = $project->routes()->problems()[$known] ?? null;
+        if ($problem !== null) {
+            $before === null ? unlink($path) : file_put_contents($path, $before);
+            $project->refresh();
+            throw new RuntimeException("The page would not work here, so it was not kept: {$problem->getMessage()}");
+        }
+    }
+
+    /** The longest name of a table or column (SQL Server's; the others allow fewer), and the most fields of a page */
+    private const MAX_NAME = 128;
+    private const MAX_FIELDS = 200;
 
     /** @var list<string> */
     private const ALLOWED_FIELD_TYPES = ['string', 'text', 'int', 'integer', 'float', 'number', 'bool', 'boolean', 'email'];
@@ -105,111 +142,109 @@ final class UiScaffold
 
     /**
      * @param list<array{name: string, type: string, label: string, required: bool}>|null $explicitFields
-     * @return array{0: string, 1: string, 2: list<array{name: string, type: string, label: string, required: bool}>, 3: array<string, bool>}
-     *         the singular name, the table, its fields, and the columns left out as they hold secrets or rights (true: a new row
-     *         needs a value for it)
+     * @return array{0: string, 1: string, 2: string, 3: list<array{name: string, type: string, label: string, required: bool}>, 4: array<string, bool>}
+     *         what one row and several are called (StudlyCase), the table, its fields, and the columns left out as they hold
+     *         secrets or rights (true: a new row needs a value for it)
      */
     private static function introspect(string $modelOrName, ?array $explicitFields): array
     {
-        $short = $modelOrName;
-        if (($pos = strrpos($short, '\\')) !== false) {
-            $short = substr($short, $pos + 1);
+        $modelOrName = trim($modelOrName);
+        $isModel = class_exists($modelOrName) && is_subclass_of($modelOrName, Model::class);
+        $tables = Db::hasConnection() ? Schema::tables() : [];
+        if (!$isModel && in_array($modelOrName, $tables, true)) {
+            // The name of a table: whatever it is called, singular or plural, that is the one to use
+            $table = $modelOrName;
+            $plural = self::studly($modelOrName);
+            $singular = self::singularize($plural);
+        } else {
+            $singular = self::studly(substr((string) strrchr('\\' . $modelOrName, '\\'), 1));
+            $plural = self::pluralize($singular);
+            $table = $isModel ? $modelOrName::tableName() : self::snake($plural);
+            if (!$isModel && !in_array($table, $tables, true) && in_array(self::snake($singular), $tables, true)) {
+                $table = self::snake($singular); // "Person" with a table person, not persons
+            }
         }
-        $singular = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', $short) ?? '');
         if ($singular === '' || !ctype_alpha($singular[0])) {
             throw new RuntimeException("Invalid model name: '{$modelOrName}'");
         }
-
-        $table = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', self::pluralize($singular)));
-        $fields = $explicitFields ?? [];
-        // Columns that hold secrets or decide who may do what aren't taken from a model or table, only from --fields
-        $secret = [];
-
-        if (class_exists($modelOrName) && is_subclass_of($modelOrName, Model::class)) {
-            $table = $modelOrName::tableName();
-            if ($fields === []) {
-                $ref = new ReflectionClass($modelOrName);
-                $props = $ref->getDefaultProperties();
-                $fillable = is_array($props['fillable'] ?? null) ? $props['fillable'] : [];
-                $hidden = is_array($props['hidden'] ?? null) ? $props['hidden'] : [];
-                $casts = is_array($props['casts'] ?? null) ? $props['casts'] : [];
-
-                if ($fillable !== []) {
-                    foreach ($fillable as $col) {
-                        if (self::keptOff((string) $col)) {
-                            $secret[(string) $col] = false;
-                            continue;
-                        }
-                        if (in_array($col, $hidden, true)) {
-                            continue;
-                        }
-                        $fields[] = [
-                            'name' => (string) $col,
-                            'type' => (string) ($casts[$col] ?? 'string'),
-                            'label' => ucwords(str_replace('_', ' ', (string) $col)),
-                            'required' => true,
-                        ];
-                    }
-                } elseif (Db::hasConnection() && Schema::hasTable($table)) {
-                    foreach (Schema::columns($table) as $col) {
-                        if ($col['pk'] || in_array($col['name'], ['created_at', 'updated_at', 'deleted_at'], true) || in_array($col['name'], $hidden, true)) {
-                            continue;
-                        }
-                        if (self::keptOff($col['name'])) {
-                            $secret[$col['name']] = !$col['nullable'] && $col['default'] === null;
-                            continue;
-                        }
-                        $fields[] = [
-                            'name' => $col['name'],
-                            'type' => self::sqlTypeToFieldType($col['type']),
-                            'label' => ucwords(str_replace('_', ' ', $col['name'])),
-                            'required' => !$col['nullable'],
-                        ];
-                    }
-                }
-            }
-        } elseif ($fields === [] && Db::hasConnection() && Schema::hasTable($table)) {
-            foreach (Schema::columns($table) as $col) {
-                if ($col['pk'] || in_array($col['name'], ['created_at', 'updated_at', 'deleted_at'], true)) {
-                    continue;
-                }
-                if (self::keptOff($col['name'])) {
-                    $secret[$col['name']] = !$col['nullable'] && $col['default'] === null;
-                    continue;
-                }
-                $fields[] = [
-                    'name' => $col['name'],
-                    'type' => self::sqlTypeToFieldType($col['type']),
-                    'label' => ucwords(str_replace('_', ' ', $col['name'])),
-                    'required' => !$col['nullable'],
-                ];
-            }
+        if (!self::usable($table)) {
+            throw new RuntimeException("The generator can't write a page for the table '{$table}': its name may only have letters, digits and underscores");
         }
 
+        $columns = in_array($table, $tables, true) ? Schema::columns($table) : null;
+        if ($columns !== null && !in_array('id', array_column($columns, 'name'), true)) {
+            throw new RuntimeException("The table '{$table}' has no id column, which a CRUD page finds its rows by");
+        }
+        $fields = $explicitFields ?? [];
+        $hidden = [];
+        // Columns that hold secrets or decide who may do what aren't taken from a model or table, only from --fields
+        $secret = [];
+        if ($isModel && $fields === []) {
+            $props = (new ReflectionClass($modelOrName))->getDefaultProperties();
+            $hidden = is_array($props['hidden'] ?? null) ? $props['hidden'] : [];
+            $casts = is_array($props['casts'] ?? null) ? $props['casts'] : [];
+            foreach (is_array($props['fillable'] ?? null) ? $props['fillable'] : [] as $col) {
+                if (self::keptOff((string) $col)) {
+                    $secret[(string) $col] = false;
+                } elseif (!in_array($col, $hidden, true)) {
+                    $fields[] = self::field((string) $col, (string) ($casts[$col] ?? 'string'), true);
+                }
+            }
+        }
+        if ($fields === []) {
+            $keys = count(array_filter($columns ?? [], static fn (array $col): bool => $col['pk']));
+            foreach ($columns ?? [] as $col) {
+                // A column of the key that the database fills in isn't asked for; any other (tenant_id, a code) is, or no
+                // row could be added
+                $generated = $col['pk'] && ($col['default'] !== null || ($keys === 1 && self::sqlTypeToFieldType($col['type']) === 'int'));
+                if (self::keptOff($col['name'])) {
+                    $secret[$col['name']] = !$generated && ($col['pk'] || !$col['nullable']) && $col['default'] === null;
+                } elseif (!$generated && $col['name'] !== 'id' && self::usable($col['name'])
+                    && !in_array($col['name'], ['created_at', 'updated_at', 'deleted_at', ...$hidden], true)) {
+                    $fields[] = self::field($col['name'], self::sqlTypeToFieldType($col['type']), $col['pk'] || !$col['nullable']);
+                }
+            }
+        }
         if ($fields === [] && $secret !== []) {
             throw new RuntimeException("The columns of '{$table}' hold secrets or rights by their names (" . implode(', ', array_keys($secret))
                 . '): name the ones the page shows with --fields');
         }
         if ($fields === []) {
-            $fields = [
-                ['name' => 'name', 'type' => 'string', 'label' => 'Name', 'required' => true],
-                ['name' => 'status', 'type' => 'string', 'label' => 'Status', 'required' => false],
-            ];
+            $fields = [self::field('name', 'string', true), self::field('status', 'string', false)];
         }
+        return [$singular, $plural, $table, $fields, $secret];
+    }
 
-        return [$singular, $table, $fields, $secret];
+    /** @return array{name: string, type: string, label: string, required: bool} */
+    private static function field(string $name, string $type, bool $required): array
+    {
+        return ['name' => $name, 'type' => $type, 'label' => ucwords(str_replace('_', ' ', $name)), 'required' => $required];
     }
 
     /**
-     * Whether a page made from a table leaves this column out: it holds a secret by its name (a password's hash, a token,
-     * a key), or decides who may do what (role, is_admin), which a form for everybody mustn't change.
+     * Whether a page made from a table leaves this column out: it holds a secret by its name (a password's hash, a token;
+     * the names Studio masks by), or decides who may do what (role, is_admin), which a form for everybody mustn't change.
      */
     private static function keptOff(string $column): bool
     {
-        $plain = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '', $column)); // api_key, apiKey, API-KEY
-        return preg_match('/password|passwd|pwd|passphrase|secret|token|apikey|privatekey|credential|authorization|creditcard|cardnumber|cvv/', $plain) === 1
-            || preg_match('/(?:^|_)(?:salt|otp|ssn)(?:_|\z)/i', $column) === 1
-            || preg_match('/^(?:roles?|is(?:admin|staff|superuser)|admin)\z|permissions?\z/', $plain) === 1;
+        return Profiler::isSensitiveKey($column)
+            || preg_match('/(?:^|_)(?:salt|otp)(?:_|\z)|^roles?\z|^is_(?:admin|staff|superuser)\z|^admin\z|permissions?\z/i', $column) === 1;
+    }
+
+    /** Whether the page's code can name a table or column: its queries take plain names only. */
+    private static function usable(string $name): bool
+    {
+        return preg_match('/^[A-Za-z_][A-Za-z0-9_]*\z/', $name) === 1;
+    }
+
+    private static function studly(string $name): string
+    {
+        return implode('', array_map(ucfirst(...), preg_split('/[^A-Za-z0-9]+/', $name, -1, PREG_SPLIT_NO_EMPTY) ?: []));
+    }
+
+    private static function snake(string $name): string
+    {
+        return strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $name));
     }
 
     private static function sqlTypeToFieldType(string $sqlType): string
@@ -218,13 +253,23 @@ final class UiScaffold
         if (str_contains($t, 'int')) {
             return 'int';
         }
-        if (str_contains($t, 'real') || str_contains($t, 'float') || str_contains($t, 'double') || str_contains($t, 'dec')) {
+        if (preg_match('/real|float|double|dec|numeric/', $t) === 1) {
             return 'float';
         }
         if (str_contains($t, 'bool')) {
             return 'bool';
         }
         return 'string';
+    }
+
+    private static function singularize(string $word): string
+    {
+        return match (true) {
+            preg_match('/[^aeiou]ies$/i', $word) === 1 => substr($word, 0, -3) . 'y',
+            preg_match('/(?:ss|sh|ch|x|z)es$/i', $word) === 1 => substr($word, 0, -2),
+            preg_match('/(?:ss|us|is|news|series)$/i', $word) === 1 => $word,
+            default => (string) preg_replace('/s$/i', '', $word),
+        };
     }
 
     private static function pluralize(string $word): string
@@ -254,9 +299,6 @@ final class UiScaffold
         bool $auth,
         array $secret,
     ): string {
-        // Strictly validate table identifier and field metadata before emitting PHP code
-        Db::quoteIdentifier($table);
-
         $authImport = $auth ? "use Lyn\\Auth;\n" : '';
         $authAttr = $auth ? "#[Auth]\n" : '';
         $colNames = array_map(static fn (array $f): string => $f['name'], $fields);

@@ -132,7 +132,7 @@ PHP;
     public function run(): void
     {
         $this->serverAttributes();
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             echo "  (Feedback3BrowserTest skipped: node not found)\n";
             return;

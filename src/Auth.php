@@ -744,7 +744,7 @@ final class Auth
     public static function impersonate(array|int|string $user): void
     {
         if (!self::isImpersonating()) {
-            $originalId = self::$propagatedUser !== null ? self::sessionId() : self::id();
+            $originalId = self::$propagatedUser !== null ? self::sessionId() : self::idOf(self::user()) ?? self::id();
             if ($originalId !== null) {
                 Session::put(self::IMPERSONATOR_KEY, $originalId);
             } else {
@@ -799,27 +799,136 @@ final class Auth
         return (is_int($id) || is_string($id)) ? $id : null;
     }
 
+    /** The id of a user as user() gives it: a row, or an object of the app's own (stateless tokens, other frameworks) */
+    private static function idOf(mixed $user): int|string|null
+    {
+        $id = is_array($user) ? ($user[self::$idColumn] ?? null) : ($user->{self::$idColumn} ?? null);
+        return is_int($id) || is_string($id) ? $id : null;
+    }
+
     /**
-     * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped).
+     * Whether impersonate() changes who user() is: with a currentUserResolver (stateless tokens, another framework's
+     * sign-in) only an impersonateHandler can.
+     *
+     * @internal
+     */
+    public static function canImpersonate(): bool
+    {
+        return self::$impersonateHandler !== null || self::$currentUserResolver === null;
+    }
+
+    /**
+     * The account with this id or, without an id, this email address (passwords stripped), or null when there is none:
+     * from accountsResolver and the userResolver of configure(), or the users table.
+     *
+     * @internal
+     * @return array<string, mixed>|null
+     */
+    public static function findAccount(int|string|null $id, string $email = ''): ?array
+    {
+        $ownTable = self::$accountsResolver === null && Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table);
+        if ($ownTable) {
+            $column = $id !== null ? self::$idColumn : 'email';
+            $hasColumn = in_array($column, array_column(\Lyn\Db\Schema::columns(self::$table), 'name'), true);
+            $row = $hasColumn ? self::rowWhere($column, $id ?? $email) : null;
+            // The database may take "1.0", or MySQL "1abc", for the id 1
+            if ($row !== null && ($id === null || (string) $row[self::$idColumn] === (string) $id)) {
+                return self::account($row);
+            }
+        }
+        foreach (self::accounts($ownTable ? 200 : PHP_INT_MAX) as $account) {
+            $same = $id !== null
+                ? (string) ($account[self::$idColumn] ?? $account['id'] ?? '') === (string) $id
+                : $email !== '' && is_string($account['email'] ?? null) && strcasecmp($account['email'], $email) === 0;
+            if ($same) {
+                return $account;
+            }
+        }
+        $user = $id !== null && self::$userResolver !== null ? (self::$userResolver)($id) : null;
+        return is_array($user) ? self::account($user) : null;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function rowWhere(string $column, int|string $value): ?array
+    {
+        try {
+            return Db::table(self::$table)->where($column, $value)->first();
+        } catch (\PDOException $e) {
+            if (in_array((string) $e->getCode(), ['22P02', '22003'], true)) {
+                return null; // PostgreSQL: "abc" or 99999999999 can't be in an integer column at all
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * An account for the tools that list them: no password, and "id" also when the id column has another name.
+     *
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private static function account(array $row): array
+    {
+        return self::stripPassword($row) + ['id' => $row[self::$idColumn] ?? null];
+    }
+
+    /**
+     * user() for Studio, which names someone without a name or email by the "id", and finds them by it in the list of
+     * accounts: the value of the id column, also when there is another column that is called "id".
+     *
+     * @internal
+     */
+    public static function userWithId(): mixed
+    {
+        $user = self::user();
+        return is_array($user) && $user !== [] ? ['id' => $user[self::$idColumn] ?? $user['id'] ?? '?'] + $user : $user;
+    }
+
+    /**
+     * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped). "id" is what
+     * findAccount() takes, as in userWithId().
      *
      * @return list<array<string, mixed>>
      */
     public static function impersonatableAccounts(int $limit = 50): array
     {
+        return array_map(static fn (array $account): array => ['id' => $account[self::$idColumn] ?? $account['id']] + $account, self::accounts($limit));
+    }
+
+    /**
+     * Accounts whose `role` is one of these (in small letters), wherever they are among all: impersonatableAccounts()
+     * ends after the first ones, which may all be customers.
+     *
+     * @internal
+     * @param list<string> $roles
+     * @return list<array<string, mixed>>
+     */
+    public static function accountsWithRole(array $roles, int $limit = 50): array
+    {
+        $found = [];
+        $table = self::$accountsResolver === null && Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)
+            && in_array('role', array_column(\Lyn\Db\Schema::columns(self::$table), 'name'), true);
+        $rows = $table ? array_map(self::account(...), Db::table(self::$table)->whereIn('role', $roles)->limit($limit)->get()) : [];
+        foreach ([...self::accounts(self::$accountsResolver === null ? $limit : PHP_INT_MAX), ...$rows] as $account) {
+            $id = $account[self::$idColumn] ?? $account['id'] ?? null;
+            if (is_string($account['role'] ?? null) && in_array(strtolower(trim($account['role'])), $roles, true)) {
+                $found[(string) (is_scalar($id) ? $id : count($found))] ??= ['id' => $id] + $account;
+            }
+        }
+        return array_slice(array_values($found), 0, $limit);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function accounts(int $limit): array
+    {
         if (self::$accountsResolver !== null) {
-            $list = (self::$accountsResolver)();
-            return array_values(array_map(
-                static fn (array $u): array => self::stripPassword($u),
-                array_slice($list, 0, $limit),
-            ));
+            $list = array_slice(array_values(array_filter((self::$accountsResolver)(), is_array(...))), 0, $limit);
+        } elseif (Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)) {
+            $list = Db::table(self::$table)->limit($limit)->get();
+        } else {
+            return [];
         }
-
-        if (Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)) {
-            $rows = Db::table(self::$table)->limit($limit)->get();
-            return array_values(array_map(static fn (array $u): array => self::stripPassword($u), $rows));
-        }
-
-        return [];
+        return array_map(self::account(...), $list);
     }
 
     /**

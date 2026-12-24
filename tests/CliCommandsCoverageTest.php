@@ -240,7 +240,7 @@ final class CliCommandsCoverageTest
         [$code, $out] = self::lyn('ui:add', 'Pagination', $proj, '--force');
         Assert::same(0, $code);
         Assert::contains('Added UI component:', $out);
-        Assert::true(is_file("{$proj}/ui/Components/Pagination.lyn"));
+        Assert::true(is_file("{$proj}/ui/components/Pagination.lyn"));
 
         // Outside project fallback for componentsTarget()
         $outside = $this->tempDir();
@@ -257,7 +257,7 @@ final class CliCommandsCoverageTest
         $bundlePath = "{$proj}/dist/Pagination.lyn-ui.json";
         [$code, $out] = self::lyn(
             'ui:export',
-            "{$proj}/ui/Components/Pagination.lyn",
+            "{$proj}/ui/components/Pagination.lyn",
             "--out={$bundlePath}",
             '--name=MyPager',
             '--version=1.2.3',
@@ -273,7 +273,13 @@ final class CliCommandsCoverageTest
         Assert::same(1, $code);
         Assert::contains('Usage: lyn ui:install', $err);
 
-        [$code, $out] = self::lyn('ui:install', $bundlePath, $proj, '--force');
+        // The project it comes from has that component already: a second one would break its build
+        [$code, , $err] = self::lyn('ui:install', $bundlePath, $proj, '--force');
+        Assert::same(1, $code);
+        Assert::contains('is already declared in ui/components/Pagination.lyn', $err);
+        Assert::true(!file_exists("{$proj}/ui/components/MyPager.lyn"));
+
+        [$code, $out] = self::lyn('ui:install', $bundlePath, $this->makeDbProject(), '--force');
         Assert::same(0, $code);
         Assert::contains('Installed UI component:', $out);
     }
@@ -435,6 +441,24 @@ final class CliCommandsCoverageTest
             Assert::contains('[no-overlap]', $out);
             Assert::contains('Healthy task', $out);
 
+            // One that is never due and one that can't be read don't hide those after them
+            foreach (['0 0 31 2 *' => 'no run date', 'not a cron' => 'not a cron'] as $expression => $why) {
+                Schedule::reset();
+                Schedule::setLockDir($lockDir);
+                Schedule::call(static fn () => null, 'cli_odd_task')->expression = $expression;
+                Schedule::call(static fn () => null, 'cli_after_it')->everyMinute();
+                [$code, $out] = self::lyn('schedule:list', $proj);
+                Assert::same(0, $code);
+                Assert::same(1, preg_match('/cli_odd_task +next: never \(.*' . $why . '.*\)\n.*cli_after_it/', $out), $out);
+            }
+            Schedule::reset();
+            Schedule::setLockDir($lockDir);
+            Schedule::call(static fn () => null, 'cli_ok_task')->everyMinute()->withoutOverlapping();
+            Schedule::call(static function (): void {
+                throw new \RuntimeException('sched boom');
+            }, 'cli_fail_task')->everyMinute();
+            Schedule::call(static fn () => null, 'cli_locked_task')->everyMinute()->withoutOverlapping();
+
             [$code, $out, $err] = self::lyn('schedule:run', $proj);
             Assert::same(1, $code);
             Assert::contains('[OK]   cli_ok_task', $out);
@@ -454,10 +478,6 @@ final class CliCommandsCoverageTest
 
     private function testSplitPlanAndServeSplitAndService(): void
     {
-        if (PHP_OS_FAMILY === 'Windows') {
-            return;
-        }
-
         // split:plan on a single file (no project) -> error
         $singleDir = $this->tempDir();
         file_put_contents("{$singleDir}/Solo.lyn", "<?php\nfunction CliSplitSolo(): mixed { return <p>hi</p>; }\n");

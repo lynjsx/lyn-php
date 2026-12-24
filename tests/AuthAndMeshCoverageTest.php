@@ -308,7 +308,7 @@ final class AuthAndMeshCoverageTest
         $srvDir = $this->tempDir();
         file_put_contents("{$srvDir}/r.php", "<?php http_response_code(201); echo '{\"ok\":true}'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/r.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/r.php"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         $httpRef = new \ReflectionMethod(OAuth::class, 'httpRequest');
         try {
             Assert::true(self::waitForPort($port), 'oauth test server started');
@@ -391,7 +391,7 @@ final class AuthAndMeshCoverageTest
         $srvDir = $this->tempDir();
         file_put_contents("{$srvDir}/rpc.php", "<?php http_response_code(200); header('Content-Type: application/json'); echo '{\"result\":7}'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/rpc.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/rpc.php"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         $postRef = new \ReflectionMethod(Mesh::class, 'send');
         try {
             Assert::true(self::waitForPort($port), 'mesh test server started');

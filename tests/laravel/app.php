@@ -161,9 +161,11 @@ $app['config']->set('lyn.hmr', false);
 putenv("LYN_HMR_BIN={$base}/no-such-binary");
 $out['serveFallback'] = artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123'], [], $project);
 $out['serveUpstreamNoBinary'] = artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123', 'upstream' => 'localhost:9000'], [], $project);
-putenv("LYN_HMR_BIN={$base}/fake-hmr");
-$out['serve'] = artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123', 'upstream' => ''], [], $project);
-$out['serveArgs'] = file_get_contents("{$base}/fake-hmr.args");
+if (PHP_OS_FAMILY !== 'Windows') { // (the stand-in for lyn-hmr is a shell script)
+    putenv("LYN_HMR_BIN={$base}/fake-hmr");
+    $out['serve'] = artisan(Console\ServeCommand::class, ['host' => '127.0.0.1', 'port' => '8123', 'upstream' => ''], [], $project);
+    $out['serveArgs'] = file_get_contents("{$base}/fake-hmr.args");
+}
 
 // An app with a lyn.json: it wins over config('lyn.sources'), and its bootstrap file runs
 file_put_contents("{$base}/lyn.json", json_encode(['sources' => ['resources/lyn' => 'App\Ui'], 'bootstrap' => 'boot.php']));

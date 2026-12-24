@@ -54,7 +54,7 @@ final class Endpoints
     public function handle(string $method, string $path, array $query = [], array $headers = [], string $body = '', ?Request $request = null): ?Response
     {
         $method = strtoupper($method);
-        $this->islands->boot();
+        $this->islands->boot($request);
         $routes = $this->islands->project()->routes();
         if ($routes->endpoints() === []) {
             return null;
@@ -175,6 +175,9 @@ final class Endpoints
             if (strlen($body) > $maxBytes || ($length !== null && (int) $length > $maxBytes)) {
                 return self::error(413, 'Request body is too large');
             }
+            if (Request::isCutShort($length, $headers['content-encoding'] ?? null, $contentType, $body)) {
+                return self::error(400, 'The request ended before its body was complete');
+            }
             $data = [];
             if ($isMultipart || $isFormUrl) {
                 $data = $req->form;
@@ -282,7 +285,7 @@ final class Endpoints
                     }
                     ServerRegistry::report($e, $endpoint->function);
                     return self::error(500, ServerRegistry::isDebug()
-                        ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
+                        ? ServerRegistry::details($e)
                         : 'Internal Server Error');
                 }
 
@@ -310,7 +313,7 @@ final class Endpoints
             }
             ServerRegistry::report($e, $endpoint->function);
             return self::error(500, ServerRegistry::isDebug()
-                ? get_class($e) . ': ' . $e->getMessage() . ' (' . ServerRegistry::location($e) . ')'
+                ? ServerRegistry::details($e)
                 : 'Internal Server Error');
         }
     }

@@ -29,7 +29,7 @@ DB_DSN=sqlite:database/app.sqlite
 | Key | Purpose |
 | --- | --- |
 | `APP_NAME` | Application display name |
-| `APP_ENV` | Environment (`local`, `staging`, `production`) |
+| `APP_ENV` | `local`, `dev`, `development`, `test` or `testing` where you develop. Every other name is production, `staging` and a misspelled `prodution` too; the error log then names it once an hour. Not set: development. `LYN_ENV` comes first |
 | `APP_DEBUG` | Enables verbose errors in dev (keep `false` in production) |
 | `APP_KEY` | Signing secret for `Auth::issueToken()` / `Auth::verifyToken()` & session security |
 | `DB_DSN` | PDO DSN (`sqlite:...`, `mysql:...`, `pgsql:...`) |
@@ -127,7 +127,7 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
   `session_start()` then share one session:
 
   ```php
-  // bootstrap.php
+  // app/boot.php
   session_name('shop');                                        // the cookie's name (PHP's own is PHPSESSID)
   session_set_cookie_params(['lifetime' => 30 * 24 * 3600]);   // the browser keeps it for 30 days
   ```
@@ -290,7 +290,7 @@ server function call throws in the browser with status 429).
   from their `X-Forwarded-For` header:
 
   ```php
-  Request::trustProxies(['10.0.0.0/8', '127.0.0.1']);   // in bootstrap.php; or in .env:
+  Request::trustProxies(['10.0.0.0/8', '127.0.0.1']);   // in app/boot.php; or in .env:
   // LYN_TRUSTED_PROXIES=10.0.0.0/8,127.0.0.1
   ```
 
@@ -409,7 +409,7 @@ final class AuditLog
 
 ### Authorization Gates (`Auth::defineGate()`)
 
-Register reusable ability gates in `bootstrap.php` and enforce them with `#[Auth('ability')]`:
+Register reusable ability gates in `app/boot.php` and enforce them with `#[Auth('ability')]`:
 
 ```php
 use Lyn\Auth;
@@ -433,7 +433,7 @@ Beyond coarse gates, Lyn provides full **Granular RBAC** backed by auto-discover
 - **JSX element & component gating**: `<div permission="tasks.create">...</div>` or `<DeleteButton permission="tasks.delete" />` — enforced in both SSR and reactive browser JS (`<meta name="lyn-permissions">`), never leaking `permission=` into DOM HTML.
 - **Component body & JSX flow checks**: call `isAllowed('tasks.create')` or `is_allowed('tasks.create')` in PHP or reactive JSX expressions (supports `*`, `prefix.*`, `prefix:*`, and OR `a|b`).
 - **Endpoint & component attribute**: `#[Permission('tasks.delete', label: 'Delete Tasks', group: 'Tasks')]` enforces HTTP `401`/`403` on JSON endpoints and server RPCs while auto-registering the permission key into the RBAC catalog.
-- **Programmatic API**: `Lyn\Permissions::define()`, `Permissions::createRole()`, `Permissions::setRolePermissions()`, `Permissions::createUserGroup()`, `Permissions::assignRoleToGroup()`, `Permissions::addUserToGroup()`, and `Permissions::check($key)`.
+- **Programmatic API**: `Lyn\Permissions::define()`, `Permissions::createRole()`, `Permissions::setRolePermissions()`, `Permissions::createUserGroup()`, `Permissions::setGroupRoles()`, `Permissions::setGroupMembers()`, and `Permissions::allowed($key)`. A role or group that doesn't exist is refused with an `InvalidArgumentException` ("Role #9 not found."), and a change that fails leaves everything as it was. Member ids aren't looked up, since your users needn't be in this database.
 
 See the complete guide in [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
 
@@ -459,7 +459,7 @@ When `validate($data, $rules)` fails inside a JSON endpoint or server function, 
 `Lyn\Auth\OAuth` provides zero-dependency OAuth 2.0 Authorization Code + PKCE (S256) with stateless HMAC-signed `state` CSRF cookies and built-in presets for **GitHub**, **Google**, **Discord**, and **Microsoft** (plus `OAuth::registerProvider()` for any custom OIDC/OAuth2 provider).
 
 ```php
-// bootstrap.php
+// app/boot.php
 use Lyn\Auth\OAuth;
 
 OAuth::configure(
@@ -471,7 +471,7 @@ OAuth::configure(
 ```
 
 ```php
-// ui/Api/SocialAuth.lyn
+// ui/api/SocialAuth.lyn
 use Lyn\Auth;
 use Lyn\Auth\OAuth;
 use Lyn\Db\Db;

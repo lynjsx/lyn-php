@@ -47,12 +47,29 @@ final class Query
     private ?int $offsetValue = null;
     private ?string $lockMode = null;
 
+    /** @param bool $exactName the table is named $table to the letter (see of()): its name isn't checked, only quoted */
     public function __construct(
         private readonly string $table,
         private readonly string $connection = 'default',
+        private readonly bool $exactName = false,
     ) {
-        // Validate table name immediately
-        Db::quoteIdentifier($table, $connection);
+        $this->from(); // Validate table name immediately
+    }
+
+    /**
+     * A query on a table that exists, whatever it is called ("order-items", "my.table"): for tools that show every
+     * table. The name is quoted, not checked, so take it from Schema::tables().
+     *
+     * @internal
+     */
+    public static function of(string $table, string $connection = 'default'): self
+    {
+        return new self($table, $connection, exactName: true);
+    }
+
+    private function from(): string
+    {
+        return $this->exactName ? Db::quoteName($this->table, $this->connection) : Db::quoteIdentifier($this->table, $this->connection);
     }
 
     /**
@@ -97,7 +114,7 @@ final class Query
         if ($column instanceof Closure) {
             // A group ANDed on only narrows the rows, so the equalities tracked so far still hold; an ORed
             // group sets hasOr above
-            $sub = new self($this->table, $this->connection);
+            $sub = new self($this->table, $this->connection, $this->exactName);
             $returned = $column($sub);
             if ($returned instanceof self) {
                 $sub = $returned;
@@ -372,7 +389,7 @@ final class Query
         } else {
             $qCol = $column === '*' ? '*' : Db::quoteIdentifier($column, $this->connection);
             [$whereSql, $bindings] = $this->compileWheres();
-            $sql = 'SELECT COUNT(' . $qCol . ') AS _lyn_count FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+            $sql = 'SELECT COUNT(' . $qCol . ') AS _lyn_count FROM ' . $this->from();
             $sql .= $this->compileJoins();
             if ($whereSql !== '') {
                 $sql .= ' WHERE ' . $whereSql;
@@ -464,7 +481,7 @@ final class Query
             }
         }
 
-        $sql = 'INSERT INTO ' . Db::quoteIdentifier($this->table, $this->connection)
+        $sql = 'INSERT INTO ' . $this->from()
             . ' (' . implode(', ', $qCols) . ') VALUES ' . implode(', ', $tuples);
         return Db::statement($sql, $bindings, $this->connection);
     }
@@ -487,7 +504,7 @@ final class Query
             $bindings[] = $val;
         }
         [$whereSql, $whereBindings] = $this->compileWheres();
-        $sql = 'UPDATE ' . Db::quoteIdentifier($this->table, $this->connection) . ' SET ' . implode(', ', $sets);
+        $sql = 'UPDATE ' . $this->from() . ' SET ' . implode(', ', $sets);
         if ($whereSql !== '') {
             $sql .= ' WHERE ' . $whereSql;
         }
@@ -507,7 +524,7 @@ final class Query
         $this->onlyWheres('increment');
         $qCol = Db::quoteIdentifier($column, $this->connection);
         [$whereSql, $whereBindings] = $this->compileWheres();
-        $sql = 'UPDATE ' . Db::quoteIdentifier($this->table, $this->connection) . " SET {$qCol} = {$qCol} + ?";
+        $sql = 'UPDATE ' . $this->from() . " SET {$qCol} = {$qCol} + ?";
         if ($whereSql !== '') {
             $sql .= ' WHERE ' . $whereSql;
         }
@@ -532,7 +549,7 @@ final class Query
     {
         $this->onlyWheres('delete');
         [$whereSql, $whereBindings] = $this->compileWheres();
-        $sql = 'DELETE FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+        $sql = 'DELETE FROM ' . $this->from();
         if ($whereSql !== '') {
             $sql .= ' WHERE ' . $whereSql;
         }
@@ -566,7 +583,7 @@ final class Query
         $driver = Db::driver($this->connection);
 
         if ($driver === 'sqlsrv') {
-            $qTable = Db::quoteIdentifier($this->table, $this->connection);
+            $qTable = $this->from();
             $sourceCols = implode(', ', array_map(static fn (string $q): string => "? AS {$q}", $qCols));
             $onClause = implode(' AND ', array_map(function (string $c): string {
                 $q = Db::quoteIdentifier($c, $this->connection);
@@ -585,7 +602,7 @@ final class Query
             return Db::statement($merge, array_values($data), $this->connection);
         }
 
-        $sql = 'INSERT INTO ' . Db::quoteIdentifier($this->table, $this->connection)
+        $sql = 'INSERT INTO ' . $this->from()
             . ' (' . implode(', ', $qCols) . ") VALUES ({$placeholders})";
 
         if ($driver === 'mysql') {
@@ -628,7 +645,7 @@ final class Query
             ? 'TOP ' . $this->limitValue . ' '
             : '';
         $sql = 'SELECT ' . ($this->distinct ? 'DISTINCT ' : '') . $top . implode(', ', $cols)
-            . ' FROM ' . Db::quoteIdentifier($this->table, $this->connection);
+            . ' FROM ' . $this->from();
         if ($driver === 'sqlsrv' && $this->lockMode !== null) {
             $sql .= $this->lockMode === 'FOR UPDATE' ? ' WITH (UPDLOCK, ROWLOCK)' : ' WITH (HOLDLOCK, ROWLOCK)';
         }

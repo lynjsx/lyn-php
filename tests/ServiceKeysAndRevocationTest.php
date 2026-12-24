@@ -82,6 +82,8 @@ final class ServiceKeysAndRevocationTest
             'logoutRevokesTheStatelessToken',
             'revocationStoreIsPluggable',
             'revocationRecordsExpire',
+            'aListThatCantBeReadRefuses',
+            'onWindowsNoFolderIsExecutable',
             'defaultStoreOutlivesTheProcessAndIsPerSecret',
         ];
         $failures = [];
@@ -476,6 +478,60 @@ final class ServiceKeysAndRevocationTest
         touch($file, time() - 1); // as if that time had come
         Assert::same(1, $store->prune());
         Assert::same(false, file_exists($file));
+    }
+
+    /** A file of the list that is damaged, or that this user may not read, doesn't make a token good again. */
+    private function aListThatCantBeReadRefuses(): void
+    {
+        $dir = $this->tempDir();
+        Auth::useRevocationStore(new FileTokenRevocations($dir));
+        Auth::configure(secret: self::USER_SECRET);
+        $issue = static fn (int $id): string => Auth::issueToken(['id' => $id], 600, type: Auth::TOKEN_ACCESS);
+        $good = static fn (string $token): bool => Auth::verifyToken($token, type: Auth::TOKEN_ACCESS, checkRevoked: true) !== null;
+        [$one, $all, $other] = [$issue(3), $issue(4), $issue(5)];
+        $claims = Auth::verifyToken($one, type: Auth::TOKEN_ACCESS);
+        Auth::revokeToken($claims['jti'], $claims['exp']);
+        Auth::revokeUserTokens(4);
+        $files = glob($dir . '/*') ?: [];
+        Assert::same(2, count($files));
+        foreach (['', '{', 'soon'] as $damage) {
+            foreach ($files as $file) {
+                $until = filemtime($file);
+                file_put_contents($file, $damage);
+                touch($file, $until);
+            }
+            Assert::same([false, false, true], array_map($good, [$one, $all, $other]), "a file with '{$damage}' in it");
+        }
+        $modes = DIRECTORY_SEPARATOR === '/' && (!function_exists('posix_geteuid') || posix_geteuid() !== 0) ? [[$files, 0], [[$dir], 0600]] : [];
+        foreach ($modes as [$paths, $mode]) {
+            foreach ($paths as $path) {
+                chmod($path, $mode);
+            }
+            $found = array_map($good, [$one, $all]);
+            foreach ($paths as $path) {
+                chmod($path, 0700);
+            }
+            Assert::same([false, false], $found, 'without the right to read ' . implode(', ', $paths));
+        }
+        // Revoked anew, the file is whole again
+        Auth::revokeUserTokens(4);
+        usleep(10);
+        Assert::same(true, $good($issue(4)));
+    }
+
+    /** PHP's is_executable() is false for every folder of Windows: one sign-out would have refused everybody's token there */
+    private function onWindowsNoFolderIsExecutable(): void
+    {
+        file_put_contents($script = $this->tempDir() . '/windows.php', '<?php
+            namespace Lyn\Auth { const PHP_OS_FAMILY = "Windows"; function is_executable(string $path): bool { return !is_dir($path); } }
+            namespace {
+                require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register();
+                $list = new \Lyn\Auth\FileTokenRevocations(__DIR__ . "/list");
+                $list->put("jti:gone", 1, time() + 60);
+                echo json_encode([$list->get("jti:gone"), $list->get("jti:good")]);
+            }');
+        exec(implode(' ', array_map(escapeshellarg(...), [Assert::php(), $script, dirname(__DIR__)])) . ' 2>&1', $out);
+        Assert::same('[1,null]', implode("\n", $out));
     }
 
     private function defaultStoreOutlivesTheProcessAndIsPerSecret(): void

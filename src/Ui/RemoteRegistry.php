@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Lyn\Ui;
 
 use Closure;
-use Lyn\Lyn;
+use Lyn\Compiler\SourceFile;
+use Lyn\Project;
+use Lyn\Runtime\Path;
 use RuntimeException;
 
 /**
@@ -24,7 +26,7 @@ use RuntimeException;
  *  2. Automatic fallback to GitHub git-tree API grouping `components/<Name>/{component,demo,docs,faq}/`
  *
  * Security: strictly validates owner/repo, branch, and relative file paths (no traversal, HTTPS GitHub only),
- * rewrites the PHP namespace to match the target project, and compiles with Lyn::compileSource() before writing.
+ * rewrites the PHP namespace to match the target project, and compiles before writing.
  *
  * Pinning: a branch moves, so what was listed or reviewed may not be what gets installed. Every call resolves
  * the branch to a commit SHA first (GitHub's commits API; a SHA passed as the branch is used as it is) and
@@ -138,20 +140,19 @@ final class RemoteRegistry
                     $image = isset($entry['image']) && is_string($entry['image']) && self::isAllowedImageFile(ltrim($entry['image'], '/'))
                         ? ltrim($entry['image'], '/') : null;
                     $contrib = is_array($entry['contributor'] ?? null) ? $entry['contributor'] : [];
-                    $author = (string) ($contrib['name'] ?? $entry['author'] ?? explode('/', $repo)[0]);
-                    $rawWebsite = (string) ($contrib['website'] ?? $entry['website'] ?? '');
-                    $website = self::sanitizeHttpUrl($rawWebsite);
-                    $contributedAt = (string) ($contrib['date'] ?? $entry['contributedAt'] ?? $entry['date'] ?? '');
+                    $author = self::text($contrib['name'] ?? $entry['author'] ?? null, explode('/', $repo)[0]);
+                    $website = self::sanitizeHttpUrl(self::text($contrib['website'] ?? $entry['website'] ?? null));
+                    $contributedAt = self::text($contrib['date'] ?? $entry['contributedAt'] ?? $entry['date'] ?? null);
 
                     $items[] = [
-                        'name' => (string) ($entry['name'] ?? basename($file, str_ends_with($file, '.lyn-ui.json') ? '.lyn-ui.json' : '.lyn')),
-                        'version' => (string) ($entry['version'] ?? '1.0.0'),
-                        'description' => (string) ($entry['description'] ?? ''),
-                        'category' => (string) ($entry['category'] ?? 'General'),
+                        'name' => self::text($entry['name'] ?? null, str_ends_with($file, '.lyn-ui.json') ? basename($file, '.lyn-ui.json') : SourceFile::name($file)),
+                        'version' => self::text($entry['version'] ?? null, '1.0.0'),
+                        'description' => self::text($entry['description'] ?? null),
+                        'category' => self::text($entry['category'] ?? null, 'General'),
                         'author' => $author,
                         'website' => $website,
                         'contributedAt' => $contributedAt,
-                        'tags' => array_values(array_map('strval', is_array($entry['tags'] ?? null) ? $entry['tags'] : [])),
+                        'tags' => array_values(array_filter(array_map(self::text(...), is_array($entry['tags'] ?? null) ? $entry['tags'] : []), static fn (string $tag): bool => $tag !== '')),
                         'file' => $file,
                         'demo' => $demo,
                         'docs' => $docs,
@@ -181,7 +182,7 @@ final class RemoteRegistry
 
         $treeData = json_decode($treeResp['body'], true);
         $blobs = [];
-        foreach (($treeData['tree'] ?? []) as $node) {
+        foreach (is_array($treeData) && is_array($treeData['tree'] ?? null) ? $treeData['tree'] : [] as $node) {
             if (is_array($node) && ($node['type'] ?? '') === 'blob' && is_string($node['path'] ?? null)) {
                 $blobs[] = $node['path'];
             }
@@ -272,7 +273,7 @@ final class RemoteRegistry
 
         foreach ($standalone as $file) {
             $isBundle = str_ends_with($file, '.lyn-ui.json');
-            $baseName = basename($file, $isBundle ? '.lyn-ui.json' : '.lyn');
+            $baseName = $isBundle ? basename($file, '.lyn-ui.json') : SourceFile::name($file);
             $dir = dirname($file);
             $category = ($dir === '.' || $dir === '') ? 'General' : ucfirst(basename($dir));
             $items[] = [
@@ -281,11 +282,15 @@ final class RemoteRegistry
                 'description' => "Component from {$repo} ({$file})",
                 'category' => $category,
                 'author' => explode('/', $repo)[0],
+                'website' => 'https://github.com/' . explode('/', $repo)[0],
+                'contributedAt' => '',
                 'tags' => [strtolower($category), $isBundle ? 'bundle' : 'lyn'],
                 'file' => $file,
                 'demo' => null,
                 'docs' => null,
                 'faq' => null,
+                'image' => null,
+                'imageUrl' => null,
                 'kind' => $isBundle ? 'bundle' : 'lyn',
             ];
         }
@@ -293,6 +298,12 @@ final class RemoteRegistry
         $result = self::finalizeResult($repo, $branch, 'github-tree', $items, $commit);
         self::writeCache($cacheFile, $result);
         return $result;
+    }
+
+    /** What a registry says as text; anything that isn't text or a number is as if it weren't there. */
+    private static function text(mixed $value, string $default = ''): string
+    {
+        return is_string($value) || is_int($value) || is_float($value) ? (string) $value : $default;
     }
 
     /**
@@ -317,9 +328,9 @@ final class RemoteRegistry
                 }
             }
         }
-        $catList = array_keys($categories);
+        $catList = array_map(strval(...), array_keys($categories)); // (PHP makes a number of the key "2026")
         sort($catList);
-        $tagList = array_keys($tags);
+        $tagList = array_map(strval(...), array_keys($tags));
         sort($tagList);
 
         return [
@@ -444,7 +455,7 @@ final class RemoteRegistry
      * download was tampered with, and nothing is written.
      *
      * $commit installs that commit of $branch (say, the one a listing was read at) without looking up where the
-     * branch points now; the lock still records $branch.
+     * branch points now; the lock still records $branch. In $project, the component may use the project's others.
      *
      * @return array{path: string, repo: string, branch: string, commit: string, file: string, sourceSha256: string, sha256: string, lockFile: string}
      */
@@ -457,10 +468,11 @@ final class RemoteRegistry
         bool $overwrite = false,
         ?string $lockFile = null,
         ?string $commit = null,
+        ?Project $project = null,
     ): array {
         $file = ltrim($file, '/');
         if (!self::isAllowedComponentFile($file)) {
-            throw new RuntimeException("Only .lyn or .lyn-ui.json component files can be installed: '{$file}'");
+            throw new RuntimeException("Only .lyn, .lphp or .lyn-ui.json component files can be installed: '{$file}'");
         }
         if ($commit !== null && !self::isCommitSha($commit)) {
             throw new RuntimeException("Not a commit SHA: '{$commit}'");
@@ -469,7 +481,7 @@ final class RemoteRegistry
         if ($commit !== null) {
             $preview['branch'] = self::validateBranch($branch);
         }
-        $lockFile ??= self::projectRoot($destDir) . DIRECTORY_SEPARATOR . self::LOCK_FILE;
+        $lockFile ??= self::projectRoot($destDir) . '/' . self::LOCK_FILE;
         $lock = self::readLock($lockFile);
         foreach ($lock['components'] as $entry) {
             if (($entry['repo'] ?? null) === $preview['repo'] && ($entry['file'] ?? null) === $file
@@ -480,9 +492,9 @@ final class RemoteRegistry
 
         if ($preview['kind'] === 'bundle') {
             $rawJson = $preview['bundle'] !== null ? json_encode($preview['bundle'], JSON_THROW_ON_ERROR) : $preview['source'];
-            $path = UiKit::install($rawJson, $destDir, $namespace, $overwrite);
+            $path = UiKit::install($rawJson, $destDir, $namespace, $overwrite, $project);
         } else {
-            $path = self::installLyn($file, $preview['source'], $destDir, $namespace, $overwrite);
+            $path = self::installLyn($file, $preview['source'], $destDir, $namespace, $overwrite, $project);
         }
 
         $installed = [
@@ -495,13 +507,32 @@ final class RemoteRegistry
             'sha256' => (string) hash_file('sha256', $path),
             'installedAt' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
-        $lock['components'][self::lockKey($lockFile, $path)] = $installed;
-        ksort($lock['components']);
-        $json = json_encode($lock, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
-        if (@file_put_contents($lockFile, $json . "\n", LOCK_EX) === false) {
-            throw new RuntimeException("Installed {$path}, but could not write {$lockFile}");
-        }
+        self::record($lockFile, self::lockKey($lockFile, $path), $installed, "Installed {$path}, but could not write {$lockFile}");
         return ['path' => $path] + $installed + ['lockFile' => $lockFile];
+    }
+
+    /**
+     * Adds one entry to the lock file as it is now: another install may have added its own since this one read it.
+     *
+     * @param array<string, mixed> $entry
+     */
+    private static function record(string $lockFile, string $key, array $entry, string $problem): void
+    {
+        $file = @fopen($lockFile, 'c+');
+        if ($file === false || !flock($file, LOCK_EX)) {
+            throw new RuntimeException($problem);
+        }
+        try {
+            $lock = self::parseLock((string) stream_get_contents($file), $lockFile);
+            $lock['components'][$key] = $entry;
+            ksort($lock['components']);
+            $json = json_encode($lock, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR) . "\n";
+            if (!rewind($file) || fwrite($file, $json) !== strlen($json) || !ftruncate($file, strlen($json))) {
+                throw new RuntimeException($problem);
+            }
+        } finally {
+            fclose($file); // (and lets go of the lock)
+        }
     }
 
     /**
@@ -515,7 +546,7 @@ final class RemoteRegistry
         $base = dirname($lockFile);
         $problems = [];
         foreach (self::readLock($lockFile)['components'] as $rel => $entry) {
-            $path = $base . DIRECTORY_SEPARATOR . $rel;
+            $path = $base . '/' . $rel;
             if (!is_file($path)) {
                 $problems[$rel] = 'missing';
             } elseif (hash_file('sha256', $path) !== ($entry['sha256'] ?? null)) {
@@ -525,9 +556,9 @@ final class RemoteRegistry
         return $problems;
     }
 
-    private static function installLyn(string $file, string $source, string $destDir, string $namespace, bool $overwrite): string
+    private static function installLyn(string $file, string $source, string $destDir, string $namespace, bool $overwrite, ?Project $project): string
     {
-        $name = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', basename($file, '.lyn')) ?? '');
+        $name = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', SourceFile::name($file)) ?? '');
         if ($name === '' || !ctype_alpha($name[0])) {
             throw new RuntimeException("Invalid component filename: '{$file}'");
         }
@@ -540,9 +571,9 @@ final class RemoteRegistry
         }
 
         // Verify the remote component compiles cleanly before writing to disk
-        Lyn::compileSource($rewritten, "{$name}.lyn");
+        UiKit::check($rewritten, $name, $destDir, $project);
 
-        $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $name . '.lyn';
+        $path = SourceFile::target($destDir, $name, $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         UiKit::writeNew($path, $rewritten, $overwrite, 'pass force to overwrite');
         return $path;
     }
@@ -550,19 +581,35 @@ final class RemoteRegistry
     /** @return array{lockfileVersion: int, components: array<string, array<string, mixed>>} */
     private static function readLock(string $lockFile): array
     {
-        $lock = is_file($lockFile) ? json_decode((string) file_get_contents($lockFile), true) : null;
-        if (is_file($lockFile) && (!is_array($lock) || !is_array($lock['components'] ?? null))) {
+        $file = is_file($lockFile) ? @fopen($lockFile, 'r') : null;
+        if ($file === null) {
+            return self::parseLock('', $lockFile);
+        }
+        if ($file === false) {
+            throw new RuntimeException("Cannot read {$lockFile}");
+        }
+        flock($file, LOCK_SH); // not while an install writes it
+        $json = (string) stream_get_contents($file);
+        fclose($file);
+        return self::parseLock($json, $lockFile);
+    }
+
+    /** @return array{lockfileVersion: int, components: array<string, array<string, mixed>>} */
+    private static function parseLock(string $json, string $lockFile): array
+    {
+        $lock = trim($json) === '' ? ['components' => []] : json_decode($json, true);
+        if (!is_array($lock) || !is_array($lock['components'] ?? null)) {
             // Never overwrite a lock file we can't read: it is the record of what was installed
             throw new RuntimeException("{$lockFile} is not a Lyn UI lock file");
         }
-        return ['lockfileVersion' => 1, 'components' => is_array($lock) ? $lock['components'] : []];
+        return ['lockfileVersion' => 1, 'components' => $lock['components']];
     }
 
     /** The installed file's path relative to the lock file's folder, with / (the lock file is shared across OSes) */
     private static function lockKey(string $lockFile, string $path): string
     {
-        $base = rtrim(str_replace('\\', '/', (string) (realpath(dirname($lockFile)) ?: dirname($lockFile))), '/') . '/';
-        $full = str_replace('\\', '/', (string) (realpath($path) ?: $path));
+        $base = rtrim(Path::of(dirname($lockFile)), '/') . '/';
+        $full = Path::of($path);
         return str_starts_with($full, $base) ? substr($full, strlen($base)) : $full;
     }
 
@@ -629,7 +676,7 @@ final class RemoteRegistry
         if ($file === '' || str_starts_with($file, '/') || str_contains($file, '..') || str_contains($file, '\\')) {
             return false;
         }
-        return str_ends_with($file, '.lyn') || str_ends_with($file, '.lyn-ui.json');
+        return SourceFile::is($file) || str_ends_with($file, '.lyn-ui.json');
     }
 
     private static function isAllowedAssetFile(string $file): bool
@@ -637,7 +684,7 @@ final class RemoteRegistry
         if ($file === '' || str_starts_with($file, '/') || str_contains($file, '..') || str_contains($file, '\\')) {
             return false;
         }
-        return str_ends_with($file, '.lyn') || str_ends_with($file, '.lyn-ui.json') || str_ends_with($file, '.md');
+        return SourceFile::is($file) || str_ends_with($file, '.lyn-ui.json') || str_ends_with($file, '.md');
     }
 
     private static function isAllowedImageFile(string $file): bool

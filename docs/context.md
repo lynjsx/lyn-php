@@ -7,21 +7,21 @@ Some values belong to the whole request or page rather than a single component: 
 
 ---
 
-## 1. Server-Side Context (`bootstrap.php`)
+## 1. Server-Side Context (`app/boot.php`)
 
 Configure `Context` in your bootstrap file (referenced by `"bootstrap"` in `lyn.json`) so it runs consistently across `lyn serve`, `public/index.php`, CLI commands, and Laravel:
 
 ```json
 {
     "sources": { "ui": "App\\Ui" },
-    "bootstrap": "bootstrap.php"
+    "bootstrap": "app/boot.php"
 }
 ```
 
 ```php
 <?php
 
-// bootstrap.php
+// app/boot.php
 use Lyn\Auth;
 use Lyn\Context;
 
@@ -49,7 +49,7 @@ $user = Context::get('user');
 Inside any `.lyn` component, `$var = context('name', $default)` behaves like `state()`, except **every island on the page naming `'name'` shares the exact same reactive value**.
 
 ```php
-// ui/Pages/Layout.lyn
+// ui/pages/Layout.lyn
 function Layout(mixed $children = null): mixed
 {
     $cart = context('cart', []);
@@ -68,7 +68,7 @@ function Layout(mixed $children = null): mixed
 ```
 
 ```php
-// ui/Pages/Products/Show.lyn
+// ui/pages/Products/Show.lyn
 function Show(string $sku): mixed
 {
     $cart = context('cart', []);

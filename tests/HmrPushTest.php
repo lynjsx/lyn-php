@@ -7,6 +7,7 @@ namespace Lyn\Tests;
 use Lyn\Dev\Hmr;
 use Lyn\Dev\HmrBinary;
 use Lyn\Project;
+use Lyn\Runtime\Program;
 
 /**
  * Pushed hot reloading: the lyn-hmr binary in front of `php -S`, as `lyn serve` runs it. Pages and files go
@@ -108,7 +109,7 @@ final class HmrPushTest
         try {
             Assert::true(self::waitFor("127.0.0.1:{$port}", 60), 'mirror server starts');
             $path = HmrBinary::install(null, $this->dir . '/bin', 'linux', 'arm64');
-            Assert::same($this->dir . '/bin' . DIRECTORY_SEPARATOR . $name, $path);
+            Assert::same($this->dir . '/bin/' . $name, $path);
             Assert::same('binary latest/download', file_get_contents($path));
             if (PHP_OS_FAMILY !== 'Windows') {
                 Assert::true(is_executable($path), 'the binary is executable');
@@ -139,14 +140,13 @@ final class HmrPushTest
         if ($found !== null && HmrBinary::version($found) !== null) {
             return $found;
         }
-        $go = trim((string) shell_exec((PHP_OS_FAMILY === 'Windows' ? 'where go' : 'command -v go') . ' 2>' . (PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null')));
-        if ($go === '') {
+        $go = Program::find('go');
+        if ($go === null) {
             return null;
         }
         $out = $this->dir . '/lyn-hmr' . (PHP_OS_FAMILY === 'Windows' ? '.exe' : '');
-        $cmd = 'cd ' . escapeshellarg(dirname(__DIR__) . '/hmr') . ' && ' . escapeshellarg(strtok($go, "\n")) . ' build -o ' . escapeshellarg($out) . ' . 2>&1';
-        exec($cmd, $lines, $rc);
-        Assert::same(0, $rc, "building lyn-hmr failed:\n" . implode("\n", $lines));
+        [$said, $code] = Os::run([$go, 'build', '-o', $out, '.'], in: dirname(__DIR__) . '/hmr');
+        Assert::same(0, $code, "building lyn-hmr failed:\n{$said}");
         return $out;
     }
 
@@ -159,6 +159,11 @@ final class HmrPushTest
             <?php
             require %s;
             \Lyn\Autoloader::register();
+            \Lyn\Dev\HmrBinary::trustProxiedClient();
+            if ($_SERVER['REQUEST_URI'] === '/who') {
+                echo $_SERVER['REMOTE_ADDR'], ' ', \Lyn\Http\LocalVisitor::isLocal($_SERVER['REMOTE_ADDR'], \Lyn\Runtime\RpcRequest::fromGlobals(1)->headers) ? 'local' : 'remote';
+                return true;
+            }
             $file = $_SERVER['DOCUMENT_ROOT'] . parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
             if ($_SERVER['REQUEST_URI'] !== '/' && is_file($file)) {
                 return false;
@@ -173,7 +178,9 @@ final class HmrPushTest
         $command = HmrBinary::command($binary, $hmr, "127.0.0.1:{$front}", "127.0.0.1:{$back}", [
             Assert::php(), '-S', "127.0.0.1:{$back}", '-t', $this->dir . '/public', $this->dir . '/router.php',
         ], quiet: false);
+        putenv(HmrBinary::PROXY_ENV . '=1'); // as lyn serve does
         $process = proc_open($command, [0 => ['pipe', 'r'], 1 => ['file', $this->dir . '/out.log', 'w'], 2 => ['file', $this->dir . '/err.log', 'w']], $pipes, $this->dir);
+        putenv(HmrBinary::PROXY_ENV);
         Assert::true(is_resource($process), 'lyn-hmr starts');
         $stream = null;
         try {
@@ -184,6 +191,13 @@ final class HmrPushTest
             Assert::contains('<h1>First</h1>', $page);
             Assert::contains('<meta name="lyn-hmr" content="/_lyn/hmr">', $page);
             Assert::same([200, 'h1 { color: black; }'], self::get($front, '/site.css'), 'so do static files');
+            if (HmrBinary::isCurrent($binary)) { // (an older one, installed here, isn't used by lyn serve)
+                Assert::same('127.0.0.1 local', self::get($front, '/who')[1], "the developer's browser");
+                foreach (['X-Forwarded-For: 203.0.113.9', 'Forwarded: for=203.0.113.9', 'CF-Connecting-IP: 203.0.113.9', "X_Forwarded_For: 127.0.0.1\r\nX-Real-IP: 203.0.113.9"] as $header) {
+                    Assert::same('203.0.113.9 remote', self::get($front, '/who', explode("\r\n", $header))[1], "a visitor of a tunnel on this machine: {$header}");
+                }
+                Assert::same(' remote', self::get($front, '/who', ['X-Forwarded-Host: evil.ngrok.app'])[1], 'one whose address is hidden');
+            }
 
             [, $json] = self::get($front, '/_lyn/hmr');
             $first = json_decode($json, true);
@@ -272,9 +286,9 @@ final class HmrPushTest
     }
 
     /** @return array{0: int, 1: string} */
-    private static function get(int $port, string $path): array
+    private static function get(int $port, string $path, array $headers = []): array
     {
-        $context = stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 60]]);
+        $context = stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 60, 'header' => $headers]]);
         $body = (string) @file_get_contents("http://127.0.0.1:{$port}{$path}", false, $context);
         $headers = function_exists('http_get_last_response_headers') ? (http_get_last_response_headers() ?? []) : ($http_response_header ?? []);
         preg_match('#^HTTP/\S+\s+(\d{3})#', $headers[0] ?? '', $m);
@@ -306,8 +320,10 @@ final class HmrPushTest
         if (!is_dir(dirname($file))) {
             mkdir(dirname($file), 0777, true);
         }
-        file_put_contents($file, $contents);
-        touch($file, time() + $age);
+        $new = $this->dir . '.new'; // (in one step: the watcher must not see the file before it has its time, and report it twice)
+        file_put_contents($new, $contents);
+        touch($new, time() + $age);
+        rename($new, $file);
     }
 
     private static function rmdir(string $dir): void

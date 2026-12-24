@@ -396,7 +396,7 @@ PHP;
 
     public function run(): void
     {
-        $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+        $nodeBin = Os::node();
         if ($nodeBin === '') {
             echo "  (LiveBrowserTest skipped: node not found)\n";
             return;

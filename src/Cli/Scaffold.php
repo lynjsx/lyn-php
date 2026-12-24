@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Compiler\SourceFile;
+use Lyn\Ui\UiKit;
 use RuntimeException;
 
 /**
@@ -12,12 +14,16 @@ use RuntimeException;
 final class Scaffold
 {
     /**
+     * A folder that is there already is used whatever case it is typed in ("Components/Card" goes to ui/components),
+     * so a case-sensitive disk never gets a second one beside it. A new pages or components folder is lowercase, as
+     * in the standard layout (docs/project-structure.md); any other new folder keeps the name it was given.
+     *
      * @param string $name component name, optionally in folders: "Cart/LineItem" or "Cart\LineItem"
      * @param string $dir the source directory to create it in
      * @param string|null $namespace the namespace that directory maps to (null: none)
      * @return string the created file's path
      */
-    public static function component(string $name, string $dir, ?string $namespace, bool $interactive): string
+    public static function component(string $name, string $dir, ?string $namespace, bool $interactive, string $extension = SourceFile::EXTENSIONS[0]): string
     {
         $parts = array_values(array_filter(preg_split('~[/\\\\]+~', trim($name)) ?: [], static fn (string $p): bool => $p !== ''));
         if ($parts === []) {
@@ -33,13 +39,18 @@ final class Scaffold
             throw new RuntimeException("Component names start with a capital letter: {$component}");
         }
 
-        $folder = rtrim($dir, '/\\') . ($parts === [] ? '' : '/' . implode('/', $parts));
-        $path = "{$folder}/{$component}.lyn";
+        $folder = rtrim($dir, '/\\');
+        foreach ($parts as $depth => $part) {
+            $parts[$depth] = self::folderName($folder, $part, $depth === 0);
+            $folder .= '/' . $parts[$depth];
+        }
+        $path = SourceFile::target($folder, $component, $extension);
         if (file_exists($path)) {
             throw new RuntimeException("{$path} already exists");
         }
 
-        $ns = trim(implode('\\', array_filter([$namespace === null ? '' : trim($namespace, '\\'), ...$parts])), '\\');
+        // Each folder with a capital first letter, as Project::namespaceOf() gives it: ui/components is App\Ui\Components
+        $ns = trim(implode('\\', array_filter([$namespace === null ? '' : trim($namespace, '\\'), ...array_map(ucfirst(...), $parts)])), '\\');
         $class = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '-$0', $component));
         $header = "<?php\n\n" . ($ns !== '' ? "namespace {$ns};\n\n" : '');
 
@@ -66,10 +77,23 @@ final class Scaffold
 
                 PHP;
 
-        if (!is_dir($folder) && !mkdir($folder, 0775, true) && !is_dir($folder)) {
-            throw new RuntimeException("Cannot create {$folder}");
-        }
-        file_put_contents($path, $header . $body);
+        UiKit::writeNew($path, $header . $body, false, 'nothing was changed');
         return $path;
+    }
+
+    /** The name of the folder in $parent that $typed means: one that is there, whatever its case, or the one to create. */
+    private static function folderName(string $parent, string $typed, bool $top): string
+    {
+        $there = is_dir($parent) ? array_filter(scandir($parent) ?: [], static fn (string $n): bool => is_dir("{$parent}/{$n}")) : [];
+        if (in_array($typed, $there, true)) {
+            return $typed;
+        }
+        foreach ($there as $name) {
+            if (strcasecmp($name, $typed) === 0) {
+                return $name;
+            }
+        }
+        $lower = strtolower($typed);
+        return $top && in_array($lower, ['pages', 'components'], true) ? $lower : $typed;
     }
 }

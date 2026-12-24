@@ -23,7 +23,7 @@ final class RemoteDemoTest
 {
     /** @var list<string> a test each */
     public const CASES = [
-        'rendersInAProcessOfItsOwn', 'secretsStayHere', 'staysInItsFolder', 'writesNothing', 'startsNothing', 'opensNoConnections', 'nothingElseIsLeft', 'theTimeLimitKillsIt',
+        'rendersInAProcessOfItsOwn', 'secretsStayHere', 'staysInItsFolder', 'writesNothing', 'startsNothing', 'opensNoConnections', 'errorLogStartsNothing', 'nothingElseIsLeft', 'theTimeLimitKillsIt',
         'theOutputLimitKillsIt', 'theLimitsStay', 'errorsAreShownWithoutPaths', 'oneRunAtATime', 'whatItLeavesIsRemoved', 'sandboxedAnswers',
         'theDemoIsOfTheCommitTheComponentIs', 'junkFromGithub', 'theChildsSide', 'theCommandItRuns', 'aProcessThatDoesNotStart',
     ];
@@ -51,7 +51,7 @@ final class RemoteDemoTest
         } finally {
             RemoteRegistry::reset();
             Env::reset();
-            exec('chmod -R u+rwX ' . escapeshellarg($this->dir) . '; rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -208,6 +208,24 @@ final class RemoteDemoTest
         }
     }
 
+    /** PHP's own error_log() starts a program by a bare name on Windows: a demo has another one there, tried here everywhere. */
+    private function errorLogStartsNothing(): void
+    {
+        $told = $this->told("    \$told = json_encode([(new \ReflectionFunction('error_log'))->isInternal(), @error_log('x', 1, 'nobody@localhost')]);");
+        Assert::same(json_encode([!Os::WINDOWS, false]), $told);
+        Assert::same(Os::WINDOWS, in_array('error_log', RemoteDemo::taken()[0], true));
+
+        $code = (new \ReflectionClassConstant(RemoteDemo::class, 'ERROR_LOG'))->getValue() . <<<'PHP'
+            chdir($argv[1]);
+            echo json_encode([error_log('to the log'), error_log('mail', 1, 'nobody@localhost'), error_log('more', 3, 'own.log'), error_log(message: ' and more', message_type: 3, destination: 'own.log'),
+                error_log('no such type', 2), error_log('the same', 4)]), file_get_contents('own.log');
+            PHP;
+        $process = proc_open([Assert::php(), '-n', '-d', 'disable_functions=error_log', '-r', $code, '--', $this->dir], [1 => ['pipe', 'w'], 2 => ['file', $this->dir . '/said', 'w']], $pipes);
+        Assert::same('[true,false,true,true,false,true]more and more', stream_get_contents($pipes[1]));
+        Assert::same(0, proc_close($process));
+        Assert::same('to the log' . PHP_EOL . 'the same' . PHP_EOL, file_get_contents($this->dir . '/said'));
+    }
+
     /** Whatever this PHP was built with: the functions that are left are of the extensions a render uses */
     private function nothingElseIsLeft(): void
     {
@@ -282,7 +300,7 @@ final class RemoteDemoTest
         Assert::contains("The demo doesn't work: ", $broken->body);
         $thrown = $this->ask("    throw new \\RuntimeException('Boom in ' . __FILE__);\n    \$told = '';");
         Assert::same(500, $thrown->status);
-        Assert::contains('Boom in /', $thrown->body);
+        Assert::contains('Boom in /', str_replace('\\', '/', $thrown->body));
         $fatal = $this->ask("    \$told = '';\n    \$a = null; \$a->x();");
         Assert::same(500, $fatal->status);
         foreach ([$broken, $thrown, $fatal, $this->ask("    \$told = ''; exit(7);")] as $answer) {
@@ -313,7 +331,7 @@ final class RemoteDemoTest
     private function whatItLeavesIsRemoved(): void
     {
         $before = glob(PrivateDir::temp('demos') . '/*-*') ?: [];
-        $this->told("    @mkdir('a/b/c', 0777, true); touch('a/b/c/.hidden'); chmod('a/b', 0); \$told = 'x';");
+        $this->told("    @mkdir('a/b/c', 0777, true); touch('a/b/c/.hidden'); touch('a/kept'); chmod('a/kept', 0); chmod('a/b', 0); \$told = 'x';");
         $this->ask("    \$told = ''; while (true) {}", new RemoteDemo(seconds: 0.3));
         $this->ask("    \$told = ''; exit(1);");
         Assert::same([], array_diff(glob(PrivateDir::temp('demos') . '/*-*') ?: [], $before));
@@ -378,7 +396,8 @@ final class RemoteDemoTest
     private function theCommandItRuns(): void
     {
         // The rules for macOS, looked at on every system: a folder's name can't add one of its own
-        $odd = $this->dir . '/a "quoted") (allow network*) \\ name';
+        // (Windows has no such names)
+        $odd = $this->dir . (Os::WINDOWS ? '/a (quoted) (allow network) name' : '/a "quoted") (allow network*) \\ name');
         mkdir($odd);
         [$program, $flag, $rules] = $this->inside('macSandbox', $odd, 'Darwin', PHP_BINARY);
         Assert::same([PHP_BINARY, '-p'], [$program, $flag]);
@@ -397,8 +416,9 @@ final class RemoteDemoTest
         // PHP can't load, as these, is a warning, and no reason to run nothing)
         $folder = $this->dir . '/ext';
         mkdir($folder);
+        $library = static fn (string $name): string => Os::WINDOWS ? "php_{$name}.dll" : "{$name}.so";
         foreach (['mbstring', 'posix', 'soap', 'notloaded'] as $name) {
-            file_put_contents("{$folder}/{$name}.so", '');
+            file_put_contents($folder . '/' . $library($name), '');
         }
         file_put_contents($this->dir . '/command.php', '<?php require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register();'
             . ' $demo = new \Lyn\Dev\RemoteDemo(seconds: 1.2, memoryMb: 32); echo json_encode([(new ReflectionMethod($demo, "extensionFiles"))->invoke(null), (new ReflectionMethod($demo, "command"))->invoke($demo, $argv[1]),'
@@ -407,9 +427,9 @@ final class RemoteDemoTest
         $options = ' -n -d extension_dir=' . escapeshellarg($folder) . ' ';
         $php = Assert::phpCommand();
         $php = str_contains($php, ' -qrr ') ? str_replace(' -qrr ', $options . '-qrr ', $php) : $php . $options;
-        $said = (string) shell_exec($php . ' ' . escapeshellarg($this->dir . '/command.php') . ' ' . escapeshellarg($this->dir) . ' 2>/dev/null');
+        $said = (string) shell_exec($php . ' ' . escapeshellarg($this->dir . '/command.php') . ' ' . escapeshellarg($this->dir) . ' 2>' . Os::NOTHING);
         [$files, $command, $left, $loaded] = json_decode(substr($said, (int) strpos($said, '[')), true);
-        $expected = array_map(static fn (string $name): string => realpath($folder) . "/{$name}.so", array_values(array_intersect(['mbstring', 'posix'], $loaded)));
+        $expected = array_map(static fn (string $name): string => realpath($folder) . '/' . $library($name), array_values(array_intersect(['mbstring', 'posix'], $loaded)));
         Assert::same($expected, $files, 'those that are loaded and that a render uses');
         foreach ($files as $file) {
             Assert::true(in_array("extension={$file}", $command, true), $file);
@@ -424,7 +444,7 @@ final class RemoteDemoTest
     private function aProcessThatDoesNotStart(): void
     {
         // A program that answers something else than PHP would, and none at all
-        foreach ([['echo', 'no JSON'], [$this->dir . '/not-there']] as $program) {
+        foreach ([Os::WINDOWS ? ['where', '/?'] : ['echo', 'no JSON'], [$this->dir . '/not-there']] as $program) {
             $why = '';
             try {
                 @$this->inside('ask', $program);

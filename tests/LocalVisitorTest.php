@@ -15,6 +15,7 @@ use Lyn\Dev\HmrBinary;
 use Lyn\Dev\Studio;
 use Lyn\Http\App;
 use Lyn\Http\LocalVisitor;
+use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Project;
 
@@ -37,14 +38,30 @@ final class LocalVisitorTest
         'X-Client-IP' => ['host' => 'localhost', 'x-client-ip' => '203.0.113.9'],
         'X-Cluster-Client-IP' => ['host' => 'localhost', 'x-cluster-client-ip' => '203.0.113.9'],
         'Fly-Client-IP' => ['host' => 'localhost', 'fly-client-ip' => '203.0.113.9'],
+        'X-Original-Forwarded-For' => ['host' => 'localhost', 'x-original-forwarded-for' => '203.0.113.9'],
+        'Fastly-Client-IP' => ['host' => 'localhost', 'fastly-client-ip' => '203.0.113.9'],
+        'X_Envoy.Connecting IP, another spelling' => ['host' => 'localhost', 'x_envoy.connecting_ip' => '203.0.113.9'],
         'a tunnel in front of a local proxy' => ['host' => 'localhost', 'x-forwarded-for' => '203.0.113.9:4000, 127.0.0.1'],
         'Forwarded after a quote the visitor left open' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1:, for="203.0.113.9:4711";host="localhost:8080"'],
         'the same with a bracket' => ['host' => 'localhost', 'forwarded' => 'for="[::1], for="[2001:db8::7]:4711"'],
         'the same without quotes of its own' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1:, for=203.0.113.9'],
+        'text after an address in Forwarded' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1 evil'],
+        'text after an address in quotes' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1"x'],
+        'a quote that isn\'t closed' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1'],
+        'an open quote around the proxy\'s own' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1;ext="a, for=203.0.113.9'],
+        'for= after a space' => ['host' => 'localhost', 'forwarded' => 'proto=https for=203.0.113.9'],
+        'for= that isn\'t in front' => ['host' => 'localhost', 'forwarded' => 'proto=https;by=127.0.0.1; for=203.0.113.9'],
+        'for= without an address' => ['host' => 'localhost', 'forwarded' => 'for='],
+        'for= with an empty text' => ['host' => 'localhost', 'forwarded' => 'for=""'],
+        'no pairs' => ['host' => 'localhost', 'forwarded' => '127.0.0.1'],
+        'an open quote in X-Forwarded-For' => ['host' => 'localhost', 'x-forwarded-for' => '"127.0.0.1'],
+        'a quote at its end' => ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1"'],
+        'an open quote around a name' => ['host' => 'localhost', 'x-forwarded-host' => '"localhost'],
         'more than an address' => ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1:80 203.0.113.9'],
         'Forwarded' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1, for="[2001:db8::7]:4711";proto=https'],
         'an address it hides' => ['host' => 'localhost', 'x-forwarded-for' => 'unknown'],
         'only the name' => ['host' => 'localhost', 'x-forwarded-host' => 'abc.example-tunnel.dev'],
+        'only the name, in Forwarded' => ['host' => 'localhost', 'forwarded' => 'proto=https;Host="abc.example-tunnel.dev:443"'],
     ];
 
     private const LOCAL = [
@@ -54,7 +71,9 @@ final class LocalVisitorTest
         'app.localhost' => ['host' => 'app.localhost'],
         'no Host' => [],
         'behind lyn-hmr' => ['host' => 'localhost:8080', 'x-forwarded-for' => '127.0.0.1', 'x-forwarded-host' => 'localhost:8080', 'x-forwarded-proto' => 'http'],
-        'a local proxy' => ['host' => 'localhost', 'forwarded' => 'for="[::1]:4711";proto=http', 'x-real-ip' => '::1'],
+        'a local proxy' => ['host' => 'localhost', 'forwarded' => 'for="[::1]:4711";proto=http;host=localhost:8080', 'x-real-ip' => '::1'],
+        'Forwarded in every way it may be written' => ['host' => 'localhost', 'forwarded' => 'ext="a\\"b, for=203.0.113.9";FOR = "127.0.0.\\1" , ,for=[::1]:80;by=203.0.113.9;'],
+        'quotes in pairs' => ['host' => 'localhost', 'x-forwarded-for' => '"127.0.0.1", "[::1]:80"', 'x-forwarded-host' => '"localhost:8080"'],
         'an empty header' => ['host' => 'localhost', 'x-forwarded-for' => ''],
     ];
 
@@ -76,6 +95,8 @@ final class LocalVisitorTest
             $this->testQuickSessionsStayHere();
             $this->testConsoleWithoutAPasswordStaysHere();
             $this->testStudioStaysHere();
+            $this->testTrustedProxiesDontMakeVisitorsLocal();
+            $this->testNamesThatAreNotText();
             $this->testRealRequests();
             $this->testAnOlderHmrBinaryIsNotUsed();
         } finally {
@@ -109,8 +130,17 @@ final class LocalVisitorTest
         foreach (['localhost', 'LOCALHOST:8080', 'a.localhost', '127.0.0.1:80', '[::1]', '[::1]:80', '::1'] as $host) {
             Assert::true(LocalVisitor::isLocalHost($host), "{$host} names this computer");
         }
-        foreach (['', ':80', '[]', '[::1', 'evil.test', 'localhost.evil.test', 'evillocalhost', 'localhost@evil.test', '192.168.1.5', '0.0.0.0', '[2001:db8::1]'] as $host) {
+        $app = $this->app();
+        // The last ones: a browser sends none of these, and what a server in between makes of them isn't known
+        $odd = ['[::1].evil.test', '[::1]evil.test', '[::1]:80x', '[127.0.0.1]', 'localhost:80evil.test', 'localhost:80:80', '127.0.0.1:80@evil.test', 'user:pw@localhost',
+            'localhost:abc', 'localhost/x', 'localhost.', '.localhost', '*.localhost', 'a b.localhost', "localhost\n"];
+        foreach (['', ':80', '[]', '[::1', 'evil.test', 'localhost.evil.test', 'evillocalhost', 'localhost@evil.test', '192.168.1.5', '0.0.0.0', '[2001:db8::1]', ...$odd] as $host) {
             Assert::same(false, LocalVisitor::isLocalHost($host), "{$host} doesn't");
+        }
+        foreach ($odd as $host) {
+            $this->session();
+            Assert::same(403, $this->quickSignIn($app, ['host' => $host])->status, "quick sign-in at {$host}");
+            Assert::same(403, $app->handle('GET', Studio::PREFIX . '/api/overview', ['host' => $host])->status, "Studio at {$host}");
         }
         // Headers never make someone who connects from elsewhere local
         Assert::same(false, LocalVisitor::isLocal('192.168.1.20', ['x-forwarded-for' => '127.0.0.1', 'host' => 'localhost']));
@@ -139,6 +169,7 @@ final class LocalVisitorTest
         Assert::same(null, LocalVisitor::remoteHeader([], ['X-AX-Forwarded-For' => '127.0.0.1']));
         // The name the app is known by, passed on by a local proxy
         Assert::same(null, LocalVisitor::remoteHeader(['host' => 'myapp.test', 'x-forwarded-host' => 'myapp.test:443']));
+        Assert::true(LocalVisitor::remoteHeader(['x-forwarded-host' => 'no name']) !== null, 'nor a name, and no Host to compare it with');
         Assert::same(null, LocalVisitor::remoteHeader(['x-forwarded-for' => ['203.0.113.9'], 'x-forwarded-proto' => 'https']), 'not a value');
         Assert::same('', LocalVisitor::reason([]));
         Assert::contains('gave another host name or hid the address', LocalVisitor::reason(['x-forwarded-for' => 'unknown']), 'as lyn-hmr says it');
@@ -167,7 +198,7 @@ final class LocalVisitorTest
         }
         // The developer at a name of their own is told where it works; nobody else is
         Env::set('LYN_ADMIN_HOSTS', 'myapp.test,abc.example-tunnel.dev');
-        $hint = 'Open this page at <code>localhost</code>';
+        $hint = '"openAtLocalhost":true'; // (what the page shows for it: SharedPagesTest)
         Assert::contains($hint, $app->handle('GET', AdminPanel::PREFIX . '/login', ['host' => 'myapp.test'])->body);
         foreach ([self::LOCAL['localhost'], ['host' => 'myapp.test', 'x-forwarded-for' => '203.0.113.9']] as $headers) {
             Assert::true(!str_contains($app->handle('GET', AdminPanel::PREFIX . '/login', $headers)->body, $hint));
@@ -188,7 +219,12 @@ final class LocalVisitorTest
                 Assert::true(!str_contains($app->handle('GET', AdminPanel::PREFIX . '/login', $headers)->body, 'maya@example.com'), "{$name}: {$case}");
                 Assert::same(403, $this->quickSignIn($app, $headers)->status, "{$name}: {$case}");
             }
-            // The password itself still works, through a tunnel too
+            // The password itself still works, through a tunnel too once its name is allowed: a password doesn't switch
+            // the Host check off while the app is developed
+            $refused = $this->post($app, 'login', self::TUNNELS['its own name'], ['email' => 'admin', 'password' => 'supersecret']);
+            Assert::same(403, $refused->status, $name);
+            Assert::contains('does not answer to Host', $refused->body);
+            Env::set('LYN_ADMIN_HOSTS', 'abc.example-tunnel.dev');
             $signIn = $this->post($app, 'login', self::TUNNELS['its own name'], ['email' => 'admin', 'password' => 'supersecret']);
             Assert::same(200, $signIn->status, "{$name}: {$signIn->body}");
             Assert::same(200, $this->schema($app, self::TUNNELS['its own name'])->status);
@@ -266,6 +302,59 @@ final class LocalVisitorTest
         Assert::same(200, $studio($guarded, self::TUNNELS['its own name'])->status);
     }
 
+    /** Whom the app trusts to name its visitors (trustProxies()) says nothing about who the developer is. */
+    private function testTrustedProxiesDontMakeVisitorsLocal(): void
+    {
+        Request::trustProxies(['192.168.0.0/16', '127.0.0.1']);
+        try {
+            foreach ([$this->app(), (new App($this->project()))->hot()] as $i => $app) {
+                if ($i === 1) {
+                    Db::reset(); // no users table: the console asks for no sign-in
+                }
+                $_SERVER['REMOTE_ADDR'] = '192.168.1.20';
+                $_SERVER['HTTP_X_FORWARDED_FOR'] = '127.0.0.1';
+                Assert::same('127.0.0.1', Request::clientIp(), 'the app believes it');
+                $headers = ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1'];
+                $this->session();
+                Assert::same(403, $app->handle('GET', Studio::PREFIX . '/api/overview', $headers + ['x-lyn-studio' => '1'])->status, 'Studio does not');
+                Assert::same(403, $this->schema($app, $headers)->status, 'nor does the console');
+                Assert::same(403, $this->quickSignIn($app, $headers)->status);
+                // Behind a trusted proxy on this computer it is still the visitor's address that counts
+                $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
+                $_SERVER['HTTP_X_FORWARDED_FOR'] = '203.0.113.9';
+                Assert::same(403, $this->quickSignIn($app, ['host' => 'localhost', 'x-forwarded-for' => '203.0.113.9'])->status);
+            }
+        } finally {
+            unset($_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_X_FORWARDED_FOR']);
+            Request::resetTrustedProxies();
+        }
+    }
+
+    /** Header values are bytes: one that isn't UTF-8, or has a NUL, is refused with an answer that is still JSON. */
+    private function testNamesThatAreNotText(): void
+    {
+        $junk = ["\xff\xfe", "localhost\xff", "localhost\0", "\0", "loc\0alhost", "\xe2\x98", "\u{202e}localhost", '<script>', "a b", str_repeat('a', 9000)];
+        foreach ($junk as $value) {
+            foreach (['host' => ['host' => $value], 'origin' => ['host' => 'localhost', 'origin' => "http://{$value}"], 'sec-fetch-site' => ['host' => 'localhost', 'sec-fetch-site' => $value],
+                'x-forwarded-for' => ['host' => 'localhost', 'x-forwarded-for' => $value], 'x-forwarded-host' => ['host' => 'localhost', 'x-forwarded-host' => $value]] as $name => $headers) {
+                $shown = "{$name}: " . rawurlencode(substr($value, 0, 40));
+                $app = $this->app();
+                $quick = $this->quickSignIn($app, $headers);
+                Db::reset(); // the console asks for no sign-in then
+                $answers = [
+                    'quick sign-in' => $quick,
+                    'Studio' => $app->handle('GET', Studio::PREFIX . '/api/overview', $headers + ['x-lyn-studio' => '1']),
+                    'a change in Studio' => $app->handle('POST', Studio::PREFIX . '/api/cache/flush', $headers + ['x-lyn-studio' => '1'], '{}'),
+                    'the console' => $this->schema($app, $headers),
+                ];
+                foreach ($answers as $what => $answer) {
+                    Assert::same(403, $answer->status, "{$what}, {$shown}: {$answer->body}");
+                    Assert::true(is_string(json_decode($answer->body, true)['error'] ?? null), "{$what}, {$shown}: '{$answer->body}'");
+                }
+            }
+        }
+    }
+
     /**
      * Over a socket, to the server `lyn serve` starts: the headers PHP's server reads differently from what was sent.
      */
@@ -277,7 +366,7 @@ final class LocalVisitorTest
         // As behind lyn-hmr, which connects from this computer and says who for in X-Forwarded-For
         foreach (['polling' => [], 'behind lyn-hmr' => [HmrBinary::PROXY_ENV => '1']] as $mode => $env) {
             $server = proc_open([Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, "--port={$port}", '--poll'],
-                [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, $env + getenv());
+                [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, $dir, $env + getenv());
             Assert::true(is_resource($server));
             try {
                 $status = static fn (string ...$headers): int => (int) (explode(' ', self::raw($port, $headers))[1] ?? 0);
@@ -290,6 +379,12 @@ final class LocalVisitorTest
                     Assert::same(403, $status('X-Forwarded-For: 203.0.113.9', "{$name}: 127.0.0.1"), "{$mode}: {$name} last");
                     Assert::same(403, $status("{$name}: 127.0.0.1", 'X-Forwarded-For: 203.0.113.9'), "{$mode}: {$name} first");
                 }
+                foreach (['X-Forwarded-For', 'X-Real-IP', 'Forwarded'] as $name) {
+                    [$here, $there] = $name === 'Forwarded' ? ['for=127.0.0.1', 'for=203.0.113.9'] : ['127.0.0.1', '203.0.113.9'];
+                    foreach ([[$here, $there], [$there, $here]] as [$first, $last]) {
+                        Assert::same(403, $status(...($name === 'X-Forwarded-For' ? [] : $forwarded), ...["{$name}: {$first}", "{$name}: {$last}"]), "{$mode}: {$name} twice, {$first} first");
+                    }
+                }
                 if ($mode !== 'polling') {
                     // What sign-in attempts are counted by: not an address the visitor chose
                     foreach (['X_Forwarded_For', 'X.Forwarded.For'] as $name) {
@@ -300,8 +395,7 @@ final class LocalVisitorTest
                 Assert::same(403, $status('X-A: b', ' c', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a folded line");
                 Assert::same(403, $status('X-A', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a line without a colon");
             } finally {
-                proc_terminate($server);
-                proc_close($server);
+                Os::stop($server);
             }
             $port = HmrBinary::freePort();
         }
@@ -331,26 +425,30 @@ final class LocalVisitorTest
         }
         $dir = $this->dir();
         $binary = "{$dir}/lyn-hmr.sh";
-        foreach (['v0.13.0 (protocol 1)' => false, 'v0.13.1 (protocol 2)' => true, 'v9 (protocol 10)' => true, 'something else' => false] as $version => $names) {
+        foreach (['v0.13.0 (protocol 1)' => false, 'v0.13.1 (protocol 2)' => false, 'v0.14.0 (protocol 3)' => true, 'v9 (protocol 10)' => true, 'something else' => false] as $version => $names) {
             file_put_contents($binary, "#!/bin/sh\necho 'lyn-hmr {$version}'\n");
             chmod($binary, 0755);
-            Assert::same($names, HmrBinary::namesVisitors($binary), $version);
+            Assert::same($names, HmrBinary::isCurrent($binary), $version);
         }
         file_put_contents($binary, "#!/bin/sh\nexit 126\n");
         putenv('LYN_HMR_BIN');
         Assert::same("{$binary} doesn't run on this machine, so it isn't used: pages poll for changes. Update it with `lyn hmr install`.", HmrBinary::problem($binary));
-        // `lyn serve` says so and polls. (The port is taken, so its server ends at once.)
+        // `lyn serve` says so and polls
         file_put_contents($binary, "#!/bin/sh\necho 'lyn-hmr v0.13.0 (protocol 1)'\n");
-        $taken = stream_socket_server('tcp://0.0.0.0:0');
-        Assert::true($taken !== false);
-        $port = (int) substr((string) strrchr((string) stream_socket_get_name($taken, false), ':'), 1);
+        $port = HmrBinary::freePort();
         $this->files($dir);
         $command = [Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, '--host=0.0.0.0', "--port={$port}"];
-        $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
+        $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
         Assert::true(is_resource($server));
-        $out = (string) stream_get_contents($pipes[1]);
+        $out = '';
+        while (!str_contains($out, 'Press Ctrl+C') && ($line = fgets($pipes[1])) !== false) {
+            $out .= $line;
+        }
+        for ($i = 0; $i < 100 && self::raw($port, []) === ''; $i++) {
+            usleep(100_000); // it stops its PHP server too, once that one runs
+        }
+        proc_terminate($server);
         proc_close($server);
-        fclose($taken);
         Assert::contains('hot reloading: polling', $out);
         Assert::contains("{$binary} is older than this Lyn", $out);
         Assert::contains('LYN_HMR_BIN names it', $out);

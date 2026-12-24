@@ -65,7 +65,8 @@ For multi-file inputs (`photos[]`), inject `Request $req` and call `$req->files(
   cookies.
 - **`$file->mimeType` is read from the file's bytes**, for `POST` uploads (`$_FILES`) and for `PUT`/`PATCH`
   bodies Lyn parses itself. The type the browser declared is ignored: `shell.php` sent as `image/png` is
-  `text/x-php`.
+  `text/x-php`. This needs PHP's `fileinfo` extension; without it the declared type is all there is. It is on by default,
+  except in PHP for Windows: put `extension=fileinfo` in php.ini there.
 - **`allowedMimes: ['image/*']` doesn't let SVG in.** An SVG can run scripts when opened from your site; name
   `'image/svg+xml'` on its own to accept it, and serve it as a download.
 - **`store()` picks the extension from the type**, not from the name the client sent: a PNG is saved as

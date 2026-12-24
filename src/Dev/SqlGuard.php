@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Lyn\Dev;
 
 use Lyn\Db\Db;
+use Lyn\Runtime\RpcError;
+use PDO;
 
 /**
  * Keeps Lyn Studio's SQL runner read-only unless "Allow write queries" is on: one statement that starts as a read, no
@@ -81,35 +83,76 @@ final class SqlGuard
      *
      * @return list<array<string, mixed>>
      */
-    public static function select(string $sql): array
+    public static function select(string $sql, string $connection = 'default'): array
     {
-        $pdo = Db::pdo();
-        $driver = Db::driver();
+        return self::read($sql, PHP_INT_MAX, $connection)['rows'];
+    }
+
+    /**
+     * select(), keeping the first $keep rows and only counting the rest: a table of millions doesn't fill the memory.
+     *
+     * @return array{rows: list<array<string, mixed>>, count: int}
+     */
+    public static function read(string $sql, int $keep, string $connection = 'default'): array
+    {
+        $pdo = Db::pdo($connection);
+        $driver = Db::driver($connection);
         if ($driver === 'sqlite') {
+            // Back to what it was, also when the script ends inside the query (out of time or memory): a persistent
+            // connection would otherwise refuse every write from then on
+            $before = (int) $pdo->query('PRAGMA query_only')->fetchColumn();
+            $open = true;
+            $restore = static function () use ($pdo, $before, &$open): void {
+                if ($open) {
+                    $open = false;
+                    $pdo->exec("PRAGMA query_only = {$before}");
+                }
+            };
+            register_shutdown_function($restore);
             $pdo->exec('PRAGMA query_only = ON');
             try {
-                return Db::select($sql);
+                return self::rows($pdo, $sql, $keep);
             } finally {
-                $pdo->exec('PRAGMA query_only = OFF');
+                $restore();
             }
         }
-        if ($pdo->inTransaction() || !in_array($driver, ['mysql', 'pgsql'], true)) {
-            return Db::select($sql);
+        if ($pdo->inTransaction()) {
+            return self::rows($pdo, $sql, $keep);
         }
         if ($driver === 'mysql') {
             $pdo->exec('SET TRANSACTION READ ONLY'); // the next one
         }
-        $pdo->beginTransaction();
+        // Other databases (SQL Server) have no read-only transaction: what a function in the query wrote is undone
+        try {
+            $pdo->beginTransaction();
+        } catch (\PDOException) {
+            throw new RpcError('Not run, because this database has no read-only mode. To run it anyway, enable "Allow write queries"', 403);
+        }
         try {
             if ($driver === 'pgsql') {
                 $pdo->exec('SET TRANSACTION READ ONLY');
             }
-            return Db::select($sql);
+            return self::rows($pdo, $sql, $keep);
         } finally {
             if ($pdo->inTransaction()) {
                 $pdo->rollBack();
             }
         }
+    }
+
+    /** @return array{rows: list<array<string, mixed>>, count: int} */
+    private static function rows(PDO $pdo, string $sql, int $keep): array
+    {
+        $statement = $pdo->prepare($sql);
+        $statement->execute();
+        $rows = [];
+        for ($count = 0; ($row = $statement->fetch(PDO::FETCH_ASSOC)) !== false; $count++) {
+            if ($count < $keep) {
+                $rows[] = $row;
+            }
+        }
+        $statement->closeCursor();
+        return ['rows' => $rows, 'count' => $count];
     }
 
     /**

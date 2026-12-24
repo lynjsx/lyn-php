@@ -70,7 +70,7 @@ final class TypedBeforeTest
 
     public function run(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             Assert::true(getenv('CI') === false, 'CI has Node to run the page with');
             return;
@@ -90,17 +90,20 @@ final class TypedBeforeTest
                 foreach (self::CASES as $case) {
                     $this->runCase($node, $dir, $case, 'jsdom');
                 }
+            } else {
+                Assert::true(getenv('CI') === false, 'CI has jsdom (npm ci --ignore-scripts)');
+                echo "       The page typed into ran without jsdom: npm ci --ignore-scripts\n";
             }
         } finally {
             Loader::use(null);
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
         }
     }
 
     /** The served page, with the runtime's scripts in it instead of their addresses. */
     private function page(string $dir): string
     {
-        $app = new App(new Project([$dir . '/ui' => 'TypedBefore\\Ui'], $dir . '/cache', $dir, null, null, 'ssr'));
+        $app = new App(new Project([$dir . '/ui' => 'TypedBefore\\Ui'], $dir . '/cache', $dir, null, null, 'mpa'));
         Assert::same([], $app->project()->check(), 'the page has no problems');
         $response = $app->handle('GET', '/');
         Assert::same(200, $response->status);

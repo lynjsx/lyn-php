@@ -6,7 +6,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 
 | Command | Description |
 | --- | --- |
-| `lyn new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn application with chosen starter preset |
+| `lyn new <dir> [--minimal\|--api\|--saas] [--ext=lphp]` | Scaffold a new Lyn application with chosen starter preset; `--ext=lphp` names its source files `.lphp` instead of `.lyn` |
 | `lyn serve [target] [--port 8080] [--split] [--replicas N] [--worker-ports 4610-4619] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
 | `lyn check [target] [--format=text\|github\|json]` | Static-check every `.lyn` file for compile, type, and route problems (CI-ready) |
 | `lyn list [target] [--json]` | List pages, JSON endpoints, components, and server functions (with why a function runs on the server, when markup calls it) |
@@ -59,6 +59,11 @@ vendor/bin/lyn new my-api --api
 vendor/bin/lyn new my-saas --saas
 ```
 
+Every preset writes the standard layout shared by all Lyn ports (`lyn.json` with every key, `.env`,
+`ui/pages`, `ui/components`, `public/`, `database/migrations/`, `app/boot.php`): see
+[Project structure and lyn.json](project-structure.md). `lyn serve` listens on `"port"` from lyn.json unless
+`--port` is given; `lyn migrate` and `lyn make:migration` use `"migrations"`; `lyn ui:add` uses `"components"`.
+
 ---
 
 ## Development Server & `--split` Microservices
@@ -87,7 +92,7 @@ vendor/bin/lyn serve --service billing --port 8081
 
 ```bash
 # Create an interactive island component
-vendor/bin/lyn make Components/SearchBar --island
+vendor/bin/lyn make components/SearchBar --island
 
 # Create a Model + matching migration
 vendor/bin/lyn make:model Invoice --migration
@@ -98,7 +103,7 @@ vendor/bin/lyn make:crud Task --fields="title:string,priority:int,done:bool" --v
 # Install built-in UI components or share custom bundles
 vendor/bin/lyn ui:list
 vendor/bin/lyn ui:add DataTable
-vendor/bin/lyn ui:export ui/Components/DataTable.lyn
+vendor/bin/lyn ui:export ui/components/DataTable.lyn
 vendor/bin/lyn ui:install DataTable.lyn-ui.json
 ```
 
@@ -141,5 +146,8 @@ vendor/bin/lyn clear
 vendor/bin/lyn cache
 vendor/bin/lyn migrate
 ```
+
+An app made by `lyn new` runs its migrations by itself while you develop. In production it leaves them to this step, and
+opens the database at the first query: a page that asks nothing of the database doesn't wait for it.
 
 > Note: `lyn build` produces a static HTML/JS bundle with no PHP backend. If any event handler calls a server function, `build` prints a warning because RPC calls require a running PHP endpoint.

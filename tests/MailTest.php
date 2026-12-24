@@ -81,9 +81,7 @@ PHP);
     private function testSmtpProtocol(): void
     {
         // Use a real bidirectional local socket pair to test full SMTP dialogue + dot-stuffing!
-        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        Assert::true(is_array($pair) && count($pair) === 2, 'socket pair available');
-        [$client, $server] = $pair;
+        [$client, $server] = Os::sockets();
 
         // Pre-load server responses for the full SMTP dialogue (AUTH PLAIN path)
         fwrite($server, "220 mail.test ESMTP\r\n");
@@ -113,9 +111,7 @@ PHP);
         $id = $smtp->send($msg);
         Assert::contains('@lyn.test>', $id);
 
-        stream_set_blocking($server, false);
-        $transcript = (string) stream_get_contents($server);
-        fclose($server);
+        $transcript = Os::received($server);
 
         Assert::contains('EHLO lyn.test', $transcript);
         Assert::contains('AUTH PLAIN ' . base64_encode("\0user@test\0secret"), $transcript);

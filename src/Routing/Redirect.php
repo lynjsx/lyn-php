@@ -22,11 +22,14 @@ final class Redirect extends \RuntimeException
     /**
      * The host name $url leads to when it names one ('https://a.test/x', '//a.test/x', and '/\\a.test', which
      * browsers read as '//a.test'), or null for a URL on the current site ('/path', '?q', 'page'). A URL with a
-     * scheme but no host (mailto:, javascript:) gives ''.
+     * scheme but no host (mailto:, javascript:) gives '', and so does one with spaces before it or control characters:
+     * browsers leave them out, so that "/\t/a.test" is '//a.test', and other programs may not.
      */
     public static function targetHost(string $url): ?string
     {
-        $url = ltrim($url, " \t");
+        if (preg_match('/^ |[\x00-\x1F\x7F]/', $url) === 1) {
+            return '';
+        }
         $normalized = str_replace('\\', '/', $url);
         if (str_starts_with($normalized, '//')) {
             $normalized = 'http:' . $normalized;

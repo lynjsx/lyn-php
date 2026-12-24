@@ -2,7 +2,7 @@
 
 ```php
 <?php
-// ui/Pages/Rates.lyn: the page at /rates
+// ui/pages/Rates.lyn: the page at /rates
 namespace App\Ui\Pages;
 
 use Lyn\Cache\Cache;

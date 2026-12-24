@@ -188,6 +188,17 @@ final class Table
         return $sqls;
     }
 
+    /**
+     * The indexes' names, in the order in which toSql() makes them after the table.
+     *
+     * @return list<string>
+     * @internal
+     */
+    public function indexNames(): array
+    {
+        return array_map($this->indexName(...), $this->indexes);
+    }
+
     /** @param array{columns: list<string>, unique: bool, name?: ?string} $idx */
     private function indexName(array $idx): string
     {

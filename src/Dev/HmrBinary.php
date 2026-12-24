@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Dev;
 
 use Lyn\Http\LocalVisitor;
+use Lyn\Runtime\Path;
 use RuntimeException;
 
 /**
@@ -89,7 +90,7 @@ final class HmrBinary
     /** Where `lyn hmr install` puts the binary. */
     public static function installDir(): string
     {
-        return dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'hmr';
+        return Path::slashes(dirname(__DIR__, 2)) . '/bin/hmr';
     }
 
     public static function find(): ?string
@@ -98,14 +99,14 @@ final class HmrBinary
         if (is_string($env) && $env !== '') {
             return is_file($env) ? $env : null;
         }
-        $bundled = self::installDir() . DIRECTORY_SEPARATOR . self::fileName();
+        $bundled = self::installDir() . '/' . self::fileName();
         if (is_file($bundled)) {
             return $bundled;
         }
         $name = self::os() === 'windows' ? 'lyn-hmr.exe' : 'lyn-hmr';
         foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
-            if ($dir !== '' && is_file($dir . DIRECTORY_SEPARATOR . $name)) {
-                return $dir . DIRECTORY_SEPARATOR . $name;
+            if ($dir !== '' && is_file($dir . '/' . $name)) {
+                return $dir . '/' . $name;
             }
         }
         return null;
@@ -116,12 +117,12 @@ final class HmrBinary
      */
     public static function problem(string $binary): ?string
     {
-        if (self::namesVisitors($binary)) {
+        if (self::isCurrent($binary)) {
             return null;
         }
         $why = self::version($binary) === null
             ? "{$binary} doesn't run on this machine"
-            : "{$binary} is older than this Lyn and can't tell the visitors of a tunnel from you";
+            : "{$binary} is older than this Lyn: it doesn't watch .lphp files, or can't tell the visitors of a tunnel from you";
         return $why . ', so it isn\'t used: pages poll for changes. '
             . (getenv('LYN_HMR_BIN') === $binary
                 ? 'LYN_HMR_BIN names it: replace that file, or unset LYN_HMR_BIN and run `lyn hmr install`.'
@@ -137,12 +138,13 @@ final class HmrBinary
     }
 
     /**
-     * Whether the binary tells PHP who a tunnel (ngrok, cloudflared) connects for. Behind an older one, visitors
-     * of a tunnel that asks for localhost look like the developer, to whom Lyn Studio is open.
+     * Whether the binary is new enough for this Lyn: it watches .lphp files too, and tells PHP who a tunnel (ngrok,
+     * cloudflared) connects for. Behind an older one, visitors of a tunnel that asks for localhost look like the
+     * developer, to whom Lyn Studio is open.
      */
-    public static function namesVisitors(string $binary): bool
+    public static function isCurrent(string $binary): bool
     {
-        return preg_match('/\(protocol (\d+)\)/', self::version($binary) ?? '', $m) === 1 && (int) $m[1] >= 2;
+        return preg_match('/\(protocol (\d+)\)/', self::version($binary) ?? '', $m) === 1 && (int) $m[1] >= 3;
     }
 
     /**
@@ -300,9 +302,9 @@ final class HmrBinary
         if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
             throw new RuntimeException("Can't create {$dir}");
         }
-        $path = $dir . DIRECTORY_SEPARATOR . $name;
+        $path = $dir . '/' . $name;
         $tmp = $path . '.download';
-        if (@file_put_contents($tmp, $binary) === false || !@rename($tmp, $path)) {
+        if (@file_put_contents($tmp, $binary) === false || !Path::move($tmp, $path)) {
             @unlink($tmp);
             throw new RuntimeException("Can't write {$path}");
         }

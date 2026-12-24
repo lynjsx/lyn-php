@@ -80,7 +80,7 @@ final class NavigationTest
 
     public function run(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             echo "  (NavigationTest skipped: node not found)\n";
             return;

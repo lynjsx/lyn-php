@@ -20,17 +20,20 @@ use Throwable;
  * token, secret, api_key, etc.) are automatically redacted before persistence. Server function arguments are
  * sent by position, so they are matched to the function's parameter names first. SQL bindings are redacted
  * when they go to a sensitive column, look like a password hash, or repeat a value redacted from the request.
+ * What can't be parsed (cut-off JSON, a form, a page) is redacted as text, and a value redacted in one place is
+ * redacted wherever else the entry repeats it: the URL, a header, an error message.
  */
 final class Profiler
 {
     private const MAX_ENTRIES = 80;
     private const MAX_BODY_CHARS = 4096;
+    private const MAX_SQL_CHARS = 100_000;
 
     /** @var list<string> */
     private const REDACT_HEADERS = ['cookie', 'set-cookie', 'authorization', 'x-csrf-token', 'x-api-key', 'proxy-authorization'];
 
     /** @var list<string> */
-    private const REDACT_KEYS = ['password', 'password_confirmation', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'access_token', 'refresh_token', 'api_key', 'apikey', 'private_key', 'credit_card', 'cvv', 'ssn'];
+    private const REDACT_KEYS = ['password', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'apikey', 'privatekey', 'credential', 'authorization', 'creditcard', 'cardnumber', 'cvv'];
 
     private const MASK = '••••••••';
 
@@ -63,17 +66,21 @@ final class Profiler
         }
 
         $this->secrets = [];
+        $this->collectSecrets($request->query);
+        $this->collectSecrets($routeInfo['params'] ?? []);
         $parsedBody = $this->extractBody($request->body, (string) $request->header('content-type', ''));
         $rpc = null;
         if (is_array($parsedBody) && (isset($parsedBody['fn']) || isset($parsedBody['batch']))) {
             $parsedBody = $this->redactRpc($parsedBody);
             $rpc = $parsedBody;
+        } elseif (is_string($parsedBody)) {
+            $parsedBody = $this->redactText($parsedBody);
         }
 
         $userSnapshot = $this->captureUser();
         $contextSnapshot = self::sanitizeValue(Context::snapshot());
 
-        $responseHeaders = $response !== null ? self::redactHeaders($response->headers) : [];
+        $responseHeaders = $response !== null ? $this->redactHeaders($response->headers) : [];
         $responseBody = $response?->body ?? '';
         $responseSize = strlen($responseBody);
         $responsePreview = $this->extractResponsePreview($responseBody, $response?->headers['Content-Type'] ?? $response?->headers['content-type'] ?? '');
@@ -83,20 +90,20 @@ final class Profiler
             'time' => date('H:i:s'),
             'timestamp' => microtime(true),
             'method' => $request->method,
-            'uri' => $request->uri,
-            'path' => $request->path,
+            'uri' => $this->redactText($request->uri),
+            'path' => $this->forget($request->path),
             'ip' => $request->ip,
             'status' => $status,
             'durationMs' => round($durationMs, 2),
             'memoryMb' => round(memory_get_peak_usage(true) / 1048576, 2),
-            'route' => $routeInfo,
+            'route' => $routeInfo === null ? null : self::sanitizeValue($routeInfo),
             'params' => [
                 'query' => self::sanitizeValue($request->query),
                 'route' => self::sanitizeValue($routeInfo['params'] ?? []),
                 'body' => $parsedBody,
                 'rpc' => $rpc,
             ],
-            'headers' => self::redactHeaders($request->headers),
+            'headers' => $this->redactHeaders($request->headers),
             'context' => [
                 'user' => $userSnapshot,
                 'isImpersonating' => Auth::isImpersonating(),
@@ -111,7 +118,7 @@ final class Profiler
             'queryCount' => count($queries),
             'totalSqlMs' => round($totalSqlMs, 2),
             'queries' => array_map(fn (array $q): array => $this->redactQuery($q), array_slice($queries, 0, 50)),
-            'error' => $error,
+            'error' => $error === null ? null : $this->forget($error),
         ];
 
         $this->appendAtomic($entry);
@@ -198,7 +205,7 @@ final class Profiler
     private function captureUser(): ?array
     {
         try {
-            $u = Auth::user();
+            $u = Auth::userWithId();
             if (!is_array($u)) {
                 return null;
             }
@@ -232,8 +239,8 @@ final class Profiler
             return self::sanitizeValue($form);
         }
         return strlen($body) > self::MAX_BODY_CHARS
-            ? substr($body, 0, self::MAX_BODY_CHARS) . '… (truncated)'
-            : $body;
+            ? self::cut($body, self::MAX_BODY_CHARS) . '… (truncated)'
+            : $body; // redacted as text by the caller
     }
 
     private function extractResponsePreview(string $body, string $contentType): mixed
@@ -241,13 +248,63 @@ final class Profiler
         if ($body === '') {
             return null;
         }
-        if (str_contains(strtolower($contentType), 'json')) {
+        if (str_contains(strtolower($contentType), 'json') || in_array(ltrim($body)[0] ?? '', ['{', '['], true)) {
             $decoded = json_decode($body, true);
             if (is_array($decoded)) {
                 return self::sanitizeValue($decoded);
             }
         }
-        return strlen($body) > 512 ? substr($body, 0, 512) . '…' : $body;
+        $body = $this->forget($body); // before the cut, which could leave half a secret
+        return $this->redactText(strlen($body) > 512 ? self::cut($body, 512) . '…' : $body);
+    }
+
+    /** The first $bytes of a text, without half a character at the end. */
+    private static function cut(string $text, int $bytes): string
+    {
+        return (string) preg_replace('/(?:[\xC2-\xDF]|[\xE0-\xEF][\x80-\xBF]?|[\xF0-\xF4][\x80-\xBF]{0,2})\z/', '', substr($text, 0, $bytes));
+    }
+
+    /** Takes out the values redacted elsewhere in this request (not ones so short that they are in every text). */
+    private function forget(string $text): string
+    {
+        $replace = [];
+        foreach (array_keys($this->secrets) as $secret) {
+            $secret = (string) $secret;
+            if (strlen($secret) >= 4) {
+                $json = substr((string) json_encode($secret, JSON_INVALID_UTF8_SUBSTITUTE), 1, -1);
+                foreach ([$secret, rawurlencode($secret), urlencode($secret), $json, htmlspecialchars($secret, ENT_QUOTES | ENT_SUBSTITUTE)] as $form) {
+                    $replace[$form] = self::MASK;
+                }
+            }
+        }
+        return strtr($text, $replace);
+    }
+
+    /**
+     * Redacts the values of sensitive names in text that isn't parsed: JSON that is cut off or broken, a form or a
+     * URL's query, the parts of a multipart body, the fields of a page; and tokens and password hashes anywhere.
+     */
+    private function redactText(string $text): string
+    {
+        $text = $this->forget($text);
+        $mask = static fn (array $m): string => self::isSensitiveKey(rawurldecode($m['key'])) ? $m['before'] . self::MASK : $m[0];
+        // "password": "abc, the end may be missing
+        $text = preg_replace_callback('/(?<before>"(?<key>(?:[^"\\\\]|\\\\.)*+)"\s*:\s*)(?:"(?:[^"\\\\]|\\\\.)*+"?|[^\s,}\]"\[{]+)/s', $mask, $text);
+        // "tokens": [... or "args": [...: where it ends isn't known, and arguments go by position. All that follows goes
+        if (preg_match_all('/"((?:[^"\\\\]|\\\\.)*+)"\s*:\s*[\[{]/s', (string) $text, $lists, PREG_OFFSET_CAPTURE) > 0) {
+            foreach ($lists[1] as $i => [$key]) {
+                if ($key === 'args' || self::isSensitiveKey($key)) {
+                    $text = substr((string) $text, 0, $lists[0][$i][1] + strlen($lists[0][$i][0])) . self::MASK;
+                    break;
+                }
+            }
+        }
+        $text = $text === null ? null : preg_replace_callback('/(?<before>(?:^|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)(?<value>[^&;\s"<>]+)/', static fn (array $m): string => self::isSensitiveKey(rawurldecode($m['key'])) || Mask::holdsSecret($m['value'])
+            ? $m['before'] . self::MASK : $m[0], $text); // (next=/reset?token=abc is an address with a secret of its own)
+        $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--).)+/s', $mask, $text);
+        $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+/', $mask, $text);
+        $text = $text === null ? null : preg_replace('/\$(?:2[abxy]|argon2id?)\$[^\s"\'<>&]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::MASK, $text);
+        return $text ?? self::MASK; // a pattern that gives up on a text says nothing about it
     }
 
     /**
@@ -299,63 +356,57 @@ final class Profiler
     }
 
     /**
-     * Redacts a query's bindings that go to a sensitive column (`password = ?`, `:token`, an INSERT column
-     * list), look like a password hash, or repeat a value redacted from the request.
+     * Redacts a query's bindings that go to a sensitive column (`password = ?`, `:token`, an INSERT's columns), or to
+     * one that the statement doesn't name (INSERT INTO users VALUES (?, ?)), look like a password hash, or repeat a
+     * value redacted from the request.
      *
      * @param array<string, mixed> $query
      * @return array<string, mixed>
      */
     private function redactQuery(array $query): array
     {
+        $sql = $query['sql'] ?? null;
+        if (is_string($sql)) {
+            $kept = Text::start($this->forget($sql), 4 * self::MAX_SQL_CHARS + 4)[0]; // (4 bytes at most for each, and one more: then it is cut here)
+            $query['sql'] = Text::cut($kept, self::MAX_SQL_CHARS);
+            if ($query['sql'] !== $kept) {
+                $query['sql'] .= ' (cut at ' . number_format(self::MAX_SQL_CHARS) . ' characters)';
+            }
+        }
         $bindings = $query['bindings'] ?? null;
         if (!is_array($bindings) || $bindings === []) {
             return $query;
         }
-        $columns = self::placeholderColumns((string) ($query['sql'] ?? ''));
-        $position = 0;
+        $positional = array_filter($bindings, is_int(...), ARRAY_FILTER_USE_KEY);
+        $byName = $byPosition = [];
+        foreach (SqlPlaceholders::columns((string) $sql, count($positional)) as ['name' => $name, 'columns' => $columns]) {
+            if ($name === null) {
+                $byPosition[] = $columns;
+            } else {
+                $byName[$name] ??= [];
+                foreach ($columns as $column) {
+                    $byName[$name][$column] = $column;
+                }
+            }
+        }
+        $unknown = [SqlPlaceholders::UNKNOWN];
+        $known = []; // (thousands of values can have the same column, with a name of any length)
+        $isSensitive = static function (string $column) use (&$known): bool {
+            return $known[$column] ??= self::isSensitiveKey($column);
+        };
         foreach ($bindings as $k => $value) {
-            $column = is_string($k) ? ltrim($k, ':') : ($columns[$position++] ?? null);
-            $sensitive = ($column !== null && self::isSensitiveKey($column))
-                || (is_string($value) && (isset($this->secrets[$value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', $value) === 1));
+            $name = is_string($k) ? ltrim($k, ':') : null;
+            $columns = $name !== null ? [$name, ...array_values($byName[$name] ?? $unknown)] : ($byPosition[$k] ?? $unknown);
+            $sensitive = array_filter($columns, $isSensitive) !== []
+                // The column isn't known: keep nothing that could be a secret
+                || (is_string($value) && in_array(SqlPlaceholders::UNKNOWN, $columns, true))
+                || (is_scalar($value) && !is_bool($value) && (isset($this->secrets[(string) $value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', (string) $value) === 1));
             if ($sensitive) {
                 $bindings[$k] = self::MASK;
             }
         }
         $query['bindings'] = $bindings;
         return $query;
-    }
-
-    /**
-     * The column each positional `?` of $sql is compared with or inserted into, in order (null when unknown).
-     *
-     * @return list<?string>
-     */
-    private static function placeholderColumns(string $sql): array
-    {
-        // Leave out quoted strings so a '?' inside one isn't counted
-        $plain = (string) preg_replace("/'(?:[^']|'')*'/", "''", $sql);
-        $insertColumns = [];
-        if (preg_match('/^\s*INSERT\s+INTO\s+\S+\s*\(([^)]*)\)\s*VALUES/i', $plain, $m) === 1) {
-            $insertColumns = array_map(static fn (string $c): string => trim($c, " \t\n\"`[]"), explode(',', $m[1]));
-        }
-        $valuesAt = $insertColumns !== [] ? (int) stripos($plain, 'VALUES') : -1;
-        $columns = [];
-        $offset = 0;
-        while (($at = strpos($plain, '?', $offset)) !== false) {
-            $offset = $at + 1;
-            $before = substr($plain, 0, $at);
-            $column = null;
-            if ($valuesAt >= 0 && $at > $valuesAt
-                && preg_match('/\b(ON\s+(DUPLICATE|CONFLICT)|RETURNING)\b/i', substr($before, $valuesAt)) !== 1) {
-                // In VALUES (?, ?), (?, ?): the n-th placeholder of each row goes to the n-th column
-                $row = substr($before, (int) strrpos($before, '('));
-                $column = $insertColumns[substr_count($row, '?')] ?? null;
-            } elseif (preg_match('/([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(=|<>|!=|<=|>=|<|>|\bLIKE|\bIN\s*\((?:\s*\?\s*,)*)\s*$/i', substr($before, -80), $c) === 1) {
-                $column = $c[1];
-            }
-            $columns[] = $column;
-        }
-        return $columns;
     }
 
     /** Remembers the values under sensitive keys of a request body, to redact them again where SQL binds them. */
@@ -377,8 +428,8 @@ final class Profiler
 
     private function rememberSecret(mixed $value): void
     {
-        if (is_string($value) && $value !== '') {
-            $this->secrets[$value] = true;
+        if ((is_string($value) && $value !== '') || ((is_int($value) || is_float($value)) && strlen((string) $value) >= 4)) {
+            $this->secrets[(string) $value] = true;
         }
     }
 
@@ -386,11 +437,12 @@ final class Profiler
      * @param array<string, string> $headers
      * @return array<string, string>
      */
-    private static function redactHeaders(array $headers): array
+    private function redactHeaders(array $headers): array
     {
         $out = [];
         foreach ($headers as $k => $v) {
-            $out[$k] = in_array(strtolower($k), self::REDACT_HEADERS, true) ? self::MASK : $v;
+            $secret = in_array(strtolower($k), self::REDACT_HEADERS, true) || self::isSensitiveKey((string) $k);
+            $out[$k] = $secret ? self::MASK : $this->redactText($v); // Referer and Location have URLs
         }
         return $out;
     }
@@ -416,8 +468,10 @@ final class Profiler
             }
             return $out;
         }
-        if (is_string($value) && strlen($value) > 1024) {
-            return substr($value, 0, 1024) . '…';
+        if (is_string($value)) {
+            $value = strlen($value) > 1024 ? self::cut($value, 1024) . '…' : $value;
+            $masked = Mask::url($value); // (a field can be an address with a secret: next=/reset?token=abc)
+            return $masked !== $value ? $masked : (Mask::holdsSecret($value) ? self::MASK : $value);
         }
         if (is_scalar($value) || $value === null) {
             return $value;
@@ -425,15 +479,15 @@ final class Profiler
         return get_debug_type($value);
     }
 
-    private static function isSensitiveKey(string $key): bool
+    public static function isSensitiveKey(string $key): bool
     {
-        $lower = strtolower($key);
+        $lower = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '', $key)); // apiKey, api_key, api-key
         foreach (self::REDACT_KEYS as $pat) {
             if (str_contains($lower, $pat)) {
                 return true;
             }
         }
-        return false;
+        return preg_match('/(?<![A-Za-z])ssn(?![a-z])/i', $key) === 1; // not className
     }
 
     /**

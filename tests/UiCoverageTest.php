@@ -170,7 +170,7 @@ final class UiCoverageTest
         $dest = $this->tempDir();
         Assert::throws(
             static fn () => RemoteRegistry::installPinned('readme.txt', $dest, 'UiCov\\Rem', 'acme/ui', 'main', commit: $sha),
-            'Only .lyn or .lyn-ui.json component files',
+            'Only .lyn, .lphp or .lyn-ui.json component files',
         );
         Assert::throws(
             static fn () => RemoteRegistry::installPinned('widgets/Badge.lyn', $dest, 'UiCov\\Rem', 'acme/ui', 'main', commit: 'not-a-sha'),
@@ -236,7 +236,7 @@ final class UiCoverageTest
             PHP);
 
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         $fetch = new \ReflectionMethod(RemoteRegistry::class, 'fetch');
         try {
             $ready = false;

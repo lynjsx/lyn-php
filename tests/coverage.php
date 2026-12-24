@@ -95,9 +95,17 @@ foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root . '/
 sort($files);
 
 define('LYN_COVERAGE', true);
+$ran = [];
+/** phpdbg keeps every single instruction that ran until its log is ended: gigabytes for all suites, so each ends its own */
+$afterSuite = static function () use (&$ran): void {
+    foreach (phpdbg_end_oplog() ?? [] as $file => $lines) {
+        $ran[$file] = ($ran[$file] ?? []) + $lines;
+    }
+    phpdbg_start_oplog();
+};
 phpdbg_start_oplog();
 $failed = require $root . '/tests/run.php';
-$ran = phpdbg_end_oplog();
+$afterSuite();
 $executable = phpdbg_get_executable();
 // What the PHP scripts the tests ran on their own recorded (tests/coverage-prepend.php)
 foreach (glob(getenv('LYN_PHP_COVERAGE') . '/sub-*.json') ?: [] as $sub) {

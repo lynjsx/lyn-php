@@ -149,6 +149,38 @@ final class DbAndOrmCoverageTest
         Assert::same('maria-ok', $mRes);
         Assert::same(2, $mAttempts);
 
+        // A deadlock in a nested transaction: MySQL takes back the whole one, so its savepoint is gone. The error of that
+        // doesn't take the place of the deadlock's, and all of it is tried again
+        $before = Db::table('items', 'mem')->pluck('name');
+        $tries = 0;
+        Assert::same('second', Db::transaction(static function () use (&$tries): string {
+            $tries++;
+            Db::table('items', 'mem')->insert(['name' => "try {$tries}"]);
+            return Db::transaction(static function () use ($tries): string {
+                if ($tries === 1) {
+                    Db::pdo('mem')->exec('ROLLBACK');
+                    throw new PDOException('SQLSTATE[40001]: Serialization failure: 1213 Deadlock found');
+                }
+                return 'second';
+            }, 'mem');
+        }, 'mem'));
+        Assert::same([...$before, 'try 2'], Db::table('items', 'mem')->pluck('name'));
+        // The connection is lost: the first error is told, not that there is nothing to roll back
+        $lost = new class ('mysql') extends FakeDriverPdo {
+            public function rollBack(): bool
+            {
+                throw new PDOException('MySQL server has gone away (rollback)');
+            }
+
+            public function inTransaction(): bool
+            {
+                return true;
+            }
+        };
+        Db::connect($lost, name: 'lost');
+        Assert::throws(static fn () => Db::transaction(static fn () => throw new PDOException('Lost connection during query'), 'lost'), 'Lost connection during query');
+        Assert::same(0, Db::transactionLevel('lost'), 'and a transaction can begin again');
+
         // Non-SQLite transaction begin/commit/rollback via FakeDriverPdo('pgsql')
         $pgFake = new FakeDriverPdo('pgsql');
         Db::connect($pgFake, name: 'pg_tx');
@@ -273,13 +305,13 @@ final class DbAndOrmCoverageTest
         Assert::same(['users'], Schema::tables('sch_pg'));
         $pg->nextRows = [['column_name' => 'id', 'data_type' => 'integer', 'is_nullable' => 'NO', 'column_default' => null, 'is_pk' => 1]];
         $pgCols = Schema::columns('users', 'sch_pg');
-        Assert::same('id', $pgCols[0]['name']);
+        Assert::same(['id', true], [$pgCols[0]['name'], $pgCols[0]['pk']]);
 
         $my = new FakeDriverPdo('mysql');
         $my->nextRows = [['Tables_in_app' => 'orders']];
         Db::connect($my, name: 'sch_my');
         Assert::same(['orders'], Schema::tables('sch_my'));
-        $my->nextRows = [['Field' => 'id', 'Type' => 'bigint', 'Null' => 'NO', 'Default' => null, 'Key' => 'PRI']];
+        $my->nextRows = [['Field' => 'id', 'Type' => 'bigint', 'Null' => 'NO', 'Default' => null, 'Key' => 'PRI', 'Column_name' => 'id']];
         $myCols = Schema::columns('orders', 'sch_my');
         Assert::same(true, $myCols[0]['pk']);
 
@@ -289,11 +321,27 @@ final class DbAndOrmCoverageTest
         Assert::same(['invoices'], Schema::tables('sch_ms'));
         $ms->nextRows = [['COLUMN_NAME' => 'id', 'DATA_TYPE' => 'int', 'IS_NULLABLE' => 'NO', 'COLUMN_DEFAULT' => null, 'IS_PK' => 1]];
         $msCols = Schema::columns('invoices', 'sch_ms');
-        Assert::same('id', $msCols[0]['name']);
+        Assert::same(['id', true], [$msCols[0]['name'], $msCols[0]['pk']]);
+        $this->testSqlServerPrimaryKeys();
 
         $unk = new FakeDriverPdo('unknown_drv');
         Db::connect($unk, name: 'sch_unk');
         Assert::same([], Schema::tables('sch_unk'));
+    }
+
+    /**
+     * No SQL Server runs in these tests. The statement is plain enough for SQLite, so it runs there for real on
+     * stand-ins of the catalog views it reads (their names and columns are those in Microsoft's documentation).
+     */
+    private function testSqlServerPrimaryKeys(): void
+    {
+        $db = SqlServerStandIn::open();
+        $db->table('orders', ['tenant', 'title', 'nr'], ['nr', 'tenant'], unique: ['title']);
+        $db->table('logs', ['id', 'text'], []);
+        Db::connect($db, name: 'sch_ms_keys');
+        $keys = static fn (string $table): array => array_column(Schema::columns($table, 'sch_ms_keys'), 'pk', 'name');
+        Assert::same(['tenant' => true, 'title' => false, 'nr' => true], $keys('orders'), 'a composite key');
+        Assert::same(['id' => false, 'text' => false], $keys('logs'), 'no key');
     }
 
     private function testMigratorEdgeCases(): void
@@ -329,6 +377,22 @@ final class DbAndOrmCoverageTest
         $badDir = $this->tempDir();
         file_put_contents("{$badDir}/2026_01_01_000001_bad.php", "<?php return 'not-valid';\n");
         Assert::throws(static fn () => (new Migrator($badDir))->migrate(), 'must return an array');
+
+        // The message of one that fails names its file, whichever way it runs
+        foreach ([
+            '2026_01_01_000001_a.sql' => ['CREATE TABLE a (id INTEGER', ''],
+            '2026_01_01_000002_b.php' => ["<?php return ['up' => static fn () => throw new \\LogicException('not today')];", 'not today'],
+            '2026_01_01_000003_c.php' => ['<?php return [;', ''],
+        ] as $file => [$source, $reason]) {
+            $dir = $this->tempDir();
+            file_put_contents("{$dir}/{$file}", $source);
+            Assert::throws(static fn () => (new Migrator($dir))->migrate(), "{$file} failed: {$reason}");
+        }
+        $dir = $this->tempDir();
+        file_put_contents("{$dir}/2026_01_01_000004_d.php", "<?php return ['up' => static fn () => null, 'down' => static fn () => throw new \\LogicException('stays')];");
+        (new Migrator($dir))->migrate();
+        Assert::throws(static fn () => (new Migrator($dir))->rollback(), 'Migration 2026_01_01_000004_d.php could not be rolled back: stays');
+        Db::table('_lyn_migrations')->where('migration', '2026_01_01_000004_d.php')->delete();
 
         // Invalid filename guard via ReflectionMethod
         $loadRef = new \ReflectionMethod(Migrator::class, 'safePath');
@@ -550,7 +614,7 @@ final class CovTag extends Model
     protected static array $fillable = ['slug'];
 }
 
-final class FakeDriverPdo extends PDO
+class FakeDriverPdo extends PDO
 {
     public string $lastSql = '';
     /** @var list<array<string, mixed>> */
@@ -618,5 +682,55 @@ final class FakeDriverStmt extends PDOStatement
     public function rowCount(): int
     {
         return 1;
+    }
+}
+
+/** SQLite that says it is SQL Server, with the catalog views that Schema::columns() reads. */
+final class SqlServerStandIn extends PDO
+{
+    private int $objects = 0;
+
+    public static function open(): self
+    {
+        $db = new self('sqlite::memory:');
+        foreach (['INFORMATION_SCHEMA', 'sys'] as $schema) {
+            $db->exec("ATTACH DATABASE ':memory:' AS {$schema}");
+        }
+        $db->exec('CREATE TABLE INFORMATION_SCHEMA.COLUMNS (TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE, DATA_TYPE);
+            CREATE TABLE sys.schemas (name, schema_id);
+            CREATE TABLE sys.tables (name, object_id, schema_id);
+            CREATE TABLE sys.columns (object_id, name, column_id);
+            CREATE TABLE sys.indexes (object_id, name, index_id, is_unique, is_primary_key INTEGER);
+            CREATE TABLE sys.index_columns (object_id, index_id, index_column_id, column_id, is_included_column);
+            INSERT INTO sys.schemas VALUES (\'dbo\', 1)');
+        return $db;
+    }
+
+    public function getAttribute(int $attribute): mixed
+    {
+        return $attribute === PDO::ATTR_DRIVER_NAME ? 'sqlsrv' : parent::getAttribute($attribute);
+    }
+
+    /**
+     * @param list<string> $columns
+     * @param list<string> $key the primary key's columns, in its order
+     * @param list<string> $unique a unique index's columns
+     */
+    public function table(string $name, array $columns, array $key, array $unique = []): void
+    {
+        $id = ++$this->objects;
+        $this->prepare('INSERT INTO sys.tables VALUES (?, ?, 1)')->execute([$name, $id]);
+        foreach ($columns as $i => $column) {
+            $this->prepare("INSERT INTO INFORMATION_SCHEMA.COLUMNS VALUES ('dbo', ?, ?, ?, NULL, 'NO', 'nvarchar')")->execute([$name, $column, $i + 1]);
+            $this->prepare('INSERT INTO sys.columns VALUES (?, ?, ?)')->execute([$id, $column, $i + 1]);
+        }
+        foreach ([1 => $key, 2 => $unique] as $index => $of) {
+            if ($of !== []) {
+                $this->prepare('INSERT INTO sys.indexes VALUES (?, ?, ?, 1, ?)')->execute([$id, "index{$index}", $index, $index === 1 ? 1 : 0]);
+            }
+            foreach ($of as $i => $column) {
+                $this->prepare('INSERT INTO sys.index_columns VALUES (?, ?, ?, ?, 0)')->execute([$id, $index, $i + 1, array_search($column, $columns, true) + 1]);
+            }
+        }
     }
 }

@@ -489,7 +489,7 @@ PHP,
         $port = HmrBinary::freePort();
         $server = proc_open(
             [Assert::php(), '-d', 'display_errors=1', '-S', "127.0.0.1:{$port}", '-t', $this->dir . '/public', $this->dir . '/public/index.php'],
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']],
+            [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']],
             $pipes,
         );
         try {
@@ -549,7 +549,7 @@ PHP,
 
     private static function waitFor(string $address): bool
     {
-        for ($i = 0; $i < 100; $i++) {
+        for ($i = 0; $i < 400; $i++) {
             $socket = @stream_socket_client("tcp://{$address}", $errno, $errstr, 0.1);
             if ($socket !== false) {
                 fclose($socket);

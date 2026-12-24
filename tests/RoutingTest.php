@@ -290,7 +290,9 @@ final class RoutingTest
         $page = $app->handle('GET', '/');
         Assert::contains('<meta name="lyn-navigation" content="ssr">', $page->body);
         Assert::notContains('<script', $page->body, 'ssr pages without islands ship no JavaScript');
-        Assert::throws(fn () => new Project([$dir . '/ui'], $dir . '/cache', $dir, null, null, 'mpa'), "navigation must be 'spa' or 'ssr'");
+        // 'mpa' (the name every Lyn port uses) is the same as 'ssr'
+        Assert::same('ssr', (new Project([$dir . '/ui'], $dir . '/cache', $dir, null, null, 'mpa'))->navigation());
+        Assert::throws(fn () => new Project([$dir . '/ui'], $dir . '/cache', $dir, null, null, 'static'), "navigation must be 'spa' or 'mpa'");
     }
 
     private function testContext(App $app): void
@@ -369,7 +371,7 @@ final class RoutingTest
     /** PHP renders every page the scenario visits; Node clicks through them with the real runtime. */
     private function testBrowserNavigation(App $app): void
     {
-        $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+        $nodeBin = Os::node();
         if ($nodeBin === '') {
             echo "  (browser navigation skipped: node not found)\n";
             return;

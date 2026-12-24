@@ -3,6 +3,7 @@
 namespace Board\Ui\Pages;
 
 use function Board\Ui\Board\Board;
+use function Board\Ui\Components\SizeCheck;
 
 function Index(): mixed
 {
@@ -17,5 +18,10 @@ function Index(): mixed
             'notes' => 'Follow the system setting.', 'steps' => ['Colors', 'Toggle']],
     ];
 
-    return <Board initial={$tasks} />;
+    return (
+        <div>
+            <Board initial={$tasks} />
+            <SizeCheck />
+        </div>
+    );
 }

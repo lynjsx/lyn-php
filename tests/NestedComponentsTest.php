@@ -228,7 +228,7 @@ PHP;
             $this->serverHtml();
             $this->compiledCode($compiled->jsCode);
             $this->errors();
-            $nodeBin = trim((string) shell_exec('which node 2>/dev/null'));
+            $nodeBin = Os::node();
             if ($nodeBin === '') {
                 echo "  (NestedComponentsTest browser scenarios skipped: node not found)\n";
             }

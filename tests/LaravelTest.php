@@ -24,7 +24,7 @@ final class LaravelTest
             $this->routesFile($r);
             $this->commands($r);
         } finally {
-            exec('rm -rf ' . escapeshellarg($this->base));
+            Os::remove($this->base);
         }
     }
 
@@ -88,8 +88,7 @@ final class LaravelTest
     /** @return array<string, mixed> */
     private function runApp(): array
     {
-        exec(Assert::phpCommand() . ' ' . escapeshellarg(__DIR__ . '/laravel/app.php') . ' ' . escapeshellarg($this->base) . ' 2>&1', $lines, $rc);
-        $output = implode("\n", $lines);
+        [$output, $rc] = Os::php([__DIR__ . '/laravel/app.php', $this->base]);
         Assert::same(0, $rc, "tests/laravel/app.php failed:\n{$output}");
         $r = json_decode($output, true);
         Assert::true(is_array($r), "tests/laravel/app.php printed no JSON:\n{$output}");
@@ -185,6 +184,9 @@ final class LaravelTest
         Assert::contains('No lyn-hmr binary', $lines[1]);
         Assert::same([['serve', ['--host' => '127.0.0.1', '--port' => '8123']]], $calls, 'falls back to php artisan serve');
         Assert::same(1, $r['serveUpstreamNoBinary'][0], 'with --upstream there is nothing to fall back to');
+        if (Os::WINDOWS) {
+            return; // the stand-in for lyn-hmr is a shell script
+        }
         [$code, $printed, $lines] = $r['serve'];
         Assert::same(0, $code);
         Assert::contains('Server running on [http://127.0.0.1:8123]', implode("\n", $lines));

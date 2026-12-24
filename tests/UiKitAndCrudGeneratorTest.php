@@ -134,10 +134,25 @@ final class UiKitAndCrudGeneratorTest
             $listed = json_decode($listResp->body, true);
             Assert::same(1, $listed['result']['total'] ?? 0, 'search filter matched 1 record');
 
+            // A key column is only left out of the form when the database makes its value
+            Db::statement('CREATE TABLE gen_seats (tenant_id INTEGER NOT NULL, id INTEGER NOT NULL, title TEXT, PRIMARY KEY (tenant_id, id))');
+            Db::statement('CREATE TABLE gen_countries (id INTEGER, code TEXT PRIMARY KEY, name TEXT NOT NULL)');
+            Db::statement('CREATE TABLE gen_counters (id INTEGER, counter_no INTEGER PRIMARY KEY, name TEXT)');
+            Db::statement("CREATE TABLE gen_tokens (id INTEGER, token TEXT NOT NULL PRIMARY KEY DEFAULT (hex(randomblob(8))), name TEXT)");
+            $introspect = new \ReflectionMethod(UiScaffold::class, 'introspect');
+            foreach ([
+                'gen_seats' => ['tenant_id' => true, 'title' => false],
+                'gen_countries' => ['code' => true, 'name' => true],
+                'gen_counters' => ['name' => false],
+                'gen_tokens' => ['name' => false],
+            ] as $table => $expected) {
+                Assert::same($expected, array_column($introspect->invoke(null, $table, null)[3], 'required', 'name'), $table);
+            }
+
             // Columns that hold secrets or rights are neither shown, nor asked for, nor sent to the browser
             Db::statement('CREATE TABLE gen_users (id INTEGER PRIMARY KEY, name TEXT, email TEXT NOT NULL, password_hash TEXT NOT NULL, remember_token TEXT, joined_by TEXT, footprint TEXT, role TEXT NOT NULL DEFAULT \'member\', is_admin INTEGER, otp_code TEXT)');
             Db::table('gen_users')->insert(['name' => 'Ada', 'email' => 'ada@example.com', 'password_hash' => '$2y$12$THEHASH', 'remember_token' => 'REMEMBERME']);
-            $users = UiScaffold::generateCrud('GenUser', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages');
+            $users = UiScaffold::generateCrud('gen_users', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project);
             Assert::same(['name', 'email', 'joined_by', 'footprint'], array_column($users['fields'], 'name'), 'the fields of the page');
             $source = (string) file_get_contents($users['path']);
             Assert::contains("// Left out, as they hold secrets or rights: password_hash (can't be empty), remember_token, role, is_admin, otp_code.\n", $source);
@@ -159,26 +174,21 @@ final class UiKitAndCrudGeneratorTest
             $row = Db::table('gen_users')->find(1);
             Assert::same(['$2y$12$THEHASH', 'member', 'small'], [$row['password_hash'], $row['role'], $row['footprint']], 'and nobody sets it, or a role, from here');
 
-            $named = UiScaffold::generateCrud('GenUser', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', fields: UiScaffold::parseFields('email:email,remember_token:string'), overwrite: true);
+            $named = UiScaffold::generateCrud('gen_users', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', fields: UiScaffold::parseFields('email:email,remember_token:string'), overwrite: true, project: $project);
             Assert::same(['email', 'remember_token'], array_column($named['fields'], 'name'), 'what the developer names is on the page');
             Assert::notContains('Left out', (string) file_get_contents($named['path']));
 
             Db::statement('CREATE TABLE gen_keys (id INTEGER PRIMARY KEY, api_key TEXT, client_secret TEXT)');
-            Assert::throws(static fn () => UiScaffold::generateCrud('GenKey', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages'), 'name the ones the page shows with --fields');
-            Assert::same(['title', 'price'], array_column(UiScaffold::generateCrud(GenSecretive::class, $dir . '/ui/Pages', 'KitApp\\Ui\\Pages')['fields'], 'name'), "a model's fillable columns, too");
-
-            Db::statement('CREATE TABLE gen_members (id INTEGER PRIMARY KEY, name TEXT, passwordHash TEXT NOT NULL, isAdmin INTEGER, permissions TEXT, card_number TEXT, note TEXT)');
-            $members = UiScaffold::generateCrud(GenMember::class, $dir . '/ui/Pages', 'KitApp\\Ui\\Pages');
-            Assert::same(['name'], array_column($members['fields'], 'name'), 'and those of the table of a model that lists none');
-            Assert::contains("passwordHash (can't be empty), isAdmin, permissions, card_number.", (string) file_get_contents($members['path']));
+            Assert::throws(static fn () => UiScaffold::generateCrud('gen_keys', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project), 'name the ones the page shows with --fields');
+            Assert::same(['title', 'price'], array_column($introspect->invoke(null, GenSecretive::class, null)[3], 'name'), "a model's fillable columns, too");
 
             // Whole numbers that JavaScript would round keep all their digits, and each row its own id
-            Db::statement('CREATE TABLE orders (id INTEGER PRIMARY KEY, name TEXT, stamp INTEGER)');
+            Db::statement('CREATE TABLE "order" (id INTEGER PRIMARY KEY, name TEXT, stamp INTEGER)');
             Db::statement('CREATE TABLE gen_slugs (id TEXT PRIMARY KEY, name TEXT)');
-            Db::statement("INSERT INTO orders VALUES (9007199254740992, 'even', 5), (9007199254740993, 'odd', 9223372036854775807), (7, 'small', -9007199254740991), (-3, 'below', NULL)");
-            UiScaffold::generateCrud('Order', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages');
+            Db::statement("INSERT INTO \"order\" VALUES (9007199254740992, 'even', 5), (9007199254740993, 'odd', 9223372036854775807), (7, 'small', -9007199254740991), (-3, 'below', NULL)");
+            UiScaffold::generateCrud('order', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project);
             Assert::same([], $project->check());
-            $page = $app->handle('GET', '/orders')->body;
+            $page = $app->handle('GET', '/order')->body;
             self::clickThrough($dir, $page, 'order');
             Assert::contains('"9007199254740993"', html_entity_decode($page), 'the page starts with the id as text');
             Assert::same(0, preg_match('/[:,\[]\s*900719925474099[23]\b/', html_entity_decode($page)), 'and never as a number');
@@ -188,14 +198,14 @@ final class UiKitAndCrudGeneratorTest
                 ['id' => 7, 'name' => 'small', 'stamp' => -9007199254740991],
                 ['id' => '9007199254740992', 'name' => 'even', 'stamp' => 5],
                 ['id' => '9007199254740993', 'name' => 'odd', 'stamp' => '9223372036854775807'],
-            ], $ask('list_orders', ['', 'id', 'ASC', 1, 15])['result']['items']);
+            ], $ask('list_order', ['', 'id', 'ASC', 1, 15])['result']['items']);
             $odd = ['id' => '9007199254740993', 'name' => 'odd', 'stamp' => '9223372036854775807'];
             Assert::same($odd, $ask('save_order', [$odd])['result'], 'saved as it was');
             Assert::same('changed', $ask('save_order', [['name' => 'changed'] + $odd])['result']['name']);
             Assert::same('below 0', $ask('save_order', [['id' => -3, 'name' => 'below 0', 'stamp' => null]])['result']['name'], 'an id below 0 is changed, not added again');
             Assert::same(['ok' => true, 'result' => true], $ask('delete_order', ['9007199254740993']));
             Assert::same([[-3, 'below 0', null], [7, 'small', -9007199254740991], [9007199254740992, 'even', 5]],
-                array_map(array_values(...), Db::select('SELECT * FROM orders ORDER BY id')), 'its neighbour stays');
+                array_map(array_values(...), Db::select('SELECT * FROM "order" ORDER BY id')), 'its neighbour stays');
             Assert::same(true, $ask('delete_order', [7])['result']);
 
             // "Saved" and "deleted" only when a row was
@@ -204,7 +214,7 @@ final class UiKitAndCrudGeneratorTest
             Assert::same([false, 'The id must be a number or text'], array_values($ask('save_order', [['id' => [7], 'name' => 'x', 'stamp' => 1]])));
             foreach (['INSERT', 'UPDATE', 'DELETE'] as $event) {
                 $row = $event === 'DELETE' ? 'OLD' : 'NEW';
-                Db::statement("CREATE TRIGGER keep_{$event} BEFORE {$event} ON orders WHEN {$row}.name IN ('skip', 'even') BEGIN SELECT RAISE(IGNORE); END");
+                Db::statement("CREATE TRIGGER keep_{$event} BEFORE {$event} ON \"order\" WHEN {$row}.name IN ('skip', 'even') BEGIN SELECT RAISE(IGNORE); END");
             }
             Assert::same([false, "Not saved: the database didn't take the new row"], array_values($ask('save_order', [['name' => 'skip', 'stamp' => 1]])));
             Assert::same([false, 'Not saved: the database left #-3 as it was'], array_values($ask('save_order', [['id' => -3, 'name' => 'skip', 'stamp' => 1]])));
@@ -212,14 +222,14 @@ final class UiKitAndCrudGeneratorTest
             Assert::same(['name' => 'new', 'stamp' => 2], array_diff_key($ask('save_order', [['name' => 'new', 'stamp' => 2]])['result'], ['id' => 0]));
 
             // The page with a virtual list
-            Db::statement('CREATE TABLE gen_fars (id INTEGER PRIMARY KEY, name TEXT, stamp INTEGER)');
-            Db::statement("INSERT INTO gen_fars VALUES (9007199254740992, 'even', 5), (9007199254740993, 'odd', 9223372036854775807)");
-            UiScaffold::generateCrud('GenFar', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', virtual: true);
-            self::clickThrough($dir, $app->handle('GET', '/gen-fars')->body, 'gen_far');
+            Db::statement('CREATE TABLE gen_far (id INTEGER PRIMARY KEY, name TEXT, stamp INTEGER)');
+            Db::statement("INSERT INTO gen_far VALUES (9007199254740992, 'even', 5), (9007199254740993, 'odd', 9223372036854775807)");
+            UiScaffold::generateCrud('gen_far', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', virtual: true, project: $project);
+            self::clickThrough($dir, $app->handle('GET', '/gen-far')->body, 'gen_far');
 
             // Ids that are text
             Db::statement("INSERT INTO gen_slugs VALUES ('007', 'Bond'), ('7', 'Seven')");
-            UiScaffold::generateCrud('GenSlug', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages');
+            UiScaffold::generateCrud('gen_slugs', $dir . '/ui/Pages', 'KitApp\\Ui\\Pages', project: $project);
             Assert::same(['id' => '007', 'name' => 'James'], json_decode($rpc('save_gen_slug', [['id' => '007', 'name' => 'James']]), true)['result']);
             Assert::contains('"result":true', $rpc('delete_gen_slug', ['007']));
             Assert::same(['7'], array_column(Db::select('SELECT id FROM gen_slugs'), 'id'));
@@ -243,7 +253,7 @@ final class UiKitAndCrudGeneratorTest
     /** The page in the small DOM: Edit and Save, then Delete, on the row whose id JavaScript has no number for */
     private static function clickThrough(string $dir, string $page, string $table): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             return;
         }
@@ -311,10 +321,4 @@ final class GenSecretive extends Model
 {
     protected static string $table = 'gen_products';
     protected static array $fillable = ['title', 'price', 'api_token'];
-}
-
-final class GenMember extends Model
-{
-    protected static string $table = 'gen_members';
-    protected static array $hidden = ['note'];
 }

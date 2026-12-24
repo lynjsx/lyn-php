@@ -55,6 +55,7 @@ final class DatabaseDriversTest
             Assert::true(in_array($this->driver, ['pgsql', 'mysql'], true), "a server driver, got {$this->driver}");
 
             $this->testSchemaDdl();
+            $this->testPrimaryKeys();
             $this->testQueryBuilder();
             $this->testLockForUpdate();
             $this->testTransactionsAndSavepoints();
@@ -71,6 +72,10 @@ final class DatabaseDriversTest
             $this->testLiveTransactions();
             $this->testLiveTablesCreatedInsideTransaction();
             $this->testSchedule();
+            $this->testRolesAndGroups();
+            $this->testStudio();
+            $this->testStudioActivity();
+            $this->testStudioConnections();
         } catch (Throwable $e) {
             // Say where: CI on a server is the only place some of these fail
             $line = $e->getFile() === __FILE__ ? $e->getLine() : null;
@@ -174,6 +179,61 @@ final class DatabaseDriversTest
         Schema::dropIfExists('dd_notes');
         Schema::dropIfExists('dd_notes');
         Assert::same(false, Schema::hasTable('dd_notes'), 'dropIfExists');
+    }
+
+    /** Which columns are the primary key: one, several, none, odd names, and for a user who may only read. */
+    private function testPrimaryKeys(): void
+    {
+        $pgsql = $this->driver === 'pgsql';
+        $q = static fn (string $name): string => $pgsql ? '"' . str_replace('"', '""', $name) . '"' : '`' . $name . '`';
+        $tables = [
+            // An INCLUDE column is in the key's index, but not in the key
+            'dd_pk_one' => ['id BIGINT NOT NULL, title VARCHAR(50) NOT NULL, note VARCHAR(50), PRIMARY KEY (id)' . ($pgsql ? ' INCLUDE (title)' : ''), ['id']],
+            // Key columns out of the table's order, with others between them, and a unique key that isn't it
+            'dd_pk_two' => ['tenant VARCHAR(20) NOT NULL, title VARCHAR(50) NOT NULL UNIQUE, nr INT NOT NULL, PRIMARY KEY (nr, tenant)', ['tenant', 'nr']],
+            'dd_pk_none' => ['id BIGINT NOT NULL UNIQUE, title VARCHAR(50)', []],
+            "dd pk 'odd'" => [$q('first name') . ' VARCHAR(20) NOT NULL PRIMARY KEY, ' . $q('Select') . ' INT', ['first name']],
+        ];
+        $keys = static fn (string $table, string $connection = 'default'): array => array_column(array_filter(Schema::columns($table, $connection), static fn (array $c): bool => $c['pk']), 'name');
+        foreach ($tables as $name => [$columns, $expected]) {
+            Db::statement('CREATE TABLE ' . $q($name) . " ({$columns})");
+        }
+        // A table that refers to another: a foreign key is no primary key
+        Db::statement('CREATE TABLE dd_pk_ref (one_id BIGINT NOT NULL, FOREIGN KEY (one_id) REFERENCES dd_pk_one (id))');
+        $role = null;
+        try {
+            foreach ($tables as $name => [, $expected]) {
+                Assert::same($expected, $keys($name), $name);
+            }
+            Assert::same([], $keys('dd_pk_ref'));
+            Assert::same(['id', 'title', 'note'], array_column(Schema::columns('dd_pk_one'), 'name'), 'every column once, in order');
+            if (!$pgsql) {
+                return;
+            }
+            // information_schema's constraints are hidden from a user who may only read; the columns aren't
+            $new = 'lyn_t_reader_' . bin2hex(random_bytes(4));
+            $password = bin2hex(random_bytes(8));
+            $schema = (string) Db::selectOne('SELECT current_schema() AS s')['s'];
+            Db::statement("CREATE ROLE {$new} LOGIN PASSWORD '{$password}'");
+            $role = $new;
+            Db::statement("GRANT USAGE ON SCHEMA \"{$schema}\" TO {$role}");
+            Db::statement("GRANT SELECT ON ALL TABLES IN SCHEMA \"{$schema}\" TO {$role}");
+            Db::connect($this->dsn, $role, $password, name: 'reader');
+            Assert::same([], Db::select('SELECT constraint_name FROM information_schema.table_constraints WHERE table_schema = current_schema()', [], 'reader'), 'what this user sees there');
+            foreach ($tables as $name => [, $expected]) {
+                Assert::same($expected, $keys($name, 'reader'), "{$name}, for a user who may only read");
+            }
+        } finally {
+            Db::disconnect('reader');
+            if ($role !== null) {
+                Db::statement("DROP OWNED BY {$role}");
+                Db::statement("DROP ROLE {$role}");
+            }
+            Db::statement('DROP TABLE dd_pk_ref');
+            foreach (array_keys($tables) as $name) {
+                Db::statement('DROP TABLE ' . $q($name));
+            }
+        }
     }
 
     // ---- Query builder ----
@@ -1090,15 +1150,13 @@ PHP);
         }
         Assert::same($before, Db::table('dd_orders')->count(), 'the rollback still undoes the write');
         Assert::same(0, Db::transactionLevel());
-        if ($this->driver === 'mysql') {
-            Assert::same(1, count($errors), 'MySQL: the event is refused and reported, not created mid-transaction');
-            Assert::contains('Call Live::ensureTable() once outside a transaction', $errors[0]);
-        } else {
-            Assert::same([], $errors, 'PostgreSQL: created inside the transaction, and rolled back with it');
-        }
-        Assert::same(false, Schema::hasTable(Live::EVENTS_TABLE));
+        Assert::same([], $errors);
+        Assert::same(false, Schema::hasTable(Live::EVENTS_TABLE), 'no table is left behind, or made on the way');
+        Db::transaction(static fn () => Db::table('dd_orders')->insert(['title' => 'first event ever, kept']));
+        Assert::same(1, count(Live::since(['dd_orders'])['events']), 'stored with the COMMIT (on MySQL right after it)');
         Db::table('dd_orders')->insert(['title' => 'outside']);
-        Assert::same(1, count(Live::since(['dd_orders'])['events']), 'events work afterwards');
+        Assert::same(2, count(Live::since(['dd_orders'])['events']), 'events work afterwards');
+        Assert::same([], $errors);
         Live::onPublishFailure(null);
     }
 
@@ -1125,6 +1183,173 @@ PHP);
     }
 
     // ---- helpers ----
+
+    // ---- Studio ----
+
+    /** Studio's database pages: tables with names that need quotes, without a key, with NULL and binary values. */
+    /** @return array{0: string, 1: Closure(string, array<string, mixed>=, array<string, mixed>|null=): array<string, mixed>} a project's folder, and a way to ask its Studio */
+    private static function studio(): array
+    {
+        $dir = sys_get_temp_dir() . '/lyn_drivers_' . bin2hex(random_bytes(5));
+        mkdir($dir . '/ui', 0777, true);
+        file_put_contents($dir . '/lyn.json', '{"sources": {"ui": "Dd' . bin2hex(random_bytes(4)) . '"}}');
+        $studio = new \Lyn\Dev\Studio(\Lyn\Project::fromConfigFile($dir . '/lyn.json'), new \Lyn\Dev\Profiler($dir . '/profiler'));
+        return [$dir, static function (string $action, array $query = [], ?array $body = null) use ($studio): array {
+            $answer = $studio->handle(new \Lyn\Http\Request($body === null ? 'GET' : 'POST', '/_lyn/studio/api/' . $action, $query, ['host' => 'localhost', 'x-lyn-studio' => '1'], $body === null ? '' : (string) json_encode((object) $body), [], '127.0.0.1'));
+            return ['status' => $answer->status] + json_decode($answer->body, true, 512, JSON_THROW_ON_ERROR);
+        }];
+    }
+
+    /** Roles and groups change in one transaction, with the rows they rest on locked. */
+    private function testRolesAndGroups(): void
+    {
+        \Lyn\Permissions::reset();
+        try {
+            $role = \Lyn\Permissions::createRole('Viewer', permissions: ['a.view', 'b.view']);
+            $group = \Lyn\Permissions::createUserGroup('Ops', roleIds: [$role['id']], memberIds: ['7']);
+            // Yes and no, given and by default: PostgreSQL has no number for them
+            $system = \Lyn\Permissions::createRole('System', isSystem: true);
+            Assert::same(['System' => true, 'Viewer' => false], array_intersect_key(array_column(\Lyn\Permissions::listRoles(), 'isSystem', 'name'), ['Viewer' => 1, 'System' => 1]));
+            Assert::same(['a.print', 'Print', true], [($made = \Lyn\Permissions::saveCustomPermission('a.print', 'Print', 'Cards', 'On paper'))['key'], $made['label'], $made['isCustom']]);
+            Assert::same('Print it', \Lyn\Permissions::saveCustomPermission('a.print', 'Print it')['label'], 'and once more');
+            Db::table(\Lyn\Permissions::TABLE_PERMISSIONS)->insert(['perm_key' => 'b.print']);
+            Db::table(\Lyn\Permissions::TABLE_ROLES)->insert(['slug' => 'plain', 'name' => 'Plain']);
+            Assert::same([1, 1], array_map(static fn (array $r): int => (int) $r['is_custom'], Db::table(\Lyn\Permissions::TABLE_PERMISSIONS)->get()));
+            Assert::same([0], array_map(static fn (array $r): int => (int) $r['is_system'], Db::table(\Lyn\Permissions::TABLE_ROLES)->where('slug', 'plain')->get()));
+            Assert::true(\Lyn\Permissions::deleteCustomPermission('a.print') && \Lyn\Permissions::deleteRole($system['id']));
+            // What a user may do, also with rows for a group and a role that don't exist
+            Db::table(\Lyn\Permissions::TABLE_GROUP_MEMBERS)->insert(['group_id' => 999, 'user_id' => '8']);
+            Db::table(\Lyn\Permissions::TABLE_GROUP_ROLES)->insert(['group_id' => 999, 'role_id' => $role['id']]);
+            Assert::same([['a.view', 'b.view'], []], [\Lyn\Permissions::effectivePermissions(['id' => 7]), \Lyn\Permissions::effectivePermissions(['id' => 8])]);
+            Db::table(\Lyn\Permissions::TABLE_GROUP_ROLES)->where('group_id', 999)->delete();
+            Assert::throws(static fn () => \Lyn\Permissions::updateUserGroup($group['id'], 'Renamed', roleIds: [$role['id'], 999], memberIds: []), 'Role #999 not found.');
+            Assert::throws(static fn () => \Lyn\Permissions::createUserGroup('Half', roleIds: [999]), 'Role #999 not found.');
+            // PostgreSQL: the failed insert aborts the transaction, which must end
+            Assert::throws(static fn () => \Lyn\Permissions::setRolePermissions($role['id'], ['c.view', str_repeat('x', 400)]), '');
+            Assert::same(['a.view', 'b.view'], \Lyn\Permissions::getRole($role['id'])['permissions']);
+            $groups = \Lyn\Permissions::listUserGroups();
+            Assert::same([['Ops', [$role['id']], ['7']]], array_map(static fn (array $g): array => [$g['name'], $g['roleIds'], $g['memberIds']], $groups));
+
+            // While the group is being given the role, nobody else can delete the role
+            TestDb::connectAlso($this->dsn, 'other');
+            Db::statement($this->driver === 'pgsql' ? "SET lock_timeout = '300ms'" : 'SET innodb_lock_wait_timeout = 1', [], 'other');
+            Db::transaction(static function () use ($role): void {
+                \Lyn\Permissions::requireRoles([$role['id']]);
+                Assert::throws(static fn () => Db::table(\Lyn\Permissions::TABLE_ROLES, 'other')->where('id', $role['id'])->delete(), '');
+            });
+            Assert::true(\Lyn\Permissions::deleteRole($role['id']));
+            Assert::same([[]], array_column(\Lyn\Permissions::listUserGroups(), 'roleIds'));
+        } finally {
+            Db::disconnect('other');
+            \Lyn\Permissions::reset();
+        }
+    }
+
+    private function testStudio(): void
+    {
+        $quoted = fn (string $name): string => $this->driver === 'mysql' ? '`' . str_replace('`', '``', $name) . '`' : '"' . str_replace('"', '""', $name) . '"';
+        $names = ['order-items', 'select', 'two words', "it's", 'tëst ☕', 'a`b"c'];
+        $binary = $this->driver === 'mysql' ? 'BLOB' : 'BYTEA';
+        foreach ($names as $name) {
+            Db::pdo()->exec('CREATE TABLE ' . $quoted($name) . " (n BIGINT, {$quoted('first name')} VARCHAR(50), data {$binary})");
+            $insert = Db::pdo()->prepare('INSERT INTO ' . $quoted($name) . ' VALUES (?, ?, ?)');
+            foreach ([[9007199254740993, "Zoë \"☕\" </script>", "\xFF\x00\x01"], [2, null, null]] as [$n, $text, $bytes]) {
+                $insert->bindValue(1, $n, \PDO::PARAM_INT);
+                $insert->bindValue(2, $text);
+                $insert->bindValue(3, $bytes, $bytes === null ? \PDO::PARAM_NULL : \PDO::PARAM_LOB);
+                $insert->execute();
+            }
+        }
+        [$dir, $ask] = self::studio();
+        try {
+            $tables = array_column($ask('db/tables')['tables'], null, 'name');
+            foreach ($names as $name) {
+                Assert::same([2, null], [$tables[$name]['rows'] ?? 'not listed', $tables[$name]['error'] ?? null], $name);
+                Assert::same(['n', 'first name', 'data'], array_column($tables[$name]['columns'], 'name'), $name);
+                $rows = $ask('db/rows', ['table' => $name]);
+                Assert::same([200, 2], [$rows['status'], $rows['total'] ?? null], $name . ': ' . ($rows['error'] ?? ''));
+                $byText = array_column($rows['items'], null, 'n');
+                Assert::same("Zoë \"☕\" </script>", $byText['9007199254740993']['first name'] ?? null, "{$name}: a number past 2^53 is a text");
+                Assert::contains('binary, 3 bytes: 0xff0001', $byText['9007199254740993']['data']);
+                Assert::same([null, null], [$byText[2]['first name'], $byText[2]['data']]);
+            }
+            foreach (['nope', 'order-items; DROP TABLE x', '', "a'b"] as $unknown) {
+                Assert::same(404, $ask('db/rows', ['table' => $unknown])['status'], $unknown);
+            }
+            $read = $ask('db/query', [], ['sql' => 'SELECT COUNT(*) AS n FROM ' . $quoted('order-items')]);
+            Assert::same([200, 'select', 1], [$read['status'], $read['type'] ?? null, $read['count'] ?? null], $read['error'] ?? '');
+            Assert::same(403, $ask('db/query', [], ['sql' => 'DELETE FROM ' . $quoted('order-items')])['status']);
+            // The connection isn't left read-only by the read
+            $write = $ask('db/query', [], ['sql' => 'DELETE FROM ' . $quoted('order-items') . ' WHERE n = 2', 'allowWrite' => true]);
+            Assert::same([200, 1], [$write['status'], $write['affected'] ?? null], $write['error'] ?? '');
+            Assert::same(500, $ask('db/query', [], ['sql' => 'SELECT nothing FROM nowhere'])['status']);
+            Assert::same(200, $ask('db/query', [], ['sql' => 'SELECT 1 AS one'])['status'], 'and works after one that failed');
+        } finally {
+            Os::remove($dir);
+            foreach ($names as $name) {
+                Db::pdo()->exec('DROP TABLE ' . $quoted($name));
+            }
+        }
+    }
+
+    private function testStudioActivity(): void
+    {
+        [$dir, $ask] = self::studio();
+        Live::reset();
+        try {
+            Live::channel('dd_studio', static fn (): bool => true);
+            foreach (['{"n":9007199254740993}', '"</script> 😀"', '{"b":1,"a":{}}', null] as $payload) {
+                Assert::same([200, true], [($sent = $ask('live/send', [], ['channel' => 'dd_studio', 'payload' => $payload]))['status'], $sent['registered'] ?? null], $sent['error'] ?? '');
+            }
+            $live = $ask('live');
+            Assert::same([200, 'database', null], [$live['status'], $live['transport'], $live['error']]);
+            Assert::same(['null', '{"b":1,"a":{}}', '"</script> 😀"', '{"n":9007199254740993}'], array_slice(array_column($live['events'], 'payload'), 0, 4), 'as they were sent');
+            Assert::true(is_int($live['events'][0]['id']) && abs(time() - $live['events'][0]['createdAt']) < 60);
+            Assert::same('dd_studio', $live['channels'][0]['name']);
+        } finally {
+            Live::reset();
+            Os::remove($dir);
+        }
+    }
+
+    /** Another database of the app's: read-only reads there too, and migrations that leave the default one alone. */
+    private function testStudioConnections(): void
+    {
+        [$dir, $ask] = self::studio();
+        TestDb::open('reports');
+        mkdir($dir . '/database/migrations', 0777, true);
+        file_put_contents($dir . '/database/migrations/001_dd_made.php', '<?php
+            use Lyn\Db\Db; use Lyn\Db\Schema;
+            return ["up" => function () {
+                Schema::create("dd_made", function ($t) { $t->id(); $t->string("note"); });
+                Db::transaction(fn () => Db::table("dd_made")->insert(["note" => "there"]));
+            }, "down" => fn () => Schema::dropIfExists("dd_made")];');
+        file_put_contents($dir . '/database/migrations/002_dd_plain.sql', "CREATE TABLE dd_plain (id INTEGER);\n-- down\nDROP TABLE dd_plain;");
+        try {
+            $tables = Schema::tables();
+            Assert::same(['default', 'reports'], array_column($ask('db/connections')['connections'], 'name'));
+            Assert::same(['pending', 'pending'], array_column($ask('migrations', ['connection' => 'reports'])['migrations'], 'status'));
+            Assert::same([], Schema::tables('reports'), 'reading makes no table');
+            $run = $ask('migrations/run', [], ['connection' => 'reports']);
+            Assert::same([200, ['001_dd_made.php', '002_dd_plain.sql']], [$run['status'], $run['applied'] ?? null], $run['error'] ?? '');
+            Assert::same(['_lyn_migrations', 'dd_made', 'dd_plain'], Schema::tables('reports'));
+            Assert::same($tables, Schema::tables(), 'the default database is as it was');
+            $list = $ask('db/tables', ['connection' => 'reports']);
+            Assert::same([$this->driver, [null, null, null]], [$list['driver'], array_column($list['tables'], 'rows')]);
+            Assert::same(['there'], array_column($ask('db/rows', ['connection' => 'reports', 'table' => 'dd_made'])['items'], 'note'));
+            Assert::same(404, $ask('db/rows', ['table' => 'dd_made'])['status']);
+            Assert::same(403, $ask('db/query', [], ['connection' => 'reports', 'sql' => 'DELETE FROM dd_made'])['status']);
+            Assert::same(1, $ask('db/query', [], ['connection' => 'reports', 'sql' => 'SELECT * FROM dd_made'])['count'] ?? null);
+            $write = $ask('db/query', [], ['connection' => 'reports', 'sql' => "UPDATE dd_made SET note = 'changed'", 'allowWrite' => true]);
+            Assert::same([200, 1], [$write['status'], $write['affected'] ?? null], $write['error'] ?? 'not left read-only');
+            $back = $ask('migrations/rollback', [], ['connection' => 'reports']);
+            Assert::same(['002_dd_plain.sql', '001_dd_made.php'], $back['rolledBack'] ?? $back);
+            Assert::same([['_lyn_migrations'], $tables], [Schema::tables('reports'), Schema::tables()]);
+        } finally {
+            TestDb::close('reports');
+            Os::remove($dir);
+        }
+    }
 
     /** @return list<string> */
     private function indexNames(string $table): array

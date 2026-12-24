@@ -5,9 +5,11 @@ declare(strict_types=1);
 namespace Lyn\Mail;
 
 use Lyn\Config\Env;
+use Lyn\Dev\ActivityStore;
 use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
 use RuntimeException;
+use Throwable;
 
 /**
  * Zero-dependency transactional email facade with SMTP, Resend/Postmark/Mailgun HTTP APIs,
@@ -22,12 +24,16 @@ final class Mailer
     private static ?string $defaultFromName = null;
     private static bool $queueRegistered = false;
 
+    /** Whether fake() chose the transport: what a test sends isn't for Lyn Studio */
+    private static bool $faked = false;
+
     public static function configure(
         TransportInterface $transport,
         ?string $defaultFromEmail = null,
         ?string $defaultFromName = null,
     ): void {
         self::$transport = $transport;
+        self::$faked = false;
         if ($defaultFromEmail !== null && $defaultFromEmail !== '') {
             self::$defaultFromEmail = $defaultFromEmail;
             self::$defaultFromName = $defaultFromName;
@@ -81,14 +87,38 @@ final class Mailer
     {
         $t = new ArrayTransport();
         self::configure($t, $defaultFromEmail, $defaultFromName);
+        self::$faked = true;
         return $t;
     }
 
     public static function send(Message $message): string
     {
         $prepared = self::applyDefaults($message);
-        $transport = self::$transport ?? self::fallbackTransport();
-        return $transport->send($prepared);
+        // In development, a copy for Lyn Studio's Sent Mail page
+        $kept = self::$faked ? null : ActivityStore::keeping();
+        $at = microtime(true);
+        $transport = null;
+        try {
+            $transport = self::$transport ?? self::fallbackTransport();
+            $id = $transport->send($prepared);
+        } catch (Throwable $e) {
+            $kept?->addMail($prepared, self::nameOf($transport), 'failed', $at, $e->getMessage());
+            throw $e;
+        }
+        $kept?->addMail($prepared, self::nameOf($transport), $transport instanceof LogTransport || $transport instanceof ArrayTransport ? 'logged' : 'sent', $at);
+        return $id;
+    }
+
+    private static function nameOf(?TransportInterface $transport): string
+    {
+        return match (true) {
+            $transport === null => 'none',
+            $transport instanceof SmtpTransport => 'smtp',
+            $transport instanceof LogTransport => 'log',
+            $transport instanceof ArrayTransport => 'memory',
+            $transport instanceof HttpApiTransport => $transport->provider(),
+            default => \Lyn\Dev\Text::nameOf($transport),
+        };
     }
 
     /**
@@ -103,7 +133,7 @@ final class Mailer
         if (Env::isProduction()) {
             throw new RuntimeException(
                 'No mailer is configured, so the email was not sent. Call Mailer::useSmtp(), useResend(), usePostmark() '
-                . 'or useMailgun() in bootstrap.php (or Mailer::useLog() to write mail to a file on purpose).'
+                . 'or useMailgun() in app/boot.php (or Mailer::useLog() to write mail to a file on purpose).'
             );
         }
         $dev = in_array($env, ['local', 'dev', 'development', 'testing', 'test'], true);
@@ -122,7 +152,7 @@ final class Mailer
 
     /**
      * Registers the durable queue worker handler for `Mailer::queue()`.
-     * Called automatically by `Mailer::queue()`; call in `bootstrap.php` for standalone queue workers.
+     * Called automatically by `Mailer::queue()`; call in `app/boot.php` for standalone queue workers.
      */
     public static function ensureQueueHandler(): void
     {
@@ -173,6 +203,7 @@ final class Mailer
         self::$defaultFromEmail = null;
         self::$defaultFromName = null;
         self::$queueRegistered = false;
+        self::$faked = false;
     }
 
     private static function applyDefaults(Message $message): Message

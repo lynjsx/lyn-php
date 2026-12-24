@@ -40,6 +40,12 @@ final class HttpApiTransport implements TransportInterface
         $this->httpSender = $httpSender !== null ? Closure::fromCallable($httpSender) : null;
     }
 
+    /** @return 'resend'|'postmark'|'mailgun' */
+    public function provider(): string
+    {
+        return $this->provider;
+    }
+
     public function send(Message $message): string
     {
         if ($message->from === null) {

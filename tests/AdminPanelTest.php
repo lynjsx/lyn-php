@@ -191,7 +191,7 @@ LYN);
             $page = $devApp->handle('GET', AdminPanel::PREFIX);
             Assert::same(200, $page->status, 'Admin HTML served in dev');
             Assert::contains('Lyn Admin', $page->body, 'Admin title present');
-            Assert::contains('class="php-mark"', $page->body, 'Unified Studio lyn mark present');
+            Assert::contains('class="lyn-mark"', $page->body, 'Unified Studio lyn mark present');
             Assert::contains('id="toggle-theme"', $page->body, 'Theme toggle present');
             Assert::contains('id="toggle-sidebar"', $page->body, 'Sidebar toggle present');
             Assert::contains('lyn_studio_theme', $page->body, 'Shared Studio theme storage key');
@@ -208,11 +208,17 @@ LYN);
             Assert::contains('class="side-docs-list"', $page->body, 'Docs sub-tabs docked below Documentation label');
             Assert::contains('function renderGroupDocsCard(', $page->body, 'Contextual per-tab Group Docs renderer present');
             Assert::contains('id="btn-tab-docs"', $page->body, 'Tab Docs toggle present on every group tab');
-            Assert::contains('Live Discovery Inspector', $page->body, 'Live Discovery Inspector guide present');
-            Assert::contains('Attribute Reference', $page->body, 'Full #[Admin] Attribute Reference present');
-            Assert::contains('Interactive Built-in SVG Icon Gallery', $page->body, 'Interactive SVG icon gallery present');
-            Assert::contains('Production-Ready CSV Import Endpoint Recipe', $page->body, 'Full CSV Import guide present');
-            Assert::contains('Troubleshooting &amp; Common Gotchas', $page->body, 'Troubleshooting guide present');
+            // The Docs tab's sections come from the API (in the port's language); the page is the shared file
+            $docsResp = $devApp->handle('GET', AdminPanel::PREFIX . '/api/docs', ['x-lyn-admin' => '1']);
+            Assert::same(200, $docsResp->status, 'Docs API answers');
+            $docsHtml = implode("\n", array_column(json_decode($docsResp->body, true)['sections'] ?? [], 'html'));
+            Assert::same(405, $devApp->handle('POST', AdminPanel::PREFIX . '/api/docs', ['x-lyn-admin' => '1'])->status, 'Docs API is GET only');
+            Assert::same(403, $devApp->handle('GET', AdminPanel::PREFIX . '/api/docs')->status, 'Docs API needs X-Lyn-Admin');
+            Assert::contains('Live Discovery Inspector', $docsHtml, 'Live Discovery Inspector guide present');
+            Assert::contains('Attribute Reference', $docsHtml, 'Full #[Admin] Attribute Reference present');
+            Assert::contains('Interactive Built-in SVG Icon Gallery', $docsHtml, 'Interactive SVG icon gallery present');
+            Assert::contains('Production-Ready CSV Import Endpoint Recipe', $docsHtml, 'Full CSV Import guide present');
+            Assert::contains('Troubleshooting &amp; Common Gotchas', $docsHtml, 'Troubleshooting guide present');
             Assert::contains('id="docs-search"', $page->body, 'Docs topic search present');
             Assert::true(!str_contains($page->body, '☰') && !str_contains($page->body, '☀') && !str_contains($page->body, '⚠'), 'Zero Unicode/emoji UI glyphs');
             Assert::same('DENY', $page->headers['X-Frame-Options'] ?? null, 'X-Frame-Options DENY set');
@@ -367,7 +373,7 @@ LYN);
 
             $devWithDb = (new App($project))->hot();
             // Unauthenticated -> built-in login screen WITH localhost quick admin picker (ONLY admin role, NOT member!)
-            $loginPage = $devWithDb->handle('GET', AdminPanel::PREFIX);
+            $loginPage = $devWithDb->handle('GET', AdminPanel::PREFIX, ['host' => 'localhost:8080']); // the quick sign-in is for this machine only: AdminDevSignInTest
             Assert::same(200, $loginPage->status, 'Unauthenticated renders built-in login page');
             Assert::contains('id="admin-login-form"', $loginPage->body, 'Built-in login form rendered');
             Assert::contains('maya@example.com', $loginPage->body, 'Localhost quick picker shows admin account');
@@ -376,6 +382,7 @@ LYN);
 
             // Localhost quick picker refuses non-admin account ID
             $pickMember = $devWithDb->handle('POST', AdminPanel::PREFIX . '/api/dev-login', [
+                'host' => 'localhost:8080',
                 'x-lyn-admin' => '1',
                 'content-type' => 'application/json',
             ], json_encode(['id' => $memberId]));
@@ -383,6 +390,7 @@ LYN);
 
             // Localhost quick picker signs in admin account cleanly
             $pickAdmin = $devWithDb->handle('POST', AdminPanel::PREFIX . '/api/dev-login', [
+                'host' => 'localhost:8080',
                 'x-lyn-admin' => '1',
                 'content-type' => 'application/json',
             ], json_encode(['id' => $adminId]));
