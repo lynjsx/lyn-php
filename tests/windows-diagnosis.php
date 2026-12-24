@@ -14,13 +14,12 @@ function get(int $port): string {
     while (!feof($s)) { $part = fread($s, 8192); if ($part === false || ($part === '' && (stream_get_meta_data($s)['timed_out'] ?? false))) { $all .= '[timeout]'; break; } $all .= $part; }
     return sprintf('%.2fs %d bytes %s', microtime(true) - $t, strlen($all), json_encode(substr($all, 0, 40)));
 }
-foreach (['plain' => fn ($p) => [Assert::php(), '-S', "127.0.0.1:$p", $dir . '/plain.php'], 'serve' => fn ($p) => [Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir . '/lyn.json', "--port=$p"]] as $what => $command) {
-    foreach (['no knock', 'knock', 'knock and 2 s', 'knock with a request'] as $how) {
-        $port = HmrBinary::freePort(); $log = "$dir/$what.log"; @unlink($log);
-        $server = proc_open($command($port), [1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, null, ['LYN_HMR_BIN' => '/nowhere'] + getenv());
-        if ($how === 'no knock') { sleep(5); }
-        else { for ($i = 0; $i < 300 && !($up = @fsockopen('127.0.0.1', $port)); $i++) { usleep(50000); } if ($how === 'knock with a request') { fwrite($up, "GET / HTTP/1.0\r\n\r\n"); stream_get_contents($up); } fclose($up); if ($how === 'knock and 2 s') { sleep(2); } }
-        echo "$what, $how: ", get($port), ' | ', get($port), "\n"; Os::stop($server);
-    }
-    echo file_get_contents($log), "\n";
+foreach (['listen', 'connect', 'listen', 'connect'] as $how) {
+    $port = HmrBinary::freePort(); $log = "$dir/$how.log"; @unlink($log);
+    printf("== %s\n%.3f started\n", $how, microtime(true));
+    $server = proc_open([Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir . '/lyn.json', "--port=$port"], [1 => ['file', $log, 'a'], 2 => ['file', $log, 'a']], $pipes, null, ['LYN_HMR_BIN' => '/nowhere', 'DIAG' => $how] + getenv());
+    for ($i = 0; $i < 300; $i++) { $a = microtime(true); $up = @fsockopen('127.0.0.1', $port); if ($up) { printf("%.3f knock let in (asked %.3f), from %s\n", microtime(true), $a, stream_socket_get_name($up, false)); break; } usleep(50000); }
+    fclose($up);
+    for ($i = 0; $i < 3; $i++) { printf("%.3f asks: ", microtime(true)); echo get($port), "\n"; }
+    Os::stop($server); echo preg_replace('/^(?![0-9.]+ |\[).*\n/m', '', file_get_contents($log)), "\n";
 }
