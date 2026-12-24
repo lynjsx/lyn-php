@@ -32,7 +32,7 @@ final class FirstInstallTest
         mkdir($this->root);
         $this->root = (string) realpath($this->root);
         try {
-            foreach (['nextSteps', 'secretsAndIgnored', 'signUp', 'ownProjects', 'guidePage', 'crud', 'crudAccess', 'crudRefusals', 'noSignIn',
+            foreach (['nextSteps', 'secretsAndIgnored', 'signUp', 'ownProjects', 'api', 'guidePage', 'crud', 'crudAccess', 'crudRefusals', 'noSignIn',
                 'migrationOrder', 'migrationsWait', 'refusals', 'noApp', 'generators', 'buildSaysWhatItIsFor', 'titles', 'cacheFolder',
                 'builtIsProduction', 'movedApp', 'missingDriver', 'linkedCommand'] as $test) {
                 $this->clean();
@@ -158,6 +158,22 @@ final class FirstInstallTest
         [, $items] = self::call($app, 'addProject', "Bob's", 'free');
         Assert::same(["Bob's"], array_column($items, 'name'), 'only their own');
         Assert::same(200, $app->handle('GET', '/settings')->status);
+    }
+
+    private function api(): void
+    {
+        $app = $this->app('json', 'api');
+        $ask = static function (string $method, string $path, ?array $body = null) use ($app): array {
+            $answer = $app->handle($method, $path, ['content-type' => 'application/json', 'accept' => 'application/json'], $body === null ? '' : (string) json_encode($body));
+            return [$answer->status, json_decode($answer->body, true)];
+        };
+        Assert::same([200, true], [$ask('GET', '/api/health')[0], $ask('GET', '/api/health')[1]['ok']]);
+        Assert::same([200, ['items' => []]], $ask('GET', '/api/items'));
+        Assert::same([200, ['ok' => true, 'id' => 1]], $ask('POST', '/api/items', ['title' => 'First']));
+        Assert::same(422, $ask('POST', '/api/items', ['title' => 'x'])[0]);
+        Assert::same('First', $ask('GET', '/api/items')[1]['items'][0]['title']);
+        Assert::same([200, ['ok' => true, 'deleted' => 1]], $ask('DELETE', '/api/items/1'));
+        Assert::same([200, ['items' => []]], $ask('GET', '/api/items'));
     }
 
     /** The guide's first page, pasted over the one of each preset with pages. */
@@ -460,6 +476,9 @@ final class FirstInstallTest
         self::lyn('check', 'here');
         $render = 'echo $app->handle("GET", "/")->body;';
         Assert::contains('Welcome to Here', self::php('here', $render));
+        rename('here/.env', 'here/.env.off');
+        Assert::contains('Welcome to Here', self::php('here', $render), 'its name without .env');
+        rename('here/.env.off', 'here/.env');
         rename('here', 'there');
         file_put_contents('there/ui/pages/Index.lyn', str_replace('Welcome to', 'Moved to', (string) file_get_contents('there/ui/pages/Index.lyn')));
         Assert::contains('Moved to Here', self::php('there', $render));

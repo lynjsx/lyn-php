@@ -348,6 +348,13 @@ PHP,
     {
         $created = [];
         $files = ['composer.json' => self::composerJson($targetDir)] + $files;
+        // Where .env isn't there (a server): the name in lyn.json
+        $name = strtr((string) (json_decode($files['lyn.json'], true)['name'] ?? 'Lyn App'), ['\\' => '', "'" => '']);
+        foreach ($files as $rel => $content) {
+            if (SourceFile::is($rel)) {
+                $files[$rel] = str_replace("env('APP_NAME', 'Lyn App')", "env('APP_NAME', '{$name}')", $content);
+            }
+        }
         // Every standard folder exists, even when the preset puts nothing in it
         foreach (array_reverse(self::STANDARD_DIRS) as $dir) { // database/migrations before database
             $has = false;
@@ -611,6 +618,7 @@ use Lyn\RateLimit;
 use Lyn\Route;
 use Lyn\Validation\Validator;
 
+// Everybody may call these: add #[Auth] (docs/auth-and-middleware.md) before anything private is in the table
 #[Route('/api/items', method: 'GET')]
 function listItems(): array
 {
@@ -618,20 +626,20 @@ function listItems(): array
 }
 
 #[Route('/api/items', method: 'POST')]
-#[RateLimit(max: 60, per: 60)]
+#[RateLimit(max: 60, decaySeconds: 60)]
 function createItem(string $title, string $status = 'open'): array
 {
     $data = Validator::validate(['title' => trim($title), 'status' => $status], [
         'title' => 'required|min:2|max:120',
         'status' => 'in:open,done',
     ]);
-    $id = Db::table('items')->insert([
+    $id = Db::table('items')->insertGetId([
         'title' => $data['title'],
         'status' => $data['status'],
         'created_at' => date('Y-m-d H:i:s'),
         'updated_at' => date('Y-m-d H:i:s'),
     ]);
-    return ['ok' => true, 'id' => $id];
+    return ['ok' => true, 'id' => (int) $id];
 }
 
 #[Route('/api/items/{id}', method: 'DELETE')]
