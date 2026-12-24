@@ -36,7 +36,7 @@ final class SourceFile
      */
     public static function target(string $dir, string $name, string $extension = self::EXTENSIONS[0]): string
     {
-        $path = rtrim($dir, '/\\') . DIRECTORY_SEPARATOR . $name . '.';
+        $path = rtrim(\Lyn\Runtime\Path::slashes($dir), '/\\') . '/' . $name . '.';
         foreach (self::EXTENSIONS as $existing) {
             if (is_file($path . $existing) || is_link($path . $existing)) {
                 return $path . $existing;

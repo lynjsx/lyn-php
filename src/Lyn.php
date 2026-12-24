@@ -65,7 +65,7 @@ final class Lyn
             throw new RuntimeException("Cannot create the Lyn cache directory {$cacheDir}");
         }
 
-        $real = realpath($sourcePath) ?: $sourcePath;
+        $real = Runtime\Path::of($sourcePath);
         clearstatcache(true, $real);
         $hash = sha1($real . ':' . filemtime($real) . ':' . filesize($real) . ':' . self::compilerSignature());
         $compiledPath = $cacheDir . '/' . SourceFile::name($sourcePath) . '.' . $hash . '.php';
@@ -82,7 +82,7 @@ final class Lyn
             }
             // Write then rename, so a concurrent request never includes a half-written file
             $tmp = $compiledPath . '.' . bin2hex(random_bytes(6)) . '.tmp';
-            if (file_put_contents($tmp, $compiled->phpCode) === false || !rename($tmp, $compiledPath)) {
+            if (file_put_contents($tmp, $compiled->phpCode) === false || !Runtime\Path::move($tmp, $compiledPath)) {
                 @unlink($tmp);
                 throw new RuntimeException("Cannot write the compiled file {$compiledPath}");
             }
@@ -114,7 +114,7 @@ final class Lyn
      */
     public static function loadFile(string $sourcePath): void
     {
-        $real = realpath($sourcePath) ?: $sourcePath;
+        $real = Runtime\Path::of($sourcePath);
         $compiledPhp = self::compileFile($sourcePath);
 
         if ((self::$loadedFiles[$real] ?? null) !== $compiledPhp) {

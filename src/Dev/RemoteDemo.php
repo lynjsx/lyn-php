@@ -6,7 +6,9 @@ namespace Lyn\Dev;
 
 use FilesystemIterator;
 use Lyn\Lyn;
+use Lyn\Runtime\Path;
 use Lyn\Runtime\PrivateDir;
+use Lyn\Runtime\Program;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -59,8 +61,8 @@ final class RemoteDemo
     /** These of ext-posix only: child() and PrivateDir need them, and they give a demo nothing */
     private const POSIX = ['posix_geteuid', 'posix_setsid', 'posix_setrlimit'];
 
-    /** Extensions with classes that open connections by themselves */
-    private const CONNECT = ['soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'];
+    /** Extensions with classes that open connections by themselves (or, com_dotnet, start any program of Windows) */
+    private const CONNECT = ['com_dotnet', 'soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'];
 
     /** Of the extensions that stay */
     private const DISABLED = [
@@ -198,7 +200,7 @@ final class RemoteDemo
             $why = trim(substr($said[2], 0, 4_000));
             throw new RuntimeException("The demo doesn't work: " . match (true) {
                 $status['signaled'] && $status['termsig'] === 25 => 'it writes to a file, which a demo may not', // SIGXFSZ
-                $why !== '' => str_replace($dir, '', $why),
+                $why !== '' => str_replace([$dir, Path::slashes($dir)], '', $why),
                 default => 'its process ended with ' . ($status['signaled'] ? 'signal ' . $status['termsig'] : 'code ' . $status['exitcode']),
             });
         }
@@ -221,7 +223,7 @@ final class RemoteDemo
         // -n: no php.ini, so none of the extensions it loads (they are in files on most systems) but the ones here
         $php = [self::php(), '-n'];
         foreach (self::extensionFiles() as $file) {
-            array_push($php, '-d', "extension={$file}");
+            array_push($php, '-d', 'extension=' . self::iniValue($file));
         }
         [$functions, $classes] = self::ask($php);
         $ini = [
@@ -244,7 +246,7 @@ final class RemoteDemo
         ];
         $command = [...self::macSandbox($dir), ...$php];
         foreach ($ini as $name => $value) {
-            array_push($command, '-d', "{$name}={$value}");
+            array_push($command, '-d', $name . '=' . ($name === 'open_basedir' ? self::iniValue($value) : $value));
         }
         array_push($command, '-r', 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
             '--', $dir, self::macSandbox($dir) !== [] ? 'sandboxed' : 'php');
@@ -288,6 +290,9 @@ final class RemoteDemo
                 array_push($classes, ...(new ReflectionExtension($extension))->getClassNames());
             }
         }
+        // A class before the one it extends: PHP frees a class's properties when it is taken away, and then reads them
+        // through each class that inherited them. On Windows that memory can be gone: the demo's process crashed
+        $classes = array_reverse($classes);
         return [array_values(array_unique(array_map('strtolower', $functions))), $classes]; // (PHP finds only lower-case names)
     }
 
@@ -366,10 +371,19 @@ final class RemoteDemo
             SANDBOX];
     }
 
+    /**
+     * A path as the value of -d: (, ~ and others mean something there. PHP puts quotes around a value by itself, but not
+     * one that starts with a letter (C:\Program Files (x86)\php\ext).
+     */
+    private static function iniValue(string $path): string
+    {
+        return str_starts_with($path, '/') || strpbrk($path, '(){}[]&|^~!;=') === false ? $path : '"' . addcslashes($path, '"\\') . '"';
+    }
+
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
     private static function php(): string
     {
-        return in_array(PHP_SAPI, ['cli', 'cli-server'], true) ? PHP_BINARY : PHP_BINDIR . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php');
+        return Program::php();
     }
 
     /** @return array<string, string> */

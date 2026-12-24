@@ -9,6 +9,7 @@ use Lyn\Compiler\CompileError;
 use Lyn\Compiler\SourceFile;
 use Lyn\Lyn;
 use Lyn\Project;
+use Lyn\Runtime\Path;
 use RuntimeException;
 
 /**
@@ -108,7 +109,7 @@ final class UiKit
             $project->refresh();
             // As the disk has it: ui/Components/Card.lyn also opens ui/components/Card.lyn where the case doesn't count
             foreach ($project->files() as $file) {
-                if (strcasecmp($file, realpath($lynFile) ?: $lynFile) === 0 && fileinode($file) === fileinode($lynFile)) {
+                if (strcasecmp($file, Path::of($lynFile)) === 0 && fileinode($file) === fileinode($lynFile)) {
                     $lynFile = $file;
                 }
             }
@@ -198,7 +199,7 @@ final class UiKit
                 return;
             }
             $project->refresh();
-            $dir = rtrim(realpath($destDir) ?: $destDir, '/\\');
+            $dir = rtrim(Path::of($destDir), '/\\');
             $project->compileFile(SourceFile::target($dir, $name, $project->extension()), $source);
         } catch (CompileError $e) {
             $have = array_map(strtolower(...), array_keys(($project?->components() ?? []) + ($project?->functions() ?? [])));

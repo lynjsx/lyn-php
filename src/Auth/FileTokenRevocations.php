@@ -37,7 +37,7 @@ final class FileTokenRevocations implements TokenRevocations
             throw new RuntimeException("Auth: can't write token revocations to {$this->dir}");
         }
         @touch($tmp, $until);
-        if (!@rename($tmp, $path)) {
+        if (!\Lyn\Runtime\Path::move($tmp, $path)) {
             @unlink($tmp);
             throw new RuntimeException("Auth: can't write token revocations to {$this->dir}");
         }

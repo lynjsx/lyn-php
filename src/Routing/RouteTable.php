@@ -9,6 +9,7 @@ use Lyn\Compiler\CompileError;
 use Lyn\Compiler\Project\Symbol;
 use Lyn\Compiler\Project\SymbolTable;
 use Lyn\Compiler\SourceFile;
+use Lyn\Runtime\Path;
 
 /**
  * The pages of a project and their URLs.
@@ -51,8 +52,8 @@ final class RouteTable
     {
         $self = new self();
         $self->load = $load;
-        $pagesDir = $pagesDir !== null ? rtrim($pagesDir, DIRECTORY_SEPARATOR) : null;
-        $inPages = static fn (string $path): bool => $pagesDir !== null && str_starts_with($path, $pagesDir . DIRECTORY_SEPARATOR);
+        $pagesDir = $pagesDir !== null ? rtrim(Path::slashes($pagesDir), '/') : null;
+        $inPages = static fn (string $path): bool => $pagesDir !== null && str_starts_with($path, $pagesDir . '/');
 
         $components = array_values(array_filter($table->all(), static fn (Symbol $s): bool => $s->isComponent()));
         usort($components, static fn (Symbol $a, Symbol $b): int => [$a->path, $a->offset] <=> [$b->path, $b->offset]);
@@ -103,8 +104,8 @@ final class RouteTable
                 $chain[] = $layouts[$dir];
             }
             $rel = substr(dirname($file), strlen($pagesDir));
-            foreach (array_filter(explode(DIRECTORY_SEPARATOR, $rel), static fn (string $s): bool => $s !== '') as $part) {
-                $dir .= DIRECTORY_SEPARATOR . $part;
+            foreach (array_filter(explode('/', $rel), static fn (string $s): bool => $s !== '') as $part) {
+                $dir .= '/' . $part;
                 if (isset($layouts[$dir])) {
                     $chain[] = $layouts[$dir];
                 }
@@ -112,7 +113,7 @@ final class RouteTable
             return $chain;
         };
         if ($self->notFound !== null) {
-            $self->notFoundLayouts = $layoutsFor($pagesDir . DIRECTORY_SEPARATOR . 'NotFound.lyn');
+            $self->notFoundLayouts = $layoutsFor($pagesDir . '/NotFound.lyn');
         }
 
         $byShape = [];
@@ -335,7 +336,7 @@ final class RouteTable
     private static function autoPath(Symbol $symbol, string $pagesDir): string
     {
         $rel = substr(dirname($symbol->path), strlen($pagesDir));
-        $parts = array_values(array_filter(explode(DIRECTORY_SEPARATOR, $rel), static fn (string $s): bool => $s !== ''));
+        $parts = array_values(array_filter(explode('/', $rel), static fn (string $s): bool => $s !== ''));
         if ($symbol->shortName() !== 'Index') {
             $parts[] = $symbol->shortName();
         }

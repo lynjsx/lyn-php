@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Dev;
 
 use Lyn\Http\LocalVisitor;
+use Lyn\Runtime\Path;
 use RuntimeException;
 
 /**
@@ -89,7 +90,7 @@ final class HmrBinary
     /** Where `lyn hmr install` puts the binary. */
     public static function installDir(): string
     {
-        return dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'bin' . DIRECTORY_SEPARATOR . 'hmr';
+        return Path::slashes(dirname(__DIR__, 2)) . '/bin/hmr';
     }
 
     public static function find(): ?string
@@ -98,14 +99,14 @@ final class HmrBinary
         if (is_string($env) && $env !== '') {
             return is_file($env) ? $env : null;
         }
-        $bundled = self::installDir() . DIRECTORY_SEPARATOR . self::fileName();
+        $bundled = self::installDir() . '/' . self::fileName();
         if (is_file($bundled)) {
             return $bundled;
         }
         $name = self::os() === 'windows' ? 'lyn-hmr.exe' : 'lyn-hmr';
         foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
-            if ($dir !== '' && is_file($dir . DIRECTORY_SEPARATOR . $name)) {
-                return $dir . DIRECTORY_SEPARATOR . $name;
+            if ($dir !== '' && is_file($dir . '/' . $name)) {
+                return $dir . '/' . $name;
             }
         }
         return null;
@@ -301,9 +302,9 @@ final class HmrBinary
         if (!is_dir($dir) && !@mkdir($dir, 0755, true) && !is_dir($dir)) {
             throw new RuntimeException("Can't create {$dir}");
         }
-        $path = $dir . DIRECTORY_SEPARATOR . $name;
+        $path = $dir . '/' . $name;
         $tmp = $path . '.download';
-        if (@file_put_contents($tmp, $binary) === false || !@rename($tmp, $path)) {
+        if (@file_put_contents($tmp, $binary) === false || !Path::move($tmp, $path)) {
             @unlink($tmp);
             throw new RuntimeException("Can't write {$path}");
         }

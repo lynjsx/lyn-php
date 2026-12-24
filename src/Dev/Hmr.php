@@ -143,7 +143,7 @@ final class Hmr
     {
         $iterator = new RecursiveIteratorIterator(
             new \RecursiveCallbackFilterIterator(
-                new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+                new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS),
                 static fn (\SplFileInfo $f): bool => !$f->isDir() || !in_array($f->getFilename(), self::SKIP_DIRS, true),
             ),
         );
@@ -197,7 +197,7 @@ final class Hmr
         // Files no longer there: drop them, so the cache doesn't grow without end
         $this->hashes = array_filter($this->hashes, static fn (string $path): bool => is_file($path), ARRAY_FILTER_USE_KEY);
         $tmp = $file . '.' . getmypid() . '.tmp';
-        if (@file_put_contents($tmp, json_encode($this->hashes)) !== false && !@rename($tmp, $file)) {
+        if (@file_put_contents($tmp, json_encode($this->hashes)) !== false && !\Lyn\Runtime\Path::move($tmp, $file)) {
             @unlink($tmp);
         }
     }

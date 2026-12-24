@@ -409,7 +409,7 @@ final class ActivityStore
         $json = (string) json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE | JSON_PRESERVE_ZERO_FRACTION);
         $whole = @fwrite($handle, $json) === strlen($json);
         fclose($handle);
-        if (!$whole || !@rename($new, $file)) {
+        if (!$whole || !\Lyn\Runtime\Path::move($new, $file)) {
             @unlink($new);
         }
     }

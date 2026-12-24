@@ -85,7 +85,7 @@ final class Application
         } else {
             try {
                 // (with its path: the browser code's source map points at the file)
-                $compiled = Lyn::compileSource((string) file_get_contents($file), realpath($file) ?: $file);
+                $compiled = Lyn::compileSource((string) file_get_contents($file), \Lyn\Runtime\Path::of($file));
             } catch (CompileError $e) {
                 throw $e->withPath($file);
             }
@@ -252,7 +252,7 @@ final class Application
             $sourceCode = $projectCode;
             $label = "project {$project->cacheDir()}";
         } else {
-            $sourceCode = var_export((string) realpath($file), true);
+            $sourceCode = var_export((string) \Lyn\Runtime\Path::real($file), true);
             $label = "entry: {$file}";
         }
 
@@ -393,7 +393,7 @@ final class Application
                 array_push($server, '-t', $docRoot);
             }
             $server[] = $routerPath;
-            $hmr = new Hmr($project ?? (string) realpath((string) $file), $docRoot);
+            $hmr = new Hmr($project ?? (string) \Lyn\Runtime\Path::real((string) $file), $docRoot);
             // The binary starts PHP, which inherits this: its router takes the client's address from the binary
             putenv(HmrBinary::PROXY_ENV . '=1');
             $exitCode = HmrBinary::run(HmrBinary::command($binary, $hmr, "{$host}:{$port}", $internal, $server));
@@ -623,10 +623,10 @@ PHP,
             return $this->openConfig($config);
         }
         if (str_ends_with($target, '.json') && is_file($target)) {
-            return $this->openConfig((string) realpath($target));
+            return $this->openConfig((string) \Lyn\Runtime\Path::real($target));
         }
         if (is_dir($target)) {
-            $dir = (string) realpath($target);
+            $dir = (string) \Lyn\Runtime\Path::real($target);
             if (is_file($dir . '/lyn.json')) {
                 return $this->openConfig($dir . '/lyn.json');
             }
@@ -743,14 +743,14 @@ PHP,
             return 1;
         }
         [$project] = $this->open($positional[1] ?? null, preferProject: true);
-        $root = $project !== null ? $project->basePath() : (getcwd() ?: '.');
-        $modelsDir = $flags['dir'] ?? ($root . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'Models');
+        $root = $project !== null ? $project->basePath() : \Lyn\Runtime\Path::slashes(getcwd() ?: '.');
+        $modelsDir = $flags['dir'] ?? ($root . '/app/Models');
         $path = AppScaffold::createModel($name, $modelsDir);
         echo "Created model: {$path}\n";
 
         if (isset($flags['migration']) || isset($flags['m'])) {
             $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $name));
-            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project !== null ? $project->migrationsDir() : $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project !== null ? $project->migrationsDir() : $root . '/database/migrations');
             echo "Created migration: {$mig}\n";
         }
         return 0;
@@ -769,7 +769,7 @@ PHP,
             $project->runBootstrap();
             [$pagesDir, $namespace] = $project->pagesTarget();
         } else {
-            $pagesDir = (getcwd() ?: '.') . '/ui/pages';
+            $pagesDir = \Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/ui/pages';
             $namespace = 'App\\Ui\\Pages';
         }
 
@@ -828,7 +828,7 @@ PHP,
             return 1;
         }
         $name = $flags['name'] ?? SourceFile::name($file);
-        $out = $flags['out'] ?? ((getcwd() ?: '.') . '/dist/ui/' . $name . '.lyn-ui.json');
+        $out = $flags['out'] ?? (\Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/dist/ui/' . $name . '.lyn-ui.json');
         $meta = array_filter([
             'name' => $name,
             'version' => $flags['version'] ?? null,
@@ -866,7 +866,7 @@ PHP,
             // "components" in lyn.json, else ui/components (or an older project's ui/Components)
             return [...$project->componentsTarget(), $project];
         }
-        return [(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components', null];
+        return [\Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components', null];
     }
 
     private function handleMakeMigration(array $args): int
@@ -940,7 +940,7 @@ PHP,
     private function migrationsDir(?string $target): string
     {
         [$project] = $this->open($target, preferProject: true);
-        return $project !== null ? $project->migrationsDir() : (getcwd() ?: '.') . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+        return $project !== null ? $project->migrationsDir() : \Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/database/migrations';
     }
 
     private function handleQueueWork(array $args): int
@@ -1253,9 +1253,22 @@ TEXT;
         $socket = @stream_socket_server("tcp://{$host}:{$port}", $code, $message);
         if ($socket !== false) {
             fclose($socket);
-            return false;
+            // Windows gives PHP a port that another program listens on as well, and one of the two gets the requests
+            return PHP_OS_FAMILY === 'Windows' && self::answers($host, $port);
         }
         return in_array($code, [48, 98, 10048], true) || stripos($message, 'in use') !== false;
+    }
+
+    /** Whether something takes connections at that address; for one that means every address, on this computer. */
+    private static function answers(string $host, string $port): bool
+    {
+        $at = ['0.0.0.0' => '127.0.0.1', '::' => '[::1]', '[::]' => '[::1]'][$host] ?? $host;
+        $socket = @stream_socket_client("tcp://{$at}:{$port}", $code, $message, 0.3);
+        if ($socket === false) {
+            return false;
+        }
+        fclose($socket);
+        return true;
     }
 
     /** @return list<int> the ports of "4610-4619" (or of "4610": that one and those after it), at least $needed */

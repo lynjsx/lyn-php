@@ -7,6 +7,7 @@ namespace Lyn\Ui;
 use Closure;
 use Lyn\Compiler\SourceFile;
 use Lyn\Project;
+use Lyn\Runtime\Path;
 use RuntimeException;
 
 /**
@@ -480,7 +481,7 @@ final class RemoteRegistry
         if ($commit !== null) {
             $preview['branch'] = self::validateBranch($branch);
         }
-        $lockFile ??= self::projectRoot($destDir) . DIRECTORY_SEPARATOR . self::LOCK_FILE;
+        $lockFile ??= self::projectRoot($destDir) . '/' . self::LOCK_FILE;
         $lock = self::readLock($lockFile);
         foreach ($lock['components'] as $entry) {
             if (($entry['repo'] ?? null) === $preview['repo'] && ($entry['file'] ?? null) === $file
@@ -545,7 +546,7 @@ final class RemoteRegistry
         $base = dirname($lockFile);
         $problems = [];
         foreach (self::readLock($lockFile)['components'] as $rel => $entry) {
-            $path = $base . DIRECTORY_SEPARATOR . $rel;
+            $path = $base . '/' . $rel;
             if (!is_file($path)) {
                 $problems[$rel] = 'missing';
             } elseif (hash_file('sha256', $path) !== ($entry['sha256'] ?? null)) {
@@ -607,8 +608,8 @@ final class RemoteRegistry
     /** The installed file's path relative to the lock file's folder, with / (the lock file is shared across OSes) */
     private static function lockKey(string $lockFile, string $path): string
     {
-        $base = rtrim(str_replace('\\', '/', (string) (realpath(dirname($lockFile)) ?: dirname($lockFile))), '/') . '/';
-        $full = str_replace('\\', '/', (string) (realpath($path) ?: $path));
+        $base = rtrim(Path::of(dirname($lockFile)), '/') . '/';
+        $full = Path::of($path);
         return str_starts_with($full, $base) ? substr($full, strlen($base)) : $full;
     }
 

@@ -7,6 +7,7 @@ namespace Lyn\Dev;
 use InvalidArgumentException;
 use Lyn\Project;
 use Lyn\Runtime\PrivateDir;
+use Lyn\Runtime\Program;
 use Lyn\Schedule\Schedule;
 use Lyn\Schedule\Task;
 
@@ -87,7 +88,7 @@ final class TaskRuns
      */
     public function run(Project $project, string $id): array
     {
-        $config = $project->basePath() . DIRECTORY_SEPARATOR . 'lyn.json';
+        $config = $project->basePath() . '/lyn.json';
         if (!is_file($config)) {
             return self::failed('Studio runs a task as `lyn schedule:run` does, and that needs a lyn.json: there is none in ' . $project->basePath());
         }
@@ -233,7 +234,8 @@ final class TaskRuns
      * What to put before a command so that it doesn't get the web server's open sockets. `php -S` hands on the one it
      * listens on: while a long task ran, a restarted `lyn serve` would find its port taken. PHP can't close them, a
      * shell can: bash all of them, some others (dash) only those up to 9. That is where the server's socket is, unless
-     * the program that started `lyn serve` left it files of its own.
+     * the program that started `lyn serve` left it files of its own. On Windows nothing can: there `lyn serve` says that
+     * its port is in use until such a task has ended.
      *
      * @return list<string>
      */
@@ -248,6 +250,6 @@ final class TaskRuns
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
     public static function php(): string
     {
-        return in_array(PHP_SAPI, ['cli', 'cli-server'], true) ? PHP_BINARY : PHP_BINDIR . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php');
+        return Program::php();
     }
 }

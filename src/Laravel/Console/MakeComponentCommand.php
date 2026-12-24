@@ -27,7 +27,7 @@ final class MakeComponentCommand extends Command
         $dir = is_string($dir) ? $dir : (string) $sources[$dir];
 
         $path = Scaffold::component((string) $this->argument('name'), $dir, $namespace, (bool) $this->option('island'), LynServiceProvider::container(Project::class)->extension());
-        $this->components->info(sprintf('Component [%s] created successfully.', str_replace(base_path() . '/', '', $path)));
+        $this->components->info(sprintf('Component [%s] created successfully.', str_replace(\Lyn\Runtime\Path::slashes(base_path()) . '/', '', $path)));
         return self::SUCCESS;
     }
 }

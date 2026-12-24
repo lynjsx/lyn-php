@@ -313,7 +313,7 @@ PHP,
         }
         foreach ($files as $rel => $content) {
             $rel = SourceFile::is($rel) ? dirname($rel) . '/' . SourceFile::name($rel) . '.' . $extension : $rel;
-            $full = $targetDir . DIRECTORY_SEPARATOR . $rel;
+            $full = $targetDir . '/' . $rel;
             if ($rel === '.gitignore' && is_file($full)) {
                 // .env holds the app's key: it must be ignored in a repository that was there first, too
                 $has = preg_split('/\R/', (string) file_get_contents($full)) ?: [];
@@ -739,7 +739,7 @@ PHP,
             throw new RuntimeException("Invalid migration name: '{$name}'");
         }
         $filename = date('Y_m_d_His') . '_' . $slug . '.php';
-        $path = rtrim($migrationsDir, '/\\') . DIRECTORY_SEPARATOR . $filename;
+        $path = rtrim(\Lyn\Runtime\Path::slashes($migrationsDir), '/\\') . '/' . $filename;
         $tableGuess = preg_replace('/^(create_|add_.*_to_|drop_)/', '', $slug);
         $tableGuess = preg_replace('/_table$/', '', (string) $tableGuess) ?: 'items';
 
@@ -778,7 +778,7 @@ PHP;
             throw new RuntimeException("Invalid model name: '{$name}'");
         }
         $class = ucfirst($class);
-        $path = rtrim($modelsDir, '/\\') . DIRECTORY_SEPARATOR . $class . '.php';
+        $path = rtrim(\Lyn\Runtime\Path::slashes($modelsDir), '/\\') . '/' . $class . '.php';
 
         $stub = <<<PHP
 <?php

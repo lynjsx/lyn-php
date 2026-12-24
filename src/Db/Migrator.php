@@ -203,7 +203,7 @@ final class Migrator
                 continue;
             }
             if ((str_ends_with($entry, '.php') || str_ends_with($entry, '.sql'))
-                && is_file($this->directory . DIRECTORY_SEPARATOR . $entry)) {
+                && is_file($this->directory . '/' . $entry)) {
                 $files[] = $entry;
             }
         }
@@ -237,7 +237,7 @@ final class Migrator
         if (str_contains($name, '/') || str_contains($name, '\\') || str_contains($name, '..')) {
             throw new RuntimeException("Invalid migration filename: '{$name}'");
         }
-        return rtrim($this->directory, '/\\') . DIRECTORY_SEPARATOR . $name;
+        return rtrim(\Lyn\Runtime\Path::slashes($this->directory), '/\\') . '/' . $name;
     }
 
     private function runFile(string $path, string $direction): void

@@ -1307,7 +1307,7 @@ final class Studio
 
     private function resolveMigrationsDir(): string
     {
-        return $this->migrationsDir ?? ($this->project->basePath() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        return $this->migrationsDir ?? ($this->project->basePath() . '/database/migrations');
     }
 
     /**
