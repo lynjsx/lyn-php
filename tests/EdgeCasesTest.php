@@ -355,7 +355,7 @@ final class EdgeCasesTest
             Assert::true(is_string($answer->error ?? null) || preg_match('/^ui\/pages\/[A-Z][A-Za-z0-9]*\.lyn$/D', $answer->path) === 1, json_encode($name) . ': ' . json_encode($answer));
         }
         Assert::same([], json_decode($this->ask($app, 'diagnostics')->body)->problems);
-        Assert::same([true, []], [\Lyn\Db\Schema::hasTable('users'), array_values(array_filter(array_diff(self::tree($dir), $before), static fn (string $f): bool => dirname($f) !== $dir . '/ui/pages'))]);
+        Assert::same([true, []], [\Lyn\Db\Schema::hasTable('users'), array_values(array_filter(array_diff(self::tree($dir), $before), static fn (string $f): bool => !in_array(dirname($f), [$dir . '/ui/pages', $dir . '/database/migrations'], true)))]);
     }
 
     /** @return list<string> the project's files, without the compiled ones */

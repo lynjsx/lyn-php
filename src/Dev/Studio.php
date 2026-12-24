@@ -1252,7 +1252,9 @@ final class Studio
             'component' => $res['component'],
             'table' => $res['table'],
             'route' => $routePath,
-            'mode' => $virtual ? 'VirtualList' : 'Paginated DataTable',
+            'mode' => ($virtual ? 'VirtualList' : 'Paginated DataTable')
+                . ['public' => ', open to everybody', 'user' => ', for signed-in people', 'admin' => ', for admins'][$res['access']]
+                . ($res['migration'] !== null ? '; ' . $this->project->display($res['migration']) . ' makes its table' : ''),
         ]);
     }
 

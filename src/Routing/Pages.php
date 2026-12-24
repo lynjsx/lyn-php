@@ -187,7 +187,7 @@ final class Pages
         $head = [
             '<meta charset="utf-8">',
             '<meta name="viewport" content="width=device-width, initial-scale=1">',
-            '<title>' . Html::escape($meta['title'] ?? '') . '</title>',
+            '<title>' . Html::escape($meta['title'] ?? $project->title()) . '</title>',
             '<meta name="lyn-navigation" content="' . $navigation . '">',
             '<meta name="lyn-layouts" content="' . Html::escape(implode(',', $layouts)) . '">',
             '<meta name="lyn-version" content="' . Html::escape(Islands::runtimeVersion($project->cacheDir())) . '">',

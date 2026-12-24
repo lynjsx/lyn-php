@@ -48,9 +48,9 @@ final class SecurityAndConcurrencyTest
         ServerRegistry::reset();
 
         // 1. UiScaffold field type injection blocked
-        $parsed = UiScaffold::parseFields("name:string']; system('id'); //,price:float");
-        Assert::same('string', $parsed[0]['type'], 'malicious field type sanitized to string');
-        Assert::same('float', $parsed[1]['type'], 'valid float field type preserved');
+        Assert::throws(static fn () => UiScaffold::parseFields("name:string']; system('id'); //,price:float"), 'Unknown type', 'code in a type is refused');
+        Assert::throws(static fn () => UiScaffold::parseFields("name:string:nullable']; system('id'); //"), 'after its type comes');
+        Assert::same('float', UiScaffold::parseFields('price:float')[0]['type']);
 
         // 2. CORS wildcard + allowCredentials rejected
         $corsThrew = false;

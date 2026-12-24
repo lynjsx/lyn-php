@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Config;
 
+use Closure;
 use RuntimeException;
 
 /**
@@ -202,13 +203,13 @@ final class Env
      * start there, exception details are never sent to the browser, and short signing secrets are refused. A name that
      * isn't one of `development`, `dev`, `local`, `test` and `testing` counts as production too (`staging`, or a
      * misspelled `prodution`), and the error log says so once an hour. Without either variable it is development, unless there is
-     * a .env file that can't be read.
+     * a .env file that can't be read, or the app runs from a cache that `lyn cache` made for production.
      */
     public static function isProduction(): bool
     {
         $stage = self::stage();
         if ($stage === null || in_array(strtolower($stage[1]), self::DEVELOPMENT, true)) {
-            return $stage === null && self::$unreadable;
+            return $stage === null && (self::$unreadable || (self::$built !== null && (self::$built)()));
         }
         self::sayUnknown();
         return true;
@@ -236,6 +237,20 @@ final class Env
             }
         }
         return null;
+    }
+
+    /** @var (Closure(): bool)|null */
+    private static ?Closure $built = null;
+
+    /**
+     * Says whether this is an app built for production, asked only when neither LYN_ENV nor APP_ENV is set.
+     *
+     * @internal
+     * @param (Closure(): bool)|null $built
+     */
+    public static function builtForProduction(?Closure $built): void
+    {
+        self::$built = $built;
     }
 
     /** Whether a .env file is there that can't be read */
@@ -366,6 +381,7 @@ final class Env
         }
         self::$said = false;
         self::$unreadable = false;
+        self::$built = null;
         self::$values = [];
     }
 

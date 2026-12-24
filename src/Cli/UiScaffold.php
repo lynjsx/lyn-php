@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Lyn\Cli;
 
+use Lyn\Auth;
 use Lyn\Compiler\SourceFile;
 use Lyn\Db\Db;
 use Lyn\Db\Model;
@@ -27,8 +28,13 @@ final class UiScaffold
      * $modelOrName is an ORM model's class, a table's name, or a new thing's name. A table that is there is used as
      * it is: its own name and columns. In $project, a page that would break the build is not left behind.
      *
+     * Without a table, $project also gets the migration that makes one with these fields, unless it has one already that
+     * waits to be run. A page for the table of accounts is for the gate or role admin, unless $public.
+     *
      * @param list<array{name: string, type: string, label: string, required: bool}>|null $fields
-     * @return array{path: string, component: string, table: string, fields: list<array{name: string, type: string, label: string, required: bool}>}
+     * @return array{path: string, component: string, table: string, fields: list<array{name: string, type: string, label: string, required: bool}>, access: string, migration: ?string, migrate: bool}
+     *         access: who may open the page ('public', 'user' or 'admin'); migration: the file written; migrate: whether
+     *         the table waits for `lyn migrate`
      */
     public static function generateCrud(
         string $modelOrName,
@@ -39,6 +45,7 @@ final class UiScaffold
         bool $auth = false,
         bool $overwrite = false,
         ?Project $project = null,
+        bool $public = false,
     ): array {
         foreach ([$modelOrName, ...array_column($fields ?? [], 'name')] as $name) {
             if (strlen($name) > self::MAX_NAME) { // (it is in the page dozens of times)
@@ -49,6 +56,16 @@ final class UiScaffold
             throw new RuntimeException('A page for ' . number_format(count($fields)) . ' fields: ' . self::MAX_FIELDS . ' is the most');
         }
         [$singular, $plural, $table, $resolvedFields, $secret] = self::introspect($modelOrName, $fields);
+        $access = match (true) {
+            $public => 'public',
+            in_array($table, [Auth::tableName(), 'users'], true) => 'admin',
+            default => $auth ? 'user' : 'public',
+        };
+        $missing = $project !== null && Db::hasConnection() && !in_array($table, Schema::tables(), true);
+        $waiting = $missing ? self::migrationOf($table, $project->migrationsDir()) : null;
+        if ($waiting !== null && $fields === null && !class_exists($modelOrName)) {
+            throw new RuntimeException("{$waiting} makes the table '{$table}': run `lyn migrate` first, so that the page gets its columns (or name them with --fields)");
+        }
         // A table called list or match: PHP has no function of that name
         $component = \PhpToken::tokenize("<?php {$plural}")[1]->id === T_STRING ? $plural : "{$plural}Page";
         $slug = self::snake($singular);
@@ -69,17 +86,57 @@ final class UiScaffold
             table: $table,
             fields: $resolvedFields,
             virtual: $virtual,
-            auth: $auth,
+            access: $access,
             secret: $secret,
         );
 
         self::write($path, $code, $overwrite, $project);
+        $migration = $missing && $waiting === null
+            ? AppScaffold::createMigration("create_{$table}_table", $project->migrationsDir(), self::columnsOf($resolvedFields)) : null;
         return [
             'path' => $path,
             'component' => trim($namespace, '\\') . '\\' . $component,
             'table' => $table,
             'fields' => $resolvedFields,
+            'access' => $access,
+            'migration' => $migration,
+            'migrate' => $missing,
         ];
+    }
+
+    /** The file in the migrations folder that makes this table, or null. */
+    private static function migrationOf(string $table, string $dir): ?string
+    {
+        foreach (is_dir($dir) ? scandir($dir) ?: [] : [] as $name) {
+            if (preg_match('/\.(?:php|sql)\z/', $name) === 1 && preg_match('/create\s*(?:\(|table\s+(?:if\s+not\s+exists\s+)?)\s*[\'"`\[]?'
+                . preg_quote($table, '/') . '\b/i', (string) file_get_contents($dir . '/' . $name)) === 1) {
+                return $name;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * @param list<array{name: string, type: string, label: string, required: bool}> $fields
+     * @return list<string> the columns of a new table, as a migration writes them
+     */
+    private static function columnsOf(array $fields): array
+    {
+        $out = [];
+        foreach ($fields as $f) {
+            if (in_array($f['name'], ['created_at', 'updated_at'], true)) {
+                continue; // (every table gets them)
+            }
+            $type = match ($f['type']) {
+                'text' => 'text',
+                'int', 'integer' => 'integer',
+                'float', 'number' => 'float',
+                'bool', 'boolean' => 'boolean',
+                default => 'string',
+            };
+            $out[] = "\$t->{$type}(" . var_export($f['name'], true) . ')' . ($f['required'] ? '' : '->nullable()');
+        }
+        return $out;
     }
 
     /** Writes the page, unless the project doesn't compile with it or another page has its URL. */
@@ -127,9 +184,15 @@ final class UiScaffold
             if ($name === '' || $name === 'id') {
                 continue;
             }
-            $rawType = strtolower(trim($bits[1] ?? 'string'));
-            $type = in_array($rawType, self::ALLOWED_FIELD_TYPES, true) ? $rawType : 'string';
-            $required = strtolower(trim($bits[2] ?? 'required')) !== 'nullable';
+            $type = strtolower(trim($bits[1] ?? 'string'));
+            if (!in_array($type, self::ALLOWED_FIELD_TYPES, true)) {
+                throw new RuntimeException("Unknown type '{$type}' for the field {$name}. There are: " . implode(', ', self::ALLOWED_FIELD_TYPES));
+            }
+            $may = strtolower(trim($bits[2] ?? 'required'));
+            if (!in_array($may, ['required', 'nullable'], true) || count($bits) > 3) {
+                throw new RuntimeException("The field {$name}: after its type comes nullable, required or nothing, not '" . implode(':', array_slice($bits, 2)) . "'");
+            }
+            $required = $may !== 'nullable';
             $out[] = [
                 'name' => $name,
                 'type' => $type,
@@ -296,11 +359,12 @@ final class UiScaffold
         string $table,
         array $fields,
         bool $virtual,
-        bool $auth,
+        string $access,
         array $secret,
     ): string {
-        $authImport = $auth ? "use Lyn\\Auth;\n" : '';
-        $authAttr = $auth ? "#[Auth]\n" : '';
+        $authImport = $access !== 'public' ? "use Lyn\\Auth;\n" : '';
+        // On the page and on each of its server functions, which anyone can call without the page
+        $authAttr = ['public' => '', 'user' => "#[Auth]\n", 'admin' => "#[Auth('admin')]\n"][$access];
         $colNames = array_map(static fn (array $f): string => $f['name'], $fields);
         $sortableExport = var_export(array_merge(['id'], $colNames), true);
 

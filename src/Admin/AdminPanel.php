@@ -74,8 +74,6 @@ final class AdminPanel
     /** How long an address that signed in to an account is exempt from that account's limit */
     private const KNOWN_ADDRESS_SECONDS = 30 * 86400;
 
-    private static ?string $dummyHash = null;
-
     /** Whether the request being answered may use the quick sign-in, and a session it made */
     private bool $quickSignIn = false;
 
@@ -1464,8 +1462,7 @@ final class AdminPanel
                 $row = Db::table($table)->where('username', $identity)->first();
             }
             if ($row === null || !isset($row[$pwCol]) || !is_string($row[$pwCol])) {
-                self::$dummyHash ??= Auth::hash(bin2hex(random_bytes(16)));
-                password_verify($password, self::$dummyHash);
+                Auth::hash($password); // costs what verifying does
             } elseif (Auth::verify($password, $row[$pwCol])) {
                 Auth::login($row);
                 $user = $this->normalizeUser($row);
