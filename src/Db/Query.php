@@ -137,6 +137,23 @@ final class Query
         return $clone;
     }
 
+    /**
+     * The same conditions as one group in brackets, so that what is added next holds for all of them:
+     * `a OR b AND deleted_at IS NULL` also finds deleted rows with a.
+     *
+     * @internal
+     */
+    public function together(): self
+    {
+        if (!$this->hasOr) {
+            return $this;
+        }
+        [$sql, $bindings] = $this->compileWheres();
+        $clone = clone $this;
+        $clone->wheres = [['bool' => 'AND', 'sql' => '(' . $sql . ')', 'bindings' => $bindings]];
+        return $clone;
+    }
+
     public function orWhere(string|Closure $column, mixed $operator = null, mixed $value = null): self
     {
         if (func_num_args() === 2 && is_string($column)) {
@@ -459,6 +476,7 @@ final class Query
      */
     public function update(array $data): int
     {
+        $this->onlyWheres('update');
         if ($data === []) {
             return 0;
         }
@@ -486,6 +504,7 @@ final class Query
 
     public function increment(string $column, int|float $amount = 1): int
     {
+        $this->onlyWheres('increment');
         $qCol = Db::quoteIdentifier($column, $this->connection);
         [$whereSql, $whereBindings] = $this->compileWheres();
         $sql = 'UPDATE ' . Db::quoteIdentifier($this->table, $this->connection) . " SET {$qCol} = {$qCol} + ?";
@@ -505,11 +524,13 @@ final class Query
 
     public function decrement(string $column, int|float $amount = 1): int
     {
+        $this->onlyWheres('decrement');
         return $this->increment($column, -$amount);
     }
 
     public function delete(): int
     {
+        $this->onlyWheres('delete');
         [$whereSql, $whereBindings] = $this->compileWheres();
         $sql = 'DELETE FROM ' . Db::quoteIdentifier($this->table, $this->connection);
         if ($whereSql !== '') {
@@ -671,6 +692,25 @@ final class Query
             $sql .= " {$j['type']} JOIN {$j['table']} ON {$j['first']} {$j['op']} {$j['second']}";
         }
         return $sql;
+    }
+
+    /**
+     * An UPDATE or DELETE has only the where conditions: a limit, offset, join or group left out without a word
+     * would change every matching row.
+     */
+    private function onlyWheres(string $method): void
+    {
+        $part = match (true) {
+            $this->joins !== [] => 'join',
+            $this->groups !== [] => 'groupBy',
+            $this->limitValue !== null => 'limit',
+            $this->offsetValue !== null => 'offset',
+            default => null,
+        };
+        if ($part !== null) {
+            throw new InvalidArgumentException("{$method}() can't follow {$part}(), which it would leave out: "
+                . "pick the rows first, for example \$ids = \$query->pluck('id'), then whereIn('id', \$ids)->{$method}()");
+        }
     }
 
     /** @return array{0: string, 1: list<mixed>} */

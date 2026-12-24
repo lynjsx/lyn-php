@@ -166,6 +166,7 @@ Supported methods:
 A few rules worth knowing:
 - `where('token', null)` means `token IS NULL`. Check that a value from a visitor is there before you look a row up by it.
 - `where('id', [1, 2])` throws an `InvalidArgumentException`: use `whereIn()` for a list. Binding an array anywhere (an `insert()` value, a raw `Db::select()` binding) throws too, instead of storing the string `"Array"`, so a field sent as `name[]=` fails loudly. Validate such fields as single values.
+- `update()`, `increment()`, `decrement()` and `delete()` change every row that the `where` conditions match. After `limit()`, `offset()`, `join()` or `groupBy()` they throw an `InvalidArgumentException` and change nothing: pick the ids first (`$ids = $query->pluck('id')`), then `whereIn('id', $ids)->delete()`. The same holds for a model's query.
 - `count()` and `paginate()` totals honour `distinct()` and `groupBy()`: they count the rows the query returns.
 - `paginate()` clamps the page to at least 1 and to a size whose offset fits in an integer, so `?page=9223372036854775807` gives an empty page rather than an error.
 
