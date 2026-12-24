@@ -22,7 +22,8 @@ final class Program
         foreach (explode($windows ? ';' : ':', $path ?? (string) getenv('PATH')) as $folder) {
             $folder = $windows ? trim($folder, '" ') : $folder; // (Windows allows quotes around a folder there)
             $file = rtrim($folder, $windows ? '/\\' : '/') . DIRECTORY_SEPARATOR . $name . ($windows ? '.exe' : '');
-            if ($folder !== '' && is_file($file) && is_executable($file)) {
+            // (on Windows the name says that it is a program)
+            if ($folder !== '' && is_file($file) && ($windows || is_executable($file))) {
                 return $file;
             }
         }

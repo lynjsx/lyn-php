@@ -406,6 +406,6 @@ final class AdminActionsTest
         \Lyn\Admin::register('outside', static fn (): int => 1);
         \Lyn\Admin::register('of-php', strlen(...));
         $sources = array_column($this->ask('GET', 'schema')['items'], 'source', 'id');
-        Assert::same(['boot.php:3', __FILE__ . ':' . (__LINE__ - 3), ''], [$sources['registered:inside'], $sources['registered:outside'], $sources['registered:of-php']]);
+        Assert::same(['boot.php:3', \Lyn\Runtime\Path::slashes(__FILE__) . ':' . (__LINE__ - 3), ''], [$sources['registered:inside'], $sources['registered:outside'], $sources['registered:of-php']]);
     }
 }

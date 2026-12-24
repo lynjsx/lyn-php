@@ -64,6 +64,13 @@ final class RemoteDemo
     /** Extensions with classes that open connections by themselves (or, com_dotnet, start any program of Windows) */
     private const CONNECT = ['com_dotnet', 'soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'];
 
+    /**
+     * Classes that PHP can't be without: up to 8.4 it looks for two of XMLReader's methods when it starts, and crashes when
+     * they are gone (where the extension is part of php itself, as on Windows and in Docker's images). It reads files and
+     * addresses as file_get_contents() does, so open_basedir and allow_url_fopen hold for it.
+     */
+    private const STAY = ['XMLReader'];
+
     /** Of the extensions that stay */
     private const DISABLED = [
         // Programs, and code that isn't PHP
@@ -287,11 +294,11 @@ final class RemoteDemo
         foreach (get_loaded_extensions() as $extension) {
             if (!in_array($extension, self::EXTENSIONS, true)) {
                 array_push($functions, ...array_diff(get_extension_funcs($extension) ?: [], self::POSIX));
-                array_push($classes, ...(new ReflectionExtension($extension))->getClassNames());
+                array_push($classes, ...array_diff((new ReflectionExtension($extension))->getClassNames(), self::STAY));
             }
         }
-        // A class before the one it extends: PHP frees a class's properties when it is taken away, and then reads them
-        // through each class that inherited them. On Windows that memory can be gone: the demo's process crashed
+        // A class before the one it extends: PHP frees a class's properties when it is taken away, and would then read them
+        // through each class that inherited them
         $classes = array_reverse($classes);
         return [array_values(array_unique(array_map('strtolower', $functions))), $classes]; // (PHP finds only lower-case names)
     }

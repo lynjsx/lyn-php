@@ -672,7 +672,8 @@ final class StudioActivityTest
         foreach ($sockets as $socket) {
             $address = stream_socket_get_name($socket, false);
             fclose($socket);
-            Assert::true(@stream_socket_client("tcp://{$address}", $code, $message, 1) === false, "nobody listens on {$address} any more");
+            // (Windows hands every open socket on to the task, and nothing can keep it from that)
+            Assert::true(Os::WINDOWS || @stream_socket_client("tcp://{$address}", $code, $message, 1) === false, "nobody listens on {$address} any more");
         }
         touch($this->dir . '/go');
         self::until(fn (): bool => $this->ask('schedules')['tasks'][0]['running'] === false, 'it ends by itself');

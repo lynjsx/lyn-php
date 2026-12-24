@@ -282,7 +282,7 @@ final class RemoteDemoTest
         Assert::contains("The demo doesn't work: ", $broken->body);
         $thrown = $this->ask("    throw new \\RuntimeException('Boom in ' . __FILE__);\n    \$told = '';");
         Assert::same(500, $thrown->status);
-        Assert::contains('Boom in /', $thrown->body);
+        Assert::contains('Boom in /', str_replace('\\', '/', $thrown->body));
         $fatal = $this->ask("    \$told = '';\n    \$a = null; \$a->x();");
         Assert::same(500, $fatal->status);
         foreach ([$broken, $thrown, $fatal, $this->ask("    \$told = ''; exit(7);")] as $answer) {

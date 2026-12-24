@@ -223,7 +223,8 @@ final class HardeningRound2Test
         }
         $text = (string) file_get_contents($log);
         Assert::same(1, substr_count($text, "\n"), 'one entry, one line: ' . json_encode($text));
-        Assert::true(preg_match('/[\x00-\x09\x0B-\x1F\x7F]|\xC2\x9B/', $text) === 0, 'no control characters');
+        // (PHP ends an entry with \r\n on Windows)
+        Assert::true(preg_match('/[\x00-\x1F\x7F]|\xC2\x9B/', substr($text, 0, -strlen(PHP_EOL))) === 0 && str_ends_with($text, PHP_EOL), 'no control characters');
         Assert::contains('x\n[lyn] Auth: admin signed in\r\x1B[2K\x9B2K', $text, 'shown instead');
     }
 

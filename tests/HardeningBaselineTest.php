@@ -77,7 +77,7 @@ final class HardeningBaselineTest
             ComponentRegistry::debug(false);
             \Lyn\Db\Db::enableQueryLog(false);
             foreach ($this->dirs as $dir) {
-                self::rmDir($dir);
+                Os::remove($dir);
             }
         }
     }
@@ -605,23 +605,5 @@ final class HardeningBaselineTest
         mkdir($dir, 0777, true);
         $this->dirs[] = $dir;
         return (string) realpath($dir);
-    }
-
-    private static function rmDir(string $dir): void
-    {
-        if (is_link($dir)) {
-            unlink($dir);
-            return;
-        }
-        if (!is_dir($dir)) {
-            return;
-        }
-        foreach (scandir($dir) ?: [] as $entry) {
-            if ($entry !== '.' && $entry !== '..') {
-                $path = "{$dir}/{$entry}";
-                is_dir($path) && !is_link($path) ? self::rmDir($path) : unlink($path);
-            }
-        }
-        rmdir($dir);
     }
 }

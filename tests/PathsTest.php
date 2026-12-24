@@ -155,8 +155,10 @@ final class PathsTest
             $read = parse_ini_string('it=' . (str_starts_with($path, '/') ? "\"{$path}\"" : $written)); // (PHP puts these quotes there)
             Assert::same($path, $read['it'] ?? null, 'php reads the same path');
         }
-        // A class before the one it extends: the other way round, PHP on Windows crashed
+        // PHP 8.4 crashed at its start, wherever dom and xmlreader are part of it (Windows, Docker): without XMLReader, and
+        // when a class was taken away before one that extends it
         [, $classes] = RemoteDemo::taken();
+        Assert::same(false, in_array('XMLReader', $classes, true));
         $at = array_flip($classes);
         foreach ($classes as $class) {
             $parent = get_parent_class($class);

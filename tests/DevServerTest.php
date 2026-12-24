@@ -73,7 +73,7 @@ final class DevServerTest
     private function findTheBinary(): void
     {
         $previous = ['LYN_HMR_BIN' => getenv('LYN_HMR_BIN'), 'PATH' => getenv('PATH')];
-        $fake = $this->dir . '/lyn-hmr';
+        $fake = $this->dir . '/lyn-hmr' . (Os::WINDOWS ? '.exe' : '');
         file_put_contents($fake, '');
         try {
             putenv("LYN_HMR_BIN={$fake}");
