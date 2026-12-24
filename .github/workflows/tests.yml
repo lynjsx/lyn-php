@@ -35,7 +35,7 @@ jobs:
           extensions: mbstring, pdo, pdo_sqlite, sqlite3
           coverage: none
       # The browser runtime's tests run in Node (they are skipped without it)
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       # HmrPushTest builds the lyn-hmr binary when there is none
@@ -62,7 +62,7 @@ jobs:
           # The last ones are on by default elsewhere, but PHP for Windows has them as files that its php.ini has to name
           extensions: mbstring, pdo, pdo_sqlite, sqlite3, fileinfo, openssl, curl, sodium
           coverage: none
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -97,7 +97,7 @@ jobs:
           extensions: mbstring, pdo, pdo_sqlite, sqlite3, apcu
           ini-values: apc.enable_cli=1
           coverage: none
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
@@ -124,7 +124,7 @@ jobs:
           extensions: mbstring, pdo, pdo_sqlite, sqlite3
           # tests/coverage.php records lines with phpdbg, which ships with PHP: no Xdebug or PCOV
           coverage: none
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
