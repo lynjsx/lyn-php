@@ -405,7 +405,7 @@ final class CliTest
         chdir($outside);
         [$code, , $err] = self::lyn('list');
         Assert::same(1, $code, 'no target and no lyn.json here');
-        Assert::same('[lyn] Error: There is no lyn.json in ' . getcwd() . " or above: lyn new my-app makes an app\n", $err);
+        Assert::same('[lyn] Error: There is no lyn.json in ' . str_replace('/', DIRECTORY_SEPARATOR, (string) getcwd()) . " or above: lyn new my-app makes an app\n", $err);
 
         chdir($site . '/ui');
         Assert::same(0, self::lyn('list')[0], 'no target: the lyn.json here or above');

@@ -151,7 +151,7 @@ final class CliCommandsCoverageTest
         chdir($plain);
         [$code, , $err] = self::lyn('make:migration', 'standalone_mig', "{$plain}/Solo.lyn");
         Assert::same([1, ['.', '..', 'Solo.lyn']], [$code, scandir($plain)]);
-        Assert::contains("There is no lyn.json in {$plain} or above", $err);
+        Assert::contains('There is no lyn.json in ' . str_replace('/', DIRECTORY_SEPARATOR, $plain) . ' or above', $err);
     }
 
     private function testUiScaffoldAndMakeCrud(): void
@@ -221,7 +221,7 @@ final class CliCommandsCoverageTest
         chdir($outside);
         [$code, , $err] = self::lyn('make:crud', 'Note', "{$outside}/Solo.lyn", '--fields=body:text');
         Assert::same([1, ['.', '..', 'Solo.lyn']], [$code, scandir($outside)]);
-        Assert::contains("There is no lyn.json in {$outside} or above", $err);
+        Assert::contains('There is no lyn.json in ' . str_replace('/', DIRECTORY_SEPARATOR, $outside) . ' or above', $err);
     }
 
     private function testUiCommands(): void

@@ -218,6 +218,8 @@ final class FirstInstallTest
         if (PHP_OS_FAMILY !== 'Windows') {
             $run = (string) shell_exec(escapeshellarg(Assert::php()) . ' ' . $m[1] . ' migrate 2>&1');
             Assert::contains('Migrated: ' . basename($files[0]), $run);
+        } else {
+            self::lyn('migrate');
         }
         $app = App::fromConfig('lyn.json');
         Assert::same([302, '/login'], [$app->handle('GET', '/products')->status, $app->handle('GET', '/products')->headers['Location']]);
@@ -374,7 +376,7 @@ final class FirstInstallTest
     {
         mkdir('empty/below', 0777, true);
         chdir('empty');
-        $here = (string) getcwd();
+        $here = str_replace('/', DIRECTORY_SEPARATOR, (string) getcwd());
         foreach (['check', 'serve', 'build', 'list', 'cache', 'clear', 'migrate', 'migrate:rollback', 'migrate:status', 'make:page X', 'make:component X',
             'make X', 'make:migration x', 'make:crud X', 'make:model X', 'ui:add DataTable', 'queue:failed'] as $command) {
             [$code, , $err] = self::lyn(...explode(' ', $command));
