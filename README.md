@@ -47,7 +47,12 @@ That's the whole model:
 
 ## Quickstart
 
-Requires **PHP 8.2+** (`ext-json`, zero Composer dependencies). Node.js is not needed.
+Requires **PHP 8.2+** with `pdo_sqlite`, and Composer (zero Composer dependencies). Node.js is not needed.
+
+```bash
+sudo apt install php-cli php-sqlite3 php-mbstring php-xml php-curl composer unzip   # Ubuntu 24.04, Debian 12 and later
+brew install php composer                                                         # macOS
+```
 
 ```bash
 # Install via Composer
@@ -56,10 +61,16 @@ composer require lynjsx/lyn-php
 # Scaffold a new project (presets: default full-stack, --minimal, --api, --saas)
 vendor/bin/lyn new my-app
 cd my-app
+composer install
 
-# Start the dev server with hot reload & Lyn Studio (http://127.0.0.1:8080/_lyn/studio)
+# Start the dev server with hot reload & Lyn Studio
 vendor/bin/lyn serve
 ```
+
+Open http://127.0.0.1:8080 (make your account at `/register`) and http://127.0.0.1:8080/_lyn/studio.
+
+An app that has `lyn-framework/lyn`, the package's old name: `composer remove lyn-framework/lyn`, then
+`composer require lynjsx/lyn-php`. Not both: Composer would take an old version of the new one.
 
 ---
 

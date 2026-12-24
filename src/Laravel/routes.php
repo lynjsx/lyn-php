@@ -46,7 +46,10 @@ if (\Lyn\Laravel\LynServiceProvider::hmrEnabled()) {
     foreach ($routes->all() as $page) {
         Route::get($page->path, PageController::class)->middleware($middleware);
     }
-    if ($routes->notFound() !== null) {
+    $broken = \Lyn\Laravel\LynServiceProvider::hmrEnabled()
+        && \Lyn\Laravel\LynServiceProvider::container(Project::class)->brokenFiles() !== [];
+    if ($routes->notFound() !== null || $broken) {
+        // (in development, the address may be that of a page that doesn't compile: the error page says why)
         // URLs no route matches render NotFound.lyn (an app's own Route::fallback() replaces this)
         Route::fallback(PageController::class)->middleware($middleware);
     }

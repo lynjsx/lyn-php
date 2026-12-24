@@ -145,13 +145,13 @@ final class CliCommandsCoverageTest
         Assert::same(0, $code);
         Assert::contains('Created migration:', $out);
 
-        // Outside project fallback (single .lyn file yields $project === null)
+        // Outside an app there is nothing to make it in
         $plain = $this->tempDir();
         file_put_contents("{$plain}/Solo.lyn", "<?php\nfunction CliSoloM(): mixed { return <p>x</p>; }\n");
         chdir($plain);
-        [$code, $out] = self::lyn('make:migration', 'standalone_mig', "{$plain}/Solo.lyn");
-        Assert::same(0, $code);
-        Assert::contains('Created migration:', $out);
+        [$code, , $err] = self::lyn('make:migration', 'standalone_mig', "{$plain}/Solo.lyn");
+        Assert::same([1, ['.', '..', 'Solo.lyn']], [$code, scandir($plain)]);
+        Assert::contains("There is no lyn.json in {$plain} or above", $err);
     }
 
     private function testUiScaffoldAndMakeCrud(): void
@@ -219,9 +219,9 @@ final class CliCommandsCoverageTest
         $outside = $this->tempDir();
         file_put_contents("{$outside}/Solo.lyn", "<?php\nfunction CliSoloC(): mixed { return <p>x</p>; }\n");
         chdir($outside);
-        [$code, $out] = self::lyn('make:crud', 'Note', "{$outside}/Solo.lyn", '--fields=body:text');
-        Assert::same(0, $code);
-        Assert::contains('Paginated DataTable', $out);
+        [$code, , $err] = self::lyn('make:crud', 'Note', "{$outside}/Solo.lyn", '--fields=body:text');
+        Assert::same([1, ['.', '..', 'Solo.lyn']], [$code, scandir($outside)]);
+        Assert::contains("There is no lyn.json in {$outside} or above", $err);
     }
 
     private function testUiCommands(): void

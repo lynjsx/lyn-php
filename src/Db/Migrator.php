@@ -28,6 +28,25 @@ final class Migrator
 {
     public const TABLE = '_lyn_migrations';
 
+    /** @see whileHeld() */
+    private static bool $held = false;
+
+    /**
+     * Runs $work without the migrations that it starts itself: an app's bootstrap file may migrate for the app that is
+     * served, but in a command (`lyn migrate:status`, `lyn migrate:rollback`) that would undo or hide what was asked for.
+     *
+     * @internal
+     */
+    public static function whileHeld(Closure $work): void
+    {
+        [$before, self::$held] = [self::$held, true];
+        try {
+            $work();
+        } finally {
+            self::$held = $before;
+        }
+    }
+
     public function __construct(
         private readonly string $directory,
         private readonly string $connection = 'default',
@@ -53,6 +72,9 @@ final class Migrator
      */
     public function migrate(): array
     {
+        if (self::$held) {
+            return [];
+        }
         $this->ensureTable();
         if ($this->pending() === []) {
             return []; // what an app that migrates in its bootstrap gets with every request

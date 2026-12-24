@@ -23,7 +23,7 @@ final class Scaffold
      * @param string|null $namespace the namespace that directory maps to (null: none)
      * @return string the created file's path
      */
-    public static function component(string $name, string $dir, ?string $namespace, bool $interactive, string $extension = SourceFile::EXTENSIONS[0]): string
+    public static function component(string $name, string $dir, ?string $namespace, bool $interactive, string $extension = SourceFile::EXTENSIONS[0], bool $page = false): string
     {
         $parts = array_values(array_filter(preg_split('~[/\\\\]+~', trim($name)) ?: [], static fn (string $p): bool => $p !== ''));
         if ($parts === []) {
@@ -54,7 +54,23 @@ final class Scaffold
         $class = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '-$0', $component));
         $header = "<?php\n\n" . ($ns !== '' ? "namespace {$ns};\n\n" : '');
 
-        $body = $interactive
+        $title = trim((string) preg_replace('/(?<!^)[A-Z]/', ' $0', $component));
+        $body = $page ? <<<PHP
+                use Lyn\Page;
+
+                function {$component}(): mixed
+                {
+                    Page::title('{$title}');
+
+                    return (
+                        <main>
+                            <h1>{$title}</h1>
+                        </main>
+                    );
+                }
+
+                PHP
+            : ($interactive
             ? <<<PHP
                 function {$component}(int \$initial = 0): mixed
                 {
@@ -75,7 +91,7 @@ final class Scaffold
                     return <div class="{$class}">{\$children}</div>;
                 }
 
-                PHP;
+                PHP);
 
         UiKit::writeNew($path, $header . $body, false, 'nothing was changed');
         return $path;

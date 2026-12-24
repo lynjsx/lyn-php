@@ -1223,6 +1223,13 @@ final class Project implements SymbolSource
         return $this->settings['name'] ?? null;
     }
 
+    /** What a page without a title of its own is called: "name" in lyn.json, else APP_NAME, else the app's folder. */
+    public function title(): string
+    {
+        $name = $this->name() ?? trim((string) (\Lyn\Config\Env::get('APP_NAME') ?? ''));
+        return $name !== '' ? $name : basename($this->basePath);
+    }
+
     /** The extension of the source files the generators write ("extension" in lyn.json): "lyn" or "lphp". Both are read. */
     public function extension(): string
     {
@@ -1953,9 +1960,20 @@ final class Project implements SymbolSource
 
     private function ensureDir(string $dir): void
     {
+        $new = !is_dir($this->cacheDir);
         if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
             throw new RuntimeException("Cannot create the Lyn cache directory {$dir}");
         }
+        // Only in a folder that Lyn made: "cache" in lyn.json can name one of the app's
+        if ($new && basename($this->cacheDir) !== '' && is_dir($this->cacheDir)) {
+            @file_put_contents($this->cacheDir . '/.gitignore', "*\n");
+        }
+    }
+
+    /** Whether `lyn cache` froze the cache on the disk, read without bringing anything up to date. */
+    public function wasFrozen(): bool
+    {
+        return (bool) (($this->manifest ?? $this->readManifest())['frozen'] ?? false);
     }
 
     private static function compiledName(string $displayPath, string $path): string

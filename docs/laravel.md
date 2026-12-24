@@ -13,6 +13,8 @@ Install Lyn from Packagist:
 composer require lynjsx/lyn-php
 ```
 
+If the app has the package under its old name, `composer remove lyn-framework/lyn` first.
+
 To work against a local checkout instead, use a path repository:
 `composer config repositories.lyn path ../lyn-php` and `composer require lynjsx/lyn-php:@dev`.
 

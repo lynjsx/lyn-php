@@ -194,7 +194,7 @@ final class GeneratorsTest
         $this->file('ui/screens/Index.lyn', "<?php\nnamespace {$this->ns}\\Ui\\Screens;\nfunction Index(): mixed { return <p>x</p>; }\n");
         $project = $this->project(['pages' => 'ui/screens', 'components' => 'ui/kit']);
         $answer = $this->studio($project, ['model' => 'Task', 'fields' => 'title:string,done:bool:nullable', 'virtual' => true, 'auth' => true]);
-        Assert::same([200, 'ui/screens/Tasks.lyn', "{$this->ns}\\Ui\\Screens\\Tasks", 'tasks', '/tasks', 'VirtualList'], [$answer['status'], $answer['path'] ?? $answer['error'], $answer['component'], $answer['table'], $answer['route'], $answer['mode']]);
+        Assert::same([200, 'ui/screens/Tasks.lyn', "{$this->ns}\\Ui\\Screens\\Tasks", 'tasks', '/tasks', 'VirtualList, for signed-in people'], [$answer['status'], $answer['path'] ?? $answer['error'], $answer['component'], $answer['table'], $answer['route'], $answer['mode']]);
         Assert::same([$this->dir . '/ui/kit', $this->ns . '\Ui\Kit'], $project->componentsTarget());
         [$code, $out] = $this->lyn('make:crud', 'Note', $this->dir, '--fields=body:text');
         Assert::same(0, $code, $out);

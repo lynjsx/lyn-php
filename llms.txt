@@ -7,7 +7,7 @@ Install from Packagist:
 
 ```bash
 composer require lynjsx/lyn-php
-vendor/bin/lyn new my-app  # presets: --minimal, --api, --saas
+vendor/bin/lyn new my-app  # presets: --minimal, --api, --saas; then: cd my-app && composer install
 vendor/bin/lyn check       # every problem with file:line:column
 vendor/bin/lyn serve       # dev server with hot reloading, http://127.0.0.1:8080
 ```

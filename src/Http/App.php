@@ -52,6 +52,9 @@ final class App
         private readonly string $runtimePath = '/_lyn/lyn.js',
         string $lang = 'en',
     ) {
+        if (!ErrorPage::onDevServer()) {
+            \Lyn\Config\Env::builtForProduction($project->wasFrozen(...)); // (`lyn serve` is for development, whatever the cache)
+        }
         $project->runBootstrap();
         // #[RateLimit] counts in files under the cache folder unless the bootstrap chose a place: PHP-FPM and
         // `php -S` forget memory between requests
