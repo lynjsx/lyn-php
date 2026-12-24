@@ -466,6 +466,9 @@ final class LaravelInProcessTest
 
         Assert::same([0, '', ['info: Lyn components cached successfully.'], []], $this->artisan(Console\CacheCommand::class, [], [], $project));
         Assert::same([0, '', ['info: Compiled Lyn components cleared successfully.'], []], $this->artisan(Console\ClearCommand::class, [], [], $project));
+        $inItself = new Project($project->sources(), $project->basePath(), $project->basePath());
+        [$code, , $lines] = $this->artisan(Console\ClearCommand::class, [], [], $inItself);
+        Assert::same([1, true], [$code, str_ends_with((string) end($lines), ', which holds the app itself: nothing was deleted')], (string) end($lines));
 
         $app['config']->set('lyn.sources', ["{$this->base}/made" => 'LarMade\\Ui']);
         [$code, , $lines] = $this->artisan(Console\MakeComponentCommand::class, ['island' => true], ['name' => 'Cart/LineItem']);

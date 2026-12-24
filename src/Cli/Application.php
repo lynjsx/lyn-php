@@ -204,7 +204,12 @@ final class Application
     {
         [$positional] = $this->parseArgs($args);
         [$project] = $this->open($positional[0] ?? null, preferProject: true, requireProject: true);
-        $project->clear();
+        try {
+            $project->clear();
+        } catch (RuntimeException $e) {
+            fwrite(STDERR, $e->getMessage() . "\n");
+            return 1;
+        }
         echo "Cleared {$project->cacheDir()}.\n";
         return 0;
     }

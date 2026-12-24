@@ -28,7 +28,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList). Columns that hold secrets (`password_hash`, `remember_token`) or decide who may do what (`role`, `is_admin`) are left out, unless `--fields` names them |
 | `lyn make:migration <name> [target]` | Create a timestamped migration file |
 | `lyn ui:list \| ui:add \| ui:export \| ui:install` | Manage built-in & shareable `.lyn` UI components |
-| `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze production cache, or wipe `.lyn-cache` |
+| `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze the production cache, or delete the compiled files. When the cache folder holds something of the app (`"cache": "."` or `"ui"`), `clear` deletes nothing and exits with 1 |
 | `lyn compile <file.lyn> [--out-php=...] [--out-js=...]` | Inspect compiled PHP and JS for a single `.lyn` file |
 | `lyn build [target] [--out dist]` | Static HTML + JS export (no PHP server) |
 | `lyn hmr [install]` | Check or install the `lyn-hmr` push hot-reload binary |

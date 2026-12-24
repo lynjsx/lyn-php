@@ -383,10 +383,15 @@ final class ActivityStore
         return sprintf('%016d-', (int) ($at * 1e6)) . ($random ?? bin2hex(random_bytes(4)));
     }
 
-    /** @return list<string> the files of a folder, oldest first */
+    /**
+     * The cache folder can be one of the app's: a .json that has no stamp() is somebody else's.
+     *
+     * @return list<string> the files of a folder, oldest first
+     */
     private static function files(string $dir, string $end = '.json'): array
     {
-        $names = array_filter(@scandir($dir) ?: [], static fn (string $name): bool => str_ends_with($name, $end));
+        $names = array_filter(@scandir($dir) ?: [], static fn (string $name): bool => str_ends_with($name, $end)
+            && ($end !== '.json' || preg_match('/\A\d{16}-/', $name) === 1));
         return array_map(static fn (string $name): string => $dir . '/' . $name, array_values($names));
     }
 
