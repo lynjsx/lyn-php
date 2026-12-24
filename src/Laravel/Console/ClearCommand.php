@@ -6,6 +6,7 @@ namespace Lyn\Laravel\Console;
 
 use Illuminate\Console\Command;
 use Lyn\Project;
+use RuntimeException;
 
 final class ClearCommand extends Command
 {
@@ -15,7 +16,12 @@ final class ClearCommand extends Command
 
     public function handle(Project $project): int
     {
-        $project->clear();
+        try {
+            $project->clear();
+        } catch (RuntimeException $e) {
+            $this->components->error($e->getMessage());
+            return self::FAILURE;
+        }
         $this->components->info('Compiled Lyn components cleared successfully.');
         return self::SUCCESS;
     }

@@ -1,6 +1,7 @@
 # CLI & Scaffolding (`lyn`)
 
-Every command works against a Lyn project (`lyn.json` in the current directory or passed as `[target]`) or a single `.lyn` file. Both `--flag=value` and `--flag value` styles are supported.
+Every command works against a Lyn project (`lyn.json` in the current directory or passed as `[target]`) or a single `.lyn` file. Both `--flag=value` and `--flag value` styles are supported. An unknown command or option is refused, and so is a command
+in a folder without an app (no `lyn.json` there or above).
 
 ## Command Reference
 
@@ -17,20 +18,21 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | `lyn queue:work [target] [--queue default] [--stop-when-empty]` | Run a durable background job worker |
 | `lyn queue:status [target]` | Show pending, delayed, reserved, and failed job counts |
 | `lyn queue:failed [target]` | List dead-lettered failed jobs |
-| `lyn queue:retry [id\|--all]` | Re-queue a failed job or all failed jobs |
+| `lyn queue:retry <id\|all>` | Re-queue a failed job or all failed jobs |
 | `lyn schedule:list [target]` | List scheduled cron tasks and their next run time |
 | `lyn schedule:run [target]` | Execute all due scheduled tasks once (invoke from system cron every minute) |
 | `lyn schedule:work [target]` | Run the scheduled task loop continuously in the foreground |
 | `lyn split:plan [target] [--port 8080] [--replicas 1]` | Generate worker commands & `LYN_SPLIT_SERVICES` env for production microservices |
 | `lyn lsp [target]` | Start the built-in stdio Language Server Protocol (LSP 3.17) server for Neovim, Zed, Helix, PhpStorm, and VS Code |
-| `lyn make <Folder/Name> [target] [--island]` | Generate a new `.lyn` component |
+| `lyn make:page <Folder/Name> [target]` | Generate a page: `make:page Reports/Monthly` is `/reports/monthly` |
+| `lyn make:component <Folder/Name> [target] [--island]` | Generate a component in the components folder (`lyn make` counts from the first source folder) |
 | `lyn make:model <Name> [target] [--migration]` | Generate an ActiveRecord ORM model (and optional migration) |
-| `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList). Columns that hold secrets (`password_hash`, `remember_token`) or decide who may do what (`role`, `is_admin`) are left out, unless `--fields` names them |
-| `lyn make:migration <name> [target]` | Create a timestamped migration file |
-| `lyn ui:list \| ui:add \| ui:export \| ui:install` | Manage built-in & shareable `.lyn` UI components |
-| `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze production cache, or wipe `.lyn-cache` |
+| `lyn make:crud <Model> [target] [--fields=name:string,...] [--virtual] [--public] [--force]` | Generate a full-stack CRUD page (DataTable or VirtualList), and the migration when there is no table yet. The page asks for a sign-in (`--auth` says the same); `--public` opens it to everybody. For the users table it is for accounts with the role `admin`. Types: string, text, int, integer, float, number, bool, boolean, email; `:nullable` after one makes it optional. Columns that hold secrets (`password_hash`, `remember_token`) or decide who may do what (`role`, `is_admin`) are left out, unless `--fields` names them |
+| `lyn make:migration <name> [target]` | Create a migration file. Its name begins with the time in UTC, or a second after the newest one there, so migrations run in the order in which they were made |
+| `lyn ui:list \| ui:add <Name>\|--all \| ui:export \| ui:install` | Manage built-in & shareable `.lyn` UI components |
+| `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze the production cache, or delete the compiled files. When the cache folder holds something of the app (`"cache": "."` or `"ui"`), `clear` deletes nothing and exits with 1 |
 | `lyn compile <file.lyn> [--out-php=...] [--out-js=...]` | Inspect compiled PHP and JS for a single `.lyn` file |
-| `lyn build [target] [--out dist]` | Static HTML + JS export (no PHP server) |
+| `lyn build [target] [--out dist] [--root=App]` | One component as static HTML + JS (no PHP server). An app with pages is deployed with `lyn cache` and `lyn migrate`, see below |
 | `lyn hmr [install]` | Check or install the `lyn-hmr` push hot-reload binary |
 
 ---
@@ -45,17 +47,20 @@ vendor/bin/lyn new my-app && cd my-app && composer install && vendor/bin/lyn ser
 vendor/bin/lyn new . && vendor/bin/lyn serve
 ```
 
+No account is made in advance: sign up at `/register`. `lyn new` goes into a new or empty folder, or one with only what
+Composer and Git put there.
+
 ```bash
-# Default full-stack app (SQLite, migrations, Auth, Validation, Dashboard, Lyn Studio)
+# Default full-stack app (SQLite, migrations, sign-up and sign-in, Validation, Dashboard, Lyn Studio)
 vendor/bin/lyn new my-app
 
 # Ultra-lean static/interactive site (0 DB, minimal footprint)
 vendor/bin/lyn new my-site --minimal
 
-# JSON REST API starter (health check, rate limiting, auth, CRUD endpoints)
+# JSON REST API starter (health check, rate limiting, CRUD endpoints: /api/items, open to everybody until you guard them)
 vendor/bin/lyn new my-api --api
 
-# SaaS starter (multi-page layout, billing/settings skeleton, auth guards, migrations)
+# SaaS starter (the default app with /projects, of which everybody sees their own, and /settings)
 vendor/bin/lyn new my-saas --saas
 ```
 
@@ -92,13 +97,17 @@ vendor/bin/lyn serve --service billing --port 8081
 
 ```bash
 # Create an interactive island component
-vendor/bin/lyn make components/SearchBar --island
+vendor/bin/lyn make:component SearchBar --island
+
+# Create a page, /reports/monthly
+vendor/bin/lyn make:page Reports/Monthly
 
 # Create a Model + matching migration
 vendor/bin/lyn make:model Invoice --migration
 
-# Generate a full-stack CRUD page with auth guard and virtualized scrolling
-vendor/bin/lyn make:crud Task --fields="title:string,priority:int,done:bool" --virtual --auth
+# Generate a full-stack CRUD page with its migration, for signed-in people and with virtualized scrolling
+vendor/bin/lyn make:crud Task --fields="title:string,priority:int,done:bool" --virtual
+vendor/bin/lyn migrate
 
 # Install built-in UI components or share custom bundles
 vendor/bin/lyn ui:list
@@ -147,7 +156,11 @@ vendor/bin/lyn cache
 vendor/bin/lyn migrate
 ```
 
-An app made by `lyn new` runs its migrations by itself while you develop. In production it leaves them to this step, and
-opens the database at the first query: a page that asks nothing of the database doesn't wait for it.
+An app made by `lyn new` runs its migrations by itself when it is served while you develop; a command such as `migrate:status`
+or `migrate:rollback` only does what it says. In production the app leaves them to this step, and opens the database at the first query: a page that asks nothing of the database doesn't wait for it.
+
+An app that runs from the cache of `lyn cache` is in production unless `APP_ENV` (or `LYN_ENV`) says something else, so it
+shows no exception to visitors when `.env` was left out. Set `APP_KEY` there too: without one of 32 bytes or more, production
+refuses to sign tokens and links.
 
 > Note: `lyn build` produces a static HTML/JS bundle with no PHP backend. If any event handler calls a server function, `build` prints a warning because RPC calls require a running PHP endpoint.

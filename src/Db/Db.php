@@ -120,7 +120,11 @@ final class Db
             if (self::$openWithin !== null && preg_match('/^(?:mysql|pgsql):/i', $dsnOrPdo) === 1) {
                 $defaults[PDO::ATTR_TIMEOUT] = self::$openWithin; // (for SQLite it is how long to wait for a lock)
             }
-            $pdo = new PDO($dsnOrPdo, $username, $password, $options + $defaults);
+            try {
+                $pdo = new PDO($dsnOrPdo, $username, $password, $options + $defaults);
+            } catch (\PDOException $e) {
+                throw self::missingDriver($dsnOrPdo, $e) ?? $e;
+            }
         }
 
         $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
@@ -140,6 +144,18 @@ final class Db
         self::$txDepth[$name] = 0;
         unset(self::$afterCommit[$name], self::$beforeCommit[$name]);
         return $pdo;
+    }
+
+    /** "could not find driver" with the name of what is missing and the way to get it, or null for another error. */
+    private static function missingDriver(string $dsn, \PDOException $e): ?\PDOException
+    {
+        $driver = strtolower((string) strstr($dsn, ':', true));
+        $packages = ['sqlite' => 'php-sqlite3', 'mysql' => 'php-mysql', 'pgsql' => 'php-pgsql'];
+        if (!isset($packages[$driver]) || in_array($driver, PDO::getAvailableDrivers(), true)) {
+            return null;
+        }
+        return new \PDOException("This PHP has no pdo_{$driver}, the extension for the app's database."
+            . " Ubuntu and Debian: sudo apt install {$packages[$driver]} (Homebrew's PHP has it); then start the app again", 0, $e);
     }
 
     /**

@@ -71,9 +71,6 @@ final class Auth
 
     private static ?TokenRevocations $revocations = null;
 
-    /** A hash of a random password made with hash(), so a login for an unknown user costs what a real one does */
-    private static ?string $dummyHash = null;
-
     /** The `typ` of tokens issueToken() makes and verifyToken() accepts when no type is given */
     public const TOKEN_GENERIC = 'token';
 
@@ -215,10 +212,9 @@ final class Auth
 
         $user = $query->first();
         if ($user === null || !isset($user[self::$passwordColumn]) || !is_string($user[self::$passwordColumn])) {
-            // Verify against a hash made the way real ones are (same algorithm and cost), so an unknown email
-            // takes as long as a wrong password and the response time doesn't tell which accounts exist
-            self::$dummyHash ??= self::hash(bin2hex(random_bytes(16)));
-            password_verify($password, self::$dummyHash);
+            // Hashing costs what verifying does (same algorithm and cost), so an unknown email takes as long as a wrong
+            // password and the response time doesn't tell which accounts exist
+            self::hash($password);
             return false;
         }
 

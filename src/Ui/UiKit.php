@@ -229,11 +229,11 @@ final class UiKit
 
     /**
      * Writes an installed component, never through a symbolic link: that would change a file outside the folder the
-     * component goes to, even a link to a file that doesn't exist yet.
+     * component goes to, even a link to a file that doesn't exist yet. A $private file is its owner's only (0600).
      *
      * @internal
      */
-    public static function writeNew(string $path, string $contents, bool $overwrite, string $hint, string $what = 'Component'): void
+    public static function writeNew(string $path, string $contents, bool $overwrite, string $hint, string $what = 'Component', bool $private = false): void
     {
         if (is_link($path)) {
             throw new RuntimeException("{$path} is a symbolic link; not writing through it");
@@ -243,7 +243,11 @@ final class UiKit
             throw new RuntimeException("Cannot create {$dir}");
         }
         // 'x' creates the file or fails: of two installs at once, one writes it and the other says it exists
+        $mask = $private ? umask(0077) : null;
         $file = @fopen($path, $overwrite ? 'w' : 'x');
+        if ($mask !== null) {
+            umask($mask);
+        }
         if ($file === false && !$overwrite && file_exists($path)) {
             throw new RuntimeException("{$what} already exists: {$path} ({$hint})");
         }

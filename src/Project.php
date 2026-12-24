@@ -93,9 +93,9 @@ final class Project implements SymbolSource
      *        swap it in, keeping shared layouts alive; 'ssr': every link loads a whole page
      * @param string|null $bootstrap a PHP file every entry point runs before handling requests (lyn serve,
      *        public/index.php through App, Laravel): Context::define(), ServerRegistry::configure(), sessions
-     * @param array{name?: string, components?: string, public?: string, database?: string, migrations?: string, port?: int, problems?: array<string, list<string>>} $settings
-     *        the other keys of the standard project format (docs/project-structure.md), paths absolute; problems: what
-     *        is wrong in it, by file name
+     * @param array{name?: string, components?: string, public?: string, database?: string, migrations?: string, port?: int, cache?: string, problems?: array<string, list<string>>} $settings
+     *        the other keys of the standard project format (docs/project-structure.md), paths absolute; cache: as it is
+     *        written there; problems: what is wrong in it, by file name
      */
     public function __construct(
         string|array $sources,
@@ -211,6 +211,7 @@ final class Project implements SymbolSource
             $settings['port'] = (int) $settings['port'];
         }
         $settings = array_filter($settings, static fn (mixed $v): bool => $v !== null);
+        $settings['cache'] = $cache;
         $cache = self::absolute($root, $cache);
         if ($problems !== []) {
             $settings['problems'] = [basename($configPath) => $problems];
@@ -552,7 +553,8 @@ final class Project implements SymbolSource
      */
     public function freeze(): array
     {
-        $this->clear();
+        CacheFolder::empty($this->cacheDir);
+        $this->forget();
         $this->ensureDir($this->cacheDir . '/compiled');
         $this->update($this->emptyManifest(), false);
         $problems = $this->problems();
@@ -564,14 +566,38 @@ final class Project implements SymbolSource
         return $problems;
     }
 
-    /** Deletes the cache. */
+    /**
+     * Deletes the compiled files.
+     *
+     * @throws RuntimeException when the cache folder holds something of the app (nothing is deleted then), or when a
+     *         file can't be deleted
+     */
     public function clear(): void
     {
-        foreach (glob($this->cacheDir . '/compiled/*.php') ?: [] as $file) {
-            @unlink($file);
+        $written = 'lyn.json\'s "cache" is ' . strtr($this->settings['cache'] ?? $this->cacheDir, "\r\n", '  ');
+        $held = CacheFolder::holds($this->cacheDir, $this->basePath, [
+            ...array_keys($this->sources), $this->pages === false ? null : $this->pages, $this->settings['components'] ?? null,
+            $this->settings['public'] ?? $this->basePath . '/public', $this->migrationsDir(), $this->databasePath(),
+            ...array_map(fn (string $name): string => $this->basePath . '/' . $name, ['app', 'storage', 'lyn.json', '.git']),
+        ]);
+        if ($held !== null) {
+            $base = $this->basePath . '/';
+            $held = $held === '' ? 'the app itself' : 'the app\'s ' . strtr(str_starts_with($held, $base) ? substr($held, strlen($base)) : $held, "\r\n", '  ');
+            throw new RuntimeException("{$written}, which holds {$held}: nothing was deleted");
         }
-        @unlink($this->cacheDir . '/manifest.php');
-        @unlink($this->cacheDir . '/runtime-bundle.php');
+        if (file_exists($this->cacheDir) && !is_dir($this->cacheDir)) {
+            throw new RuntimeException("{$written}, which isn't a folder: nothing was deleted");
+        }
+        $stuck = CacheFolder::empty($this->cacheDir);
+        $this->forget();
+        if ($stuck !== []) {
+            throw new RuntimeException('Couldn\'t delete ' . strtr(implode(', ', $stuck), "\r\n", '  '));
+        }
+    }
+
+    /** What was read from the cache. */
+    private function forget(): void
+    {
         \Lyn\Runtime\BrowserRuntime::useFrozenCache(null);
         $this->manifest = null;
         $this->table = null;
@@ -1221,6 +1247,13 @@ final class Project implements SymbolSource
     public function name(): ?string
     {
         return $this->settings['name'] ?? null;
+    }
+
+    /** What a page without a title of its own is called: "name" in lyn.json, else APP_NAME, else the app's folder. */
+    public function title(): string
+    {
+        $name = $this->name() ?? trim((string) (\Lyn\Config\Env::get('APP_NAME') ?? ''));
+        return $name !== '' ? $name : basename($this->basePath);
     }
 
     /** The extension of the source files the generators write ("extension" in lyn.json): "lyn" or "lphp". Both are read. */
@@ -1927,6 +1960,7 @@ final class Project implements SymbolSource
         $manifest['serverFnMap'] = $serverFnMap;
 
         $this->ensureDir($this->cacheDir);
+        CacheFolder::claim($this->cacheDir . '/manifest.php');
         $this->writeAtomic($this->cacheDir . '/manifest.php', "<?php\n\n// Generated by Lyn. Do not edit.\nreturn " . var_export($manifest, true) . ";\n");
         $this->manifest = $manifest;
     }
@@ -1953,9 +1987,20 @@ final class Project implements SymbolSource
 
     private function ensureDir(string $dir): void
     {
+        $new = !is_dir($this->cacheDir);
         if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
             throw new RuntimeException("Cannot create the Lyn cache directory {$dir}");
         }
+        // Only in a folder that Lyn made: "cache" in lyn.json can name one of the app's
+        if ($new && basename($this->cacheDir) !== '' && is_dir($this->cacheDir)) {
+            @file_put_contents($this->cacheDir . '/.gitignore', "*\n");
+        }
+    }
+
+    /** Whether `lyn cache` froze the cache on the disk, read without bringing anything up to date. */
+    public function wasFrozen(): bool
+    {
+        return (bool) (($this->manifest ?? $this->readManifest())['frozen'] ?? false);
     }
 
     private static function compiledName(string $displayPath, string $path): string

@@ -13,7 +13,7 @@ source folder has a PHP namespace (`App\Ui`).
 my-app/
 ├── lyn.json              the project's settings (below)
 ├── .env                  APP_ENV, APP_KEY (random), APP_NAME, DB settings; never committed
-├── .gitignore            .env, the cache, database/*.sqlite
+├── .gitignore            .env, the cache, vendor/, dist/, build/, *.sqlite
 ├── ui/
 │   ├── pages/            pages: ui/pages/Index.lyn is /, ui/pages/Layout.lyn wraps them
 │   └── components/       components the pages use
@@ -79,7 +79,7 @@ doesn't know are ignored.
 | `components` | The components folder: where `lyn ui:add`, Studio's UI kit and the generators put components | `components` (or `Components`) in the first source folder |
 | `extension` | What the generators name source files: `"lyn"` or `"lphp"`. Files of both are always read | `"lyn"` |
 | `public` | Static files, served as they are (never dotfiles) | `public/` if it exists |
-| `cache` | Compiled files and the cache's data | `.lyn-cache` |
+| `cache` | Compiled files and the cache's data. Give it a folder of its own: `lyn clear` deletes nothing in one that holds something of the app (`.`, `ui`, `public`) | `.lyn-cache` |
 | `navigation` | `"spa"`: links load the next page in the background and keep shared layouts alive; `"mpa"`: every link loads a whole page | `"spa"` |
 | `bootstrap` | The code every entry point runs first: `.env`, the database, auth, context | none |
 | `database` | The default SQLite database: used when the bootstrap connects no database. Opened on the first query | none |
@@ -124,7 +124,7 @@ them:
 
 | Preset | ui/pages | ui/components | Other |
 | --- | --- | --- | --- |
-| default | Index, Login, Dashboard | Counter | users migration, auth in the bootstrap |
+| default | Index, Login, Register, Dashboard | Counter | users migration, auth in the bootstrap |
 | `--minimal` | Layout, Index | Counter | no database code (`database` still works) |
 | `--api` | (empty) | (empty) | `ui/api/` endpoints, items migration |
 | `--saas` | default + Projects, Settings | Counter | projects migration, `app/Models/ProjectRecord.php` |
@@ -133,7 +133,7 @@ The app's name comes from its folder: `lyn new my-shop` names it "My Shop" in `l
 
 ## Upgrading an existing project
 
-Look at four things:
+Look at these things:
 
 - **`APP_ENV` (or `LYN_ENV`)**: a name Lyn doesn't know counts as production, with a line in the error log. It counted as
   development. If you develop with a name of your own, such as `docker`, write `local`; `$app->hot()` and `$app->studio()`
@@ -144,6 +144,14 @@ Look at four things:
   `->select('id', 'name', 'email')` with the columns of the page to its three queries.
   A page made now also keeps ids and other whole numbers beyond 9007199254740991 (2^53 − 1): JavaScript rounds them, so
   *Delete* in an older page could remove the row next to it. Make the page again if your ids are that long (snowflake ids).
+- **`/projects` of an app made with `--saas`** (v0.14.0 and before) let anyone read and add projects, also signed out. Give
+  the page and `addProject()` an `#[Auth]`, begin `fetchProjects()` with `Auth::authorize();`, and keep whose project it is:
+  a `user_id` column, set from `Auth::id()` and asked for in the query, as `lyn new --saas` writes it now.
+- **`lyn make:crud` asks for a sign-in** unless you give `--public`, and a page for the users table is for admins. Pages that
+  are there already stay as they are: look at those made without `--auth`, which everybody can open and change.
+- **Commands don't run the bootstrap's migrations**: `lyn migrate` does, and the app when it is served.
+- **A frozen cache means production** (`lyn cache`) when neither `APP_ENV` nor `LYN_ENV` is set.
+- **An unknown option is refused** where it was ignored, so a script with a misspelled one stops.
 - **`<meta name="lyn-permissions">`** is only in pages whose browser code asks for a permission (`isAllowed()` or
   `permission=""` in something that changes). It was in every page, which opened the database for it. A script of your own
   that reads it needs such a component on the page.

@@ -141,8 +141,8 @@ final class CliTest
 
         [$code, $out, $err] = self::lyn('frobnicate');
         Assert::same(1, $code, 'an unknown command fails');
-        Assert::same("Unknown command: frobnicate\n\n", $err);
-        Assert::contains('Usage:', $out, 'and shows the help');
+        Assert::same(1, preg_match('/\AUnknown command: frobnicate\. There are: new, serve, .*, help\. See `lyn help`\.\n\z/', $err), $err);
+        Assert::same('', $out, 'without 90 lines of help below it');
     }
 
     private function testCompile(): void
@@ -405,7 +405,7 @@ final class CliTest
         chdir($outside);
         [$code, , $err] = self::lyn('list');
         Assert::same(1, $code, 'no target and no lyn.json here');
-        Assert::same("[lyn] Error: No lyn.json found here or above. Pass a directory, a lyn.json or a .lyn file\n", $err);
+        Assert::same('[lyn] Error: There is no lyn.json in ' . str_replace('/', DIRECTORY_SEPARATOR, (string) getcwd()) . " or above: lyn new my-app makes an app\n", $err);
 
         chdir($site . '/ui');
         Assert::same(0, self::lyn('list')[0], 'no target: the lyn.json here or above');

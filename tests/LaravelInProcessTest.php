@@ -431,6 +431,13 @@ final class LaravelInProcessTest
         require $routesFile;
         Assert::same(['post', 'get', 'get'], array_column(Route::$added, 0));
 
+        // In development the address of a page that doesn't compile shows why, not Laravel's plain "Not Found"
+        $app->singleton(Project::class, fn () => $broken);
+        Route::$added = [];
+        require $routesFile;
+        Assert::same(\Lyn\Laravel\LynServiceProvider::hmrEnabled(), in_array('fallback', array_column(Route::$added, 0), true));
+        $app->singleton(Project::class, fn () => new Project(["{$this->base}/gone" => 'Gone\\Ui'], "{$this->base}/storage/gone", $this->base));
+
         $app->console = false;
         Assert::throws(static function () use ($routesFile): void {
             require $routesFile;
@@ -466,6 +473,9 @@ final class LaravelInProcessTest
 
         Assert::same([0, '', ['info: Lyn components cached successfully.'], []], $this->artisan(Console\CacheCommand::class, [], [], $project));
         Assert::same([0, '', ['info: Compiled Lyn components cleared successfully.'], []], $this->artisan(Console\ClearCommand::class, [], [], $project));
+        $inItself = new Project($project->sources(), $project->basePath(), $project->basePath());
+        [$code, , $lines] = $this->artisan(Console\ClearCommand::class, [], [], $inItself);
+        Assert::same([1, true], [$code, str_ends_with((string) end($lines), ', which holds the app itself: nothing was deleted')], (string) end($lines));
 
         $app['config']->set('lyn.sources', ["{$this->base}/made" => 'LarMade\\Ui']);
         [$code, , $lines] = $this->artisan(Console\MakeComponentCommand::class, ['island' => true], ['name' => 'Cart/LineItem']);

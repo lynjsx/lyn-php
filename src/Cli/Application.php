@@ -15,13 +15,59 @@ use Throwable;
 
 final class Application
 {
+    /** Every command and the options it takes; null: its own business (an editor starts lsp with options of its own) */
+    private const COMMANDS = [
+        'new' => ['minimal', 'api', 'saas', 'preset', 'ext'],
+        'serve' => ['host', 'port', 'root', 'title', 'no-hot', 'poll', 'split', 'replicas', 'worker-ports', 'service'],
+        'check' => ['format'],
+        'list' => ['json'],
+        'build' => ['out', 'root', 'title'],
+        'cache' => [],
+        'clear' => [],
+        'compile' => ['out-php', 'out-js'],
+        'migrate' => ['dir'],
+        'migrate:rollback' => ['dir', 'steps'],
+        'migrate:status' => ['dir'],
+        'make:page' => [],
+        'make:component' => ['island'],
+        'make' => ['island'],
+        'make:migration' => ['dir'],
+        'make:model' => ['migration', 'm', 'dir'],
+        'make:crud' => ['fields', 'virtual', 'auth', 'public', 'force'],
+        'ui:list' => [],
+        'ui:add' => ['all', 'force'],
+        'ui:export' => ['out', 'name', 'version', 'author', 'description', 'tags'],
+        'ui:install' => ['force'],
+        'schedule:list' => [],
+        'schedule:run' => ['studio'],
+        'schedule:work' => ['once'],
+        'queue:work' => ['queue', 'sleep', 'lease', 'once', 'stop-when-empty', 'max-jobs'],
+        'queue:status' => [],
+        'queue:failed' => [],
+        'queue:retry' => ['all'],
+        'split:plan' => ['host', 'port', 'replicas'],
+        'service:keygen' => [],
+        'hmr' => ['release', 'to', 'os', 'arch'],
+        'lsp' => null,
+        'version' => [],
+        'help' => null,
+    ];
+
+    /** Options of a command that isn't for everybody to use */
+    private const INTERNAL_OPTIONS = ['studio'];
+
     public function run(array $argv): int
     {
         $args = array_slice($argv, 1);
         $command = $args[0] ?? 'help';
+        $command = ['--help' => 'help', '-h' => 'help', '--version' => 'version', '-V' => 'version'][$command] ?? $command;
         $rest = array_slice($args, 1);
+        if ($command !== 'lsp' && array_intersect($rest, ['--help', '-h']) !== []) {
+            $command = 'help';
+        }
 
         try {
+            $this->refuseUnknownOptions($command, $rest);
             return match ($command) {
                 'new' => $this->handleNew($rest),
                 'compile' => $this->handleCompile($rest),
@@ -32,6 +78,8 @@ final class Application
                 'cache' => $this->handleCache($rest),
                 'clear' => $this->handleClear($rest),
                 'make' => $this->handleMake($rest),
+                'make:component' => $this->handleMake($rest, true),
+                'make:page' => $this->handleMakePage($rest),
                 'make:model' => $this->handleMakeModel($rest),
                 'make:crud' => $this->handleMakeCrud($rest),
                 'make:migration' => $this->handleMakeMigration($rest),
@@ -53,8 +101,8 @@ final class Application
                 'service:keygen' => $this->handleServiceKeygen($rest),
                 'lsp' => $this->handleLsp($rest),
                 'hmr' => $this->handleHmr($rest),
-                'help', '--help', '-h' => $this->handleHelp(),
-                'version', '--version', '-V' => $this->handleVersion(),
+                'help' => $this->handleHelp(),
+                'version' => $this->handleVersion(),
                 default => $this->handleUnknown($command),
             };
         } catch (CompileError $e) {
@@ -63,6 +111,24 @@ final class Application
         } catch (Throwable $e) {
             fwrite(STDERR, "[lyn] Error: {$e->getMessage()}\n");
             return 1;
+        }
+    }
+
+    /** A misspelled option would leave out what was asked for, and nothing would say so. */
+    private function refuseUnknownOptions(string $command, array $args): void
+    {
+        $known = self::COMMANDS[$command] ?? null;
+        if ($known === null) {
+            return;
+        }
+        [, $flags] = $this->parseArgs($args);
+        foreach (array_keys($flags) as $flag) {
+            if (!in_array((string) $flag, $known, true)) {
+                $dash = static fn (string $name): string => (strlen($name) === 1 ? '-' : '--') . $name;
+                $shown = array_map($dash, array_values(array_diff($known, self::INTERNAL_OPTIONS)));
+                throw new RuntimeException('Unknown option ' . $dash((string) $flag) . " for `lyn {$command}`. "
+                    . ($shown === [] ? 'It takes none' : 'It takes ' . implode(', ', $shown)) . '; see `lyn help`');
+            }
         }
     }
 
@@ -119,7 +185,16 @@ final class Application
 
         $outDir = $flags['out'] ?? 'dist';
         $root = $flags['root'] ?? 'App';
-        $title = $flags['title'] ?? 'Lyn App';
+        $title = $flags['title'] ?? $project?->title() ?? 'Lyn App';
+        if ($project !== null && !isset($flags['root'])) {
+            $project->refresh();
+            $names = array_map(static fn (string $fqn): string => substr((string) strrchr('\\' . $fqn, '\\'), 1), array_keys($project->components()));
+            if (!in_array('App', $names, true)) {
+                fwrite(STDERR, "`lyn build` writes one component as static files (lyn build --root=Counter), and there is none named App here.\n"
+                    . "An app with pages needs PHP and no build. On the server: composer install --no-dev, vendor/bin/lyn cache, vendor/bin/lyn migrate, and serve public/.\n");
+                return 1;
+            }
+        }
 
         $artifacts = Lyn::build(
             sourcePath: $project ?? $file,
@@ -204,25 +279,91 @@ final class Application
     {
         [$positional] = $this->parseArgs($args);
         [$project] = $this->open($positional[0] ?? null, preferProject: true, requireProject: true);
-        $project->clear();
+        try {
+            $project->clear();
+        } catch (RuntimeException $e) {
+            fwrite(STDERR, $e->getMessage() . "\n");
+            return 1;
+        }
         echo "Cleared {$project->cacheDir()}.\n";
         return 0;
     }
 
-    private function handleMake(array $args): int
+    /** `make` counts folders from the first source folder, `make:component` from the components folder. */
+    private function handleMake(array $args, bool $inComponents = false): int
     {
         [$positional, $flags] = $this->parseArgs($args);
         $name = $positional[0] ?? null;
         if ($name === null) {
-            fwrite(STDERR, "Usage: lyn make <Folder/ComponentName> [target] [--island]\n");
+            fwrite(STDERR, "Usage: lyn " . ($inComponents ? 'make:component' : 'make') . " <Folder/ComponentName> [target] [--island]\n");
             return 1;
         }
         [$project] = $this->open($positional[1] ?? null, preferProject: true, requireProject: true);
         $sources = $project->sources();
         $dir = array_key_first($sources);
-        $path = Scaffold::component($name, $dir, $sources[$dir], isset($flags['island']), $project->extension());
+        $namespace = $sources[$dir];
+        if ($inComponents) {
+            [$dir, $namespace] = $project->componentsTarget();
+            $name = (string) preg_replace('~^[/\\\\]*components[/\\\\]+~i', '', $name);
+        }
+        $path = Scaffold::component($name, $dir, $namespace, isset($flags['island']), $project->extension());
         echo 'Created ' . $project->display($path) . "\n";
         return 0;
+    }
+
+    private function handleMakePage(array $args): int
+    {
+        [$positional] = $this->parseArgs($args);
+        $name = $positional[0] ?? null;
+        if ($name === null) {
+            fwrite(STDERR, "Usage: lyn make:page <Folder/PageName> [target]\n");
+            return 1;
+        }
+        [$project] = $this->openApp($positional[1] ?? null);
+        [$pagesDir, $namespace] = $project->pagesTarget();
+        $path = Scaffold::component($name, $pagesDir, $namespace, false, $project->extension(), page: true);
+        $project->refresh();
+        echo 'Created ' . $project->display($path) . "\n";
+        $url = $this->urlOf($project, $path);
+        if ($url !== null) {
+            echo "Its address, once `" . $this->command($project) . " serve` runs: {$url}\n";
+        }
+        return 0;
+    }
+
+    /** Where `lyn serve` shows the page in that file, or null. */
+    private function urlOf(Project $project, string $path): ?string
+    {
+        $route = $project->routes()->forComponent($project->namespaceOf(dirname($path)) . '\\' . SourceFile::name($path));
+        return $route === null ? null : 'http://127.0.0.1:' . ($project->port() ?? 8080) . $route->path;
+    }
+
+    /**
+     * The lyn command as it can be typed in the current folder: vendor/bin/lyn, or `lyn` when that name on the PATH is
+     * this program, or else its whole path.
+     */
+    private function command(?Project $project = null): string
+    {
+        $self = dirname(__DIR__, 2) . '/bin/lyn';
+        if ($project !== null && is_file('vendor/bin/lyn')) {
+            return 'vendor/bin/lyn';
+        }
+        foreach (explode(PATH_SEPARATOR, (string) getenv('PATH')) as $dir) {
+            if ($dir !== '' && is_file($dir . '/lyn') && is_executable($dir . '/lyn')) {
+                return realpath($dir . '/lyn') === realpath($self) ? 'lyn' : self::quote($self);
+            }
+        }
+        return self::quote($self);
+    }
+
+    /** One word for a shell, quoted when it needs to be. */
+    private static function quote(string $word): string
+    {
+        if (preg_match('~^[A-Za-z0-9_./:@%+,-]+\z~', $word) === 1 && $word[0] !== '-') {
+            return $word;
+        }
+        $word = $word !== '' && $word[0] === '-' ? './' . $word : $word;
+        return PHP_OS_FAMILY === 'Windows' ? '"' . $word . '"' : "'" . str_replace("'", "'\\''", $word) . "'";
     }
 
     private function handleServe(array $args): int
@@ -230,7 +371,6 @@ final class Application
         [$positional, $flags] = $this->parseArgs($args);
         $host = $flags['host'] ?? '127.0.0.1';
         $rootComponent = $flags['root'] ?? 'App';
-        $title = $flags['title'] ?? 'Lyn Dev Server';
         $hot = !isset($flags['no-hot']);
         if ($hot && filter_var(trim($host, '[]'), FILTER_VALIDATE_IP) === false) {
             // Lyn Studio answers only to localhost and IP addresses unless told otherwise (against DNS
@@ -239,8 +379,10 @@ final class Application
             putenv(\Lyn\Dev\Studio::HOSTS_ENV . '=' . ltrim((is_string($studioHosts) ? $studioHosts : '') . ',' . $host, ','));
         }
 
-        $target = $positional[0] ?? (Project::findConfig((string) getcwd()) !== null ? null : 'examples/app.lyn');
+        // (in a checkout of Lyn itself: its first example)
+        $target = $positional[0] ?? (Project::findConfig((string) getcwd()) === null && is_file('examples/app.lyn') ? 'examples/app.lyn' : null);
         [$project, $file, $projectCode] = $this->open($target, preferProject: true);
+        $title = $flags['title'] ?? $project?->title() ?? 'Lyn Dev Server';
         // --port, else "port" in lyn.json, else 8080
         $port = $flags['port'] ?? (string) ($project?->port() ?? 8080);
         if (self::portIsTaken($host, $port)) {
@@ -618,7 +760,7 @@ PHP,
         if ($target === null) {
             $config = Project::findConfig((string) getcwd());
             if ($config === null) {
-                throw new RuntimeException('No lyn.json found here or above. Pass a directory, a lyn.json or a .lyn file');
+                throw self::noApp((string) getcwd());
             }
             return $this->openConfig($config);
         }
@@ -629,6 +771,9 @@ PHP,
             $dir = (string) \Lyn\Runtime\Path::real($target);
             if (is_file($dir . '/lyn.json')) {
                 return $this->openConfig($dir . '/lyn.json');
+            }
+            if (Project::findConfig($dir) === null && !self::holdsSource($dir)) {
+                throw self::noApp($dir);
             }
             $cache = \Lyn\Runtime\PrivateDir::temp('cache') . '/' . substr(sha1($dir), 0, 12);
             $project = new Project([$dir], $cache, (string) getcwd());
@@ -649,6 +794,51 @@ PHP,
             throw new RuntimeException("{$target} is a single file; this command works on a project (a directory or lyn.json)");
         }
         return [null, $target, ''];
+    }
+
+    private static function noApp(string $dir): RuntimeException
+    {
+        return new RuntimeException("There is no lyn.json in {$dir} or above: lyn new my-app makes an app");
+    }
+
+    /** Whether a folder has a .lyn or .lphp file somewhere: such a folder can be checked and served without a lyn.json. */
+    private static function holdsSource(string $dir): bool
+    {
+        $files = new \RecursiveIteratorIterator(
+            new \RecursiveCallbackFilterIterator(
+                new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+                static fn (\SplFileInfo $f): bool => !in_array($f->getFilename(), ['vendor', 'node_modules', '.git'], true),
+            ),
+            flags: \RecursiveIteratorIterator::CATCH_GET_CHILD,
+        );
+        foreach ($files as $file) {
+            if ($file->isFile() && SourceFile::is($file->getFilename())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * For a command about an app (its database, its generators): the lyn.json at or above the target, which must be there.
+     *
+     * @return array{0: Project, 1: null, 2: string}
+     */
+    private function openApp(?string $target): array
+    {
+        if ($target !== null && !file_exists($target)) {
+            throw new RuntimeException("Not found: {$target}");
+        }
+        $from = $target ?? (string) getcwd();
+        $config = $target !== null && is_file($target) && str_ends_with($target, '.json')
+            ? (string) \Lyn\Runtime\Path::real($target) : Project::findConfig($from);
+        return $this->openConfig($config ?? throw self::noApp((string) realpath(is_dir($from) ? $from : dirname($from))));
+    }
+
+    /** The app's bootstrap for a command. Its migrations wait: they are for `lyn migrate`, and for the app when it is served. */
+    private static function boot(Project $project): void
+    {
+        \Lyn\Db\Migrator::whileHeld($project->runBootstrap(...));
     }
 
     /** @return array{0: Project, 1: null, 2: string} */
@@ -729,8 +919,12 @@ PHP,
         foreach ($created as $rel) {
             echo "  + {$rel}\n";
         }
-        $cd = in_array(rtrim($dir, '/\\'), ['.', ''], true) ? '' : "  cd {$dir}\n";
-        echo "\nNext steps:\n{$cd}  composer install\n  vendor/bin/lyn serve\n  Open http://127.0.0.1:8080 and http://127.0.0.1:8080/_lyn/studio\n";
+        if ($preset !== 'minimal' && !extension_loaded('pdo_sqlite')) {
+            echo "\nThe app keeps its data in SQLite, and this PHP has no pdo_sqlite. Ubuntu and Debian: sudo apt install php-sqlite3\n";
+        }
+        $cd = in_array(rtrim($dir, '/\\'), ['.', ''], true) ? '' : '  cd ' . self::quote($dir) . "\n";
+        echo "\nNext steps:\n{$cd}  composer install\n  vendor/bin/lyn serve\n  Open http://127.0.0.1:8080" . ($preset === 'api' ? '/api/items' : '') . " and http://127.0.0.1:8080/_lyn/studio\n"
+            . ($preset === 'default' || $preset === 'saas' ? "  Make your account at http://127.0.0.1:8080/register\n" : '');
         return 0;
     }
 
@@ -742,15 +936,15 @@ PHP,
             fwrite(STDERR, "Usage: lyn make:model <Name> [target] [--migration] [--dir=app/Models]\n");
             return 1;
         }
-        [$project] = $this->open($positional[1] ?? null, preferProject: true);
-        $root = $project !== null ? $project->basePath() : \Lyn\Runtime\Path::slashes(getcwd() ?: '.');
+        [$project] = $this->openApp($positional[1] ?? null);
+        $root = $project->basePath();
         $modelsDir = $flags['dir'] ?? ($root . '/app/Models');
         $path = AppScaffold::createModel($name, $modelsDir);
         echo "Created model: {$path}\n";
 
         if (isset($flags['migration']) || isset($flags['m'])) {
             $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $name));
-            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project !== null ? $project->migrationsDir() : $root . '/database/migrations');
+            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project->migrationsDir());
             echo "Created migration: {$mig}\n";
         }
         return 0;
@@ -761,17 +955,15 @@ PHP,
         [$positional, $flags] = $this->parseArgs($args);
         $model = $positional[0] ?? null;
         if ($model === null) {
-            fwrite(STDERR, "Usage: lyn make:crud <Model> [target] [--fields=name:string,price:float] [--virtual] [--auth] [--force]\n");
+            fwrite(STDERR, "Usage: lyn make:crud <Model> [target] [--fields=name:string,price:float] [--virtual] [--public] [--force]\n");
             return 1;
         }
-        [$project] = $this->open($positional[1] ?? null, preferProject: true);
-        if ($project !== null) {
-            $project->runBootstrap();
-            [$pagesDir, $namespace] = $project->pagesTarget();
-        } else {
-            $pagesDir = \Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/ui/pages';
-            $namespace = 'App\\Ui\\Pages';
+        if (isset($flags['auth'], $flags['public'])) {
+            throw new RuntimeException('--public opens the page for everybody, --auth asks for a sign-in: give one of them');
         }
+        [$project] = $this->openApp($positional[1] ?? null);
+        self::boot($project);
+        [$pagesDir, $namespace] = $project->pagesTarget();
 
         $fields = isset($flags['fields']) ? UiScaffold::parseFields($flags['fields']) : null;
         $res = UiScaffold::generateCrud(
@@ -780,7 +972,8 @@ PHP,
             namespace: $namespace,
             fields: $fields,
             virtual: isset($flags['virtual']),
-            auth: isset($flags['auth']),
+            auth: !isset($flags['public']),
+            public: isset($flags['public']),
             overwrite: isset($flags['force']),
             project: $project,
         );
@@ -789,7 +982,35 @@ PHP,
         echo "  Component: {$res['component']}\n";
         echo "  Table:     {$res['table']}\n";
         echo "  Mode:      " . (isset($flags['virtual']) ? 'VirtualList' : 'Paginated DataTable') . "\n";
+        if ($res['migration'] !== null) {
+            echo '  Migration: ' . $project->display($res['migration']) . " (makes the table)\n";
+        }
+        $lyn = $this->command($project);
+        $at = 'http://127.0.0.1:' . ($project->port() ?? 8080);
+        $path = $project->routes()->forComponent($res['component'])?->path;
+        echo "\nNext steps:\n" . ($res['migrate'] ? "  {$lyn} migrate\n" : '') . "  {$lyn} serve\n"
+            . ($path !== null ? "  Open {$at}{$path}\n" : '') . "\n" . $this->whoMayOpen($project, $res['access'], $at);
         return 0;
+    }
+
+    /** Who may open a page of make:crud, and the way in. */
+    private function whoMayOpen(Project $project, string $access, string $at): string
+    {
+        if ($access === 'public') {
+            return "Everybody may open the page and change its rows, also signed out (--public).\n";
+        }
+        $who = $access === 'admin' ? 'Only an account with the role admin may open the page' : 'Whoever is signed in may open the page and change its rows';
+        $login = \Lyn\Auth::loginRedirect();
+        if ($project->routes()->match($login) === null) {
+            return "{$who}, and this app has no sign-in page yet ({$login}): make one, as in an app of `lyn new`, or make the page again with --public --force, open to everybody.\n";
+        }
+        $signUp = $project->routes()->match('/register') !== null ? ": sign up at {$at}/register" : ": sign in at {$at}{$login}";
+        if ($access !== 'admin') {
+            return $who . $signUp . ".\n";
+        }
+        $table = \Lyn\Auth::tableName();
+        return "{$who}{$signUp}, then give your account the role:\n"
+            . "  php -r 'require \"vendor/autoload.php\"; Lyn\\Project::fromConfigFile(\"lyn.json\")->runBootstrap(); echo Lyn\\Db\\Db::table(\"{$table}\")->where(\"email\", \$argv[1])->update([\"role\" => \"admin\"]), \" account changed\\n\";' you@example.com\n";
     }
 
     private function handleUiList(): int
@@ -808,12 +1029,21 @@ PHP,
     private function handleUiAdd(array $args): int
     {
         [$positional, $flags] = $this->parseArgs($args);
-        $name = $positional[0] ?? null;
-        if ($name === null) {
-            fwrite(STDERR, "Usage: lyn ui:add <Component> [target] [--force]\n");
+        $all = isset($flags['all']);
+        $name = $all ? null : $positional[0] ?? null;
+        if ($name === null && !$all) {
+            fwrite(STDERR, "Usage: lyn ui:add <Component>|--all [target] [--force]\n");
             return 1;
         }
-        [$destDir, $namespace, $project] = $this->componentsTarget($positional[1] ?? null);
+        [$destDir, $namespace, $project] = $this->componentsTarget($positional[$all ? 0 : 1] ?? null);
+        if ($name === null) {
+            foreach (array_keys(\Lyn\Ui\UiKit::catalog()) as $component) {
+                $there = !isset($flags['force']) && array_filter(SourceFile::EXTENSIONS, static fn (string $e): bool => is_file("{$destDir}/{$component}.{$e}")) !== [];
+                echo $there ? "Kept {$component}, which is there already (--force overwrites it)\n"
+                    : 'Added UI component: ' . \Lyn\Ui\UiKit::add($component, $destDir, $namespace, isset($flags['force']), $project?->extension() ?? SourceFile::EXTENSIONS[0]) . "\n";
+            }
+            return 0;
+        }
         $path = \Lyn\Ui\UiKit::add($name, $destDir, $namespace, overwrite: isset($flags['force']), extension: $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         echo "Added UI component: {$path} (namespace {$namespace})\n";
         return 0;
@@ -932,15 +1162,15 @@ PHP,
 
     private function openMigrator(?string $target, ?string $dir): \Lyn\Db\Migrator
     {
-        [$project] = $this->open($target, preferProject: true, requireProject: true);
-        $project->runBootstrap();
+        [$project] = $this->openApp($target);
+        self::boot($project);
         return new \Lyn\Db\Migrator($dir ?? $project->migrationsDir());
     }
 
     private function migrationsDir(?string $target): string
     {
-        [$project] = $this->open($target, preferProject: true);
-        return $project !== null ? $project->migrationsDir() : \Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/database/migrations';
+        [$project] = $this->openApp($target);
+        return $project->migrationsDir();
     }
 
     private function handleQueueWork(array $args): int
@@ -995,7 +1225,10 @@ PHP,
 
     private function handleQueueRetry(array $args): int
     {
-        [$positional] = $this->parseArgs($args);
+        [$positional, $flags] = $this->parseArgs($args);
+        if (isset($flags['all'])) {
+            array_unshift($positional, 'all');
+        }
         $what = $positional[0] ?? null;
         if ($what === null) {
             fwrite(STDERR, "Usage: lyn queue:retry <id|all> [target]\n");
@@ -1017,8 +1250,8 @@ PHP,
         if (\Lyn\Db\Db::hasConnection()) {
             return;
         }
-        [$project] = $this->open($target, preferProject: true, requireProject: true);
-        $project->runBootstrap();
+        [$project] = $this->openApp($target);
+        self::boot($project);
         \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
     }
 
@@ -1060,7 +1293,8 @@ Usage:
       Show the lyn-hmr binary in use, or download this machine's build (macOS, Linux, Windows).
 
   lyn build [target] [--out=dist] [--root=App] [--title="My App"]
-      Static HTML + JS output (index.html, app.js, lyn.js).
+      One component as static HTML + JS (index.html, app.js, lyn.js). An app with pages needs PHP: deploy it with
+      composer install --no-dev, lyn cache and lyn migrate.
 
   lyn cache [target]
       Compile everything for production and freeze the cache (sources are no longer checked).
@@ -1069,9 +1303,10 @@ Usage:
       Delete the compiled cache.
 
   lyn new <directory> [--minimal|--api|--saas] [--ext=lyn|lphp]
-      Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, and Lyn Studio);
+      Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, sign-up and sign-in, and Lyn Studio);
       --minimal: a static/interactive site without a database, --api: a JSON API (health check,
-      rate limits, auth, CRUD endpoints), --saas: layouts, auth guards, billing and settings pages.
+      rate limits, CRUD endpoints, open to everybody), --saas: the default app with projects (everybody sees
+      their own) and a settings page.
 
   lyn version (or --version)
       Show the version of Lyn.
@@ -1088,17 +1323,27 @@ Usage:
   lyn make:model <Name> [target] [--migration]
       Create a Lyn ORM Model in app/Models/ (and optionally its migration).
 
-  lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]
-      Generate a full-stack database CRUD page (Paginated DataTable or VirtualList) from a Model or --fields.
+  lyn make:crud <Model> [target] [--fields=name:string,price:float] [--virtual] [--public] [--force]
+      Generate a full-stack database CRUD page (Paginated DataTable or VirtualList) from a Model, a table or --fields,
+      and the migration when there is no table. It asks for a sign-in (--auth says the same); --public opens it to
+      everybody. A page for the users table is for admins.
 
-  lyn ui:list | ui:add <Component> | ui:export <file.lyn> | ui:install <bundle.lyn-ui.json>
+  lyn ui:list | ui:add <Component>|--all | ui:export <file.lyn> | ui:install <bundle.lyn-ui.json>
       Browse, add, export, and install shareable `.lyn` UI library components (DataTable, Pagination, VirtualList, CrudPanel).
 
   lyn make:migration <name> [target]
       Create a timestamped migration file in database/migrations/.
 
-  lyn make <Folder/Name> [target] [--island]
-      Create a component file in the first source directory, with the namespace its folder maps to.
+  lyn make:page <Folder/Name> [target]
+      Create a page in the pages folder: make:page Reports/Monthly is /reports/monthly.
+
+  lyn make:component <Folder/Name> [target] [--island]
+      Create a component file in the components folder, with the namespace its folder maps to. lyn make does it in
+      the first source directory.
+
+  lyn queue:work [target] [--queue=default] [--once] [--stop-when-empty]
+      Run background jobs. queue:status shows how many wait, queue:failed the failed ones, and
+      queue:retry <id|--all> puts them back.
 
   lyn schedule:list [target]
       List all scheduled cron tasks registered via Lyn\Schedule\Schedule.
@@ -1121,14 +1366,12 @@ TEXT;
 
     private function bootScheduleProject(?string $target): ?Project
     {
-        if ($target === null && \Lyn\Project::findConfig(getcwd() ?: '.') === null) {
-            return null;
+        if ($target === null && Project::findConfig((string) getcwd()) === null) {
+            return null; // tasks can be registered without an app's folder
         }
-        [$project] = $this->open($target, preferProject: true);
-        if ($project !== null) {
-            $project->runBootstrap();
-            \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
-        }
+        [$project] = $this->openApp($target);
+        self::boot($project);
+        \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
         return $project;
     }
 
@@ -1224,8 +1467,7 @@ TEXT;
 
     private function handleUnknown(string $command): int
     {
-        fwrite(STDERR, "Unknown command: {$command}\n\n");
-        $this->handleHelp();
+        fwrite(STDERR, "Unknown command: {$command}. There are: " . implode(', ', array_keys(self::COMMANDS)) . ". See `lyn help`.\n");
         return 1;
     }
 
@@ -1234,7 +1476,7 @@ TEXT;
      */
     /** Flags that accept a following space-separated value (`--port 8989` as well as `--port=8989`). */
     private const VALUE_FLAGS = [
-        'arch' => true, 'author' => true, 'description' => true, 'dir' => true,
+        'arch' => true, 'author' => true, 'description' => true, 'dir' => true, 'ext' => true,
         'fields' => true, 'format' => true, 'host' => true, 'lease' => true,
         'max-jobs' => true, 'name' => true, 'os' => true, 'out' => true,
         'out-js' => true, 'out-php' => true, 'port' => true, 'preset' => true,
@@ -1308,6 +1550,8 @@ TEXT;
                         $flags[$name] = '1';
                     }
                 }
+            } elseif (preg_match('/^-[A-Za-z]/', $arg) === 1) {
+                $flags[substr($arg, 1)] = '1';
             } else {
                 $positional[] = $arg;
             }
