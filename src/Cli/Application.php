@@ -407,7 +407,6 @@ final class Application
         }
         $server[] = $routerPath;
         // Waits so the router file is removed after Ctrl+C, and passes a SIGTERM on to the server
-        self::diag('php -S starts');
         $exitCode = HmrBinary::run($server);
         foreach ($splitChildren as $proc) {
             if (is_resource($proc)) {
@@ -1246,21 +1245,20 @@ TEXT;
     ];
 
     /** Whether another program listens there: said before anything starts, not after "running at" */
-    private static function diag(string $what): void { if (getenv('DIAG')) { fprintf(STDERR, "%.3f %s\n", microtime(true), $what); } } // TEMPORARY
     private static function portIsTaken(string $host, string $port): bool
     {
         if (!ctype_digit($port) || (int) $port < 1 || (int) $port > 65535) {
             return false; // the server says what is wrong with it
         }
-        if (getenv('DIAG') === 'connect') { return self::answers($host, $port); } // TEMPORARY
-        self::diag('check: opens');
-        $socket = @stream_socket_server("tcp://{$host}:{$port}", $code, $message);
-        self::diag('check: open');
+        if (PHP_OS_FAMILY === 'Windows') {
+            // It gives PHP a port that another program listens on as well, and one of the two gets the requests
+            return self::answers($host, $port);
+        }
+        // Without listening: a browser that waits for the server to come back would be let in here, and get no answer
+        $socket = @stream_socket_server("tcp://{$host}:{$port}", $code, $message, STREAM_SERVER_BIND);
         if ($socket !== false) {
             fclose($socket);
-            self::diag('check: closed');
-            // Windows gives PHP a port that another program listens on as well, and one of the two gets the requests
-            return PHP_OS_FAMILY === 'Windows' && self::answers($host, $port);
+            return false;
         }
         return in_array($code, [48, 98, 10048], true) || stripos($message, 'in use') !== false;
     }
