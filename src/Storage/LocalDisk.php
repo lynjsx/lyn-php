@@ -43,7 +43,7 @@ final class LocalDisk implements DiskInterface
             @unlink($tmp);
             return false;
         }
-        if (!@rename($tmp, $full)) {
+        if (!\Lyn\Runtime\Path::move($tmp, $full)) {
             @unlink($tmp);
             return false;
         }
@@ -89,8 +89,8 @@ final class LocalDisk implements DiskInterface
             return [];
         }
         $out = [];
-        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($baseDir, RecursiveDirectoryIterator::SKIP_DOTS));
-        $rootPrefix = $this->root . DIRECTORY_SEPARATOR;
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($baseDir, RecursiveDirectoryIterator::SKIP_DOTS | RecursiveDirectoryIterator::UNIX_PATHS));
+        $rootPrefix = $this->root . '/';
         foreach ($it as $file) {
             if ($file->isFile()) {
                 $abs = $file->getPathname();

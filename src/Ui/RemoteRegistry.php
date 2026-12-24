@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace Lyn\Ui;
 
 use Closure;
+use Lyn\Compiler\SourceFile;
 use Lyn\Project;
+use Lyn\Runtime\Path;
 use RuntimeException;
 
 /**
@@ -143,7 +145,7 @@ final class RemoteRegistry
                     $contributedAt = self::text($contrib['date'] ?? $entry['contributedAt'] ?? $entry['date'] ?? null);
 
                     $items[] = [
-                        'name' => self::text($entry['name'] ?? null, basename($file, str_ends_with($file, '.lyn-ui.json') ? '.lyn-ui.json' : '.lyn')),
+                        'name' => self::text($entry['name'] ?? null, str_ends_with($file, '.lyn-ui.json') ? basename($file, '.lyn-ui.json') : SourceFile::name($file)),
                         'version' => self::text($entry['version'] ?? null, '1.0.0'),
                         'description' => self::text($entry['description'] ?? null),
                         'category' => self::text($entry['category'] ?? null, 'General'),
@@ -271,7 +273,7 @@ final class RemoteRegistry
 
         foreach ($standalone as $file) {
             $isBundle = str_ends_with($file, '.lyn-ui.json');
-            $baseName = basename($file, $isBundle ? '.lyn-ui.json' : '.lyn');
+            $baseName = $isBundle ? basename($file, '.lyn-ui.json') : SourceFile::name($file);
             $dir = dirname($file);
             $category = ($dir === '.' || $dir === '') ? 'General' : ucfirst(basename($dir));
             $items[] = [
@@ -470,7 +472,7 @@ final class RemoteRegistry
     ): array {
         $file = ltrim($file, '/');
         if (!self::isAllowedComponentFile($file)) {
-            throw new RuntimeException("Only .lyn or .lyn-ui.json component files can be installed: '{$file}'");
+            throw new RuntimeException("Only .lyn, .lphp or .lyn-ui.json component files can be installed: '{$file}'");
         }
         if ($commit !== null && !self::isCommitSha($commit)) {
             throw new RuntimeException("Not a commit SHA: '{$commit}'");
@@ -479,7 +481,7 @@ final class RemoteRegistry
         if ($commit !== null) {
             $preview['branch'] = self::validateBranch($branch);
         }
-        $lockFile ??= self::projectRoot($destDir) . DIRECTORY_SEPARATOR . self::LOCK_FILE;
+        $lockFile ??= self::projectRoot($destDir) . '/' . self::LOCK_FILE;
         $lock = self::readLock($lockFile);
         foreach ($lock['components'] as $entry) {
             if (($entry['repo'] ?? null) === $preview['repo'] && ($entry['file'] ?? null) === $file
@@ -544,7 +546,7 @@ final class RemoteRegistry
         $base = dirname($lockFile);
         $problems = [];
         foreach (self::readLock($lockFile)['components'] as $rel => $entry) {
-            $path = $base . DIRECTORY_SEPARATOR . $rel;
+            $path = $base . '/' . $rel;
             if (!is_file($path)) {
                 $problems[$rel] = 'missing';
             } elseif (hash_file('sha256', $path) !== ($entry['sha256'] ?? null)) {
@@ -556,7 +558,7 @@ final class RemoteRegistry
 
     private static function installLyn(string $file, string $source, string $destDir, string $namespace, bool $overwrite, ?Project $project): string
     {
-        $name = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', basename($file, '.lyn')) ?? '');
+        $name = ucfirst(preg_replace('/[^A-Za-z0-9_]/', '', SourceFile::name($file)) ?? '');
         if ($name === '' || !ctype_alpha($name[0])) {
             throw new RuntimeException("Invalid component filename: '{$file}'");
         }
@@ -571,7 +573,7 @@ final class RemoteRegistry
         // Verify the remote component compiles cleanly before writing to disk
         UiKit::check($rewritten, $name, $destDir, $project);
 
-        $path = rtrim($destDir, '/\\') . DIRECTORY_SEPARATOR . $name . '.lyn';
+        $path = SourceFile::target($destDir, $name, $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         UiKit::writeNew($path, $rewritten, $overwrite, 'pass force to overwrite');
         return $path;
     }
@@ -606,8 +608,8 @@ final class RemoteRegistry
     /** The installed file's path relative to the lock file's folder, with / (the lock file is shared across OSes) */
     private static function lockKey(string $lockFile, string $path): string
     {
-        $base = rtrim(str_replace('\\', '/', (string) (realpath(dirname($lockFile)) ?: dirname($lockFile))), '/') . '/';
-        $full = str_replace('\\', '/', (string) (realpath($path) ?: $path));
+        $base = rtrim(Path::of(dirname($lockFile)), '/') . '/';
+        $full = Path::of($path);
         return str_starts_with($full, $base) ? substr($full, strlen($base)) : $full;
     }
 
@@ -674,7 +676,7 @@ final class RemoteRegistry
         if ($file === '' || str_starts_with($file, '/') || str_contains($file, '..') || str_contains($file, '\\')) {
             return false;
         }
-        return str_ends_with($file, '.lyn') || str_ends_with($file, '.lyn-ui.json');
+        return SourceFile::is($file) || str_ends_with($file, '.lyn-ui.json');
     }
 
     private static function isAllowedAssetFile(string $file): bool
@@ -682,7 +684,7 @@ final class RemoteRegistry
         if ($file === '' || str_starts_with($file, '/') || str_contains($file, '..') || str_contains($file, '\\')) {
             return false;
         }
-        return str_ends_with($file, '.lyn') || str_ends_with($file, '.lyn-ui.json') || str_ends_with($file, '.md');
+        return SourceFile::is($file) || str_ends_with($file, '.lyn-ui.json') || str_ends_with($file, '.md');
     }
 
     private static function isAllowedImageFile(string $file): bool

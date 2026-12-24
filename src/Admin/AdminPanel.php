@@ -13,6 +13,7 @@ use Lyn\Auth\Session;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Db\Schema;
+use Lyn\Dev\Mask;
 use Lyn\Dev\PortInfo;
 use Lyn\Http\Attributes;
 use Lyn\Http\JsonBody;
@@ -701,11 +702,11 @@ final class AdminPanel
         try {
             return $action();
         } catch (InvalidArgumentException $e) {
-            return Response::json(['ok' => false, 'error' => $e->getMessage()], 422);
+            return Response::json(['ok' => false, 'error' => Mask::message($e->getMessage())], 422);
         } catch (RpcError $e) {
-            return Response::json(['ok' => false, 'error' => $e->getMessage()], $e->status);
+            return Response::json(['ok' => false, 'error' => Mask::message($e->getMessage())], $e->status);
         } catch (Throwable $e) {
-            $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug()) ? $e->getMessage() : 'Internal Server Error';
+            $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug()) ? Mask::message($e->getMessage()) : 'Internal Server Error';
             return Response::json(['ok' => false, 'error' => $msg], 500);
         }
     }
@@ -717,14 +718,7 @@ final class AdminPanel
         }
         $this->project->refresh();
         $this->project->boot();
-        $dbAvailable = Db::hasConnection();
-        if ($dbAvailable && !Permissions::hasTables()) {
-            try {
-                Permissions::ensureTables();
-            } catch (Throwable) {
-                // Read-only DB or unavailable schema
-            }
-        }
+        $dbAvailable = Db::hasConnection(); // (the tables may be missing: the first change makes them, reading doesn't)
         $permissions = Permissions::discoverInProject($this->project);
         $roles = $dbAvailable ? Permissions::listRoles() : [];
         $groups = $dbAvailable ? Permissions::listUserGroups() : [];
@@ -794,9 +788,11 @@ final class AdminPanel
     /**
      * @param list<int> $roleIds
      * @return list<string>
+     * @throws InvalidArgumentException for a role that doesn't exist: nobody could say what it gives
      */
     private static function rolePermissions(array $roleIds): array
     {
+        Permissions::requireRoles($roleIds);
         $permissions = [];
         foreach (Permissions::listRoles() as $role) {
             if (in_array($role['id'], $roleIds, true)) {
@@ -804,6 +800,19 @@ final class AdminPanel
             }
         }
         return $permissions;
+    }
+
+    /**
+     * Runs the check of who may do it and the change itself in one transaction: what was checked is what is changed.
+     *
+     * @template T
+     * @param Closure(): T $change
+     * @return T
+     */
+    private static function checked(Closure $change): mixed
+    {
+        Permissions::ensureTables(); // (first: creating tables ends a transaction on MySQL)
+        return Db::transaction($change);
     }
 
     private function apiRbacPermissions(Request $request): Response
@@ -847,10 +856,12 @@ final class AdminPanel
             $slug = $body->has('slug') ? $body->text('slug') : null;
             $perms = $body->texts('permissions');
 
-            $this->requireGrantable([...$perms, ...($id !== null ? Permissions::getRole($id)['permissions'] ?? [] : [])]);
-            $role = $id !== null
-                ? Permissions::updateRole($id, $body->text('name'), $body->text('description'), $perms, $slug)
-                : Permissions::createRole($body->text('name'), $slug, $body->text('description'), $perms);
+            $role = self::checked(function () use ($body, $id, $slug, $perms): array {
+                $this->requireGrantable([...$perms, ...($id !== null ? self::rolePermissions([$id]) : [])]);
+                return $id !== null
+                    ? Permissions::updateRole($id, $body->text('name'), $body->text('description'), $perms, $slug)
+                    : Permissions::createRole($body->text('name'), $slug, $body->text('description'), $perms);
+            });
             return Response::json(['ok' => true, 'role' => $role]);
         }
         if ($request->method === 'DELETE') {
@@ -858,8 +869,10 @@ final class AdminPanel
             if ($id === null) {
                 return Response::json(['ok' => false, 'error' => 'Role id is required'], 400);
             }
-            $this->requireGrantable(Permissions::getRole($id)['permissions'] ?? []);
-            return Response::json(['ok' => true, 'deleted' => Permissions::deleteRole($id)]);
+            return Response::json(['ok' => true, 'deleted' => self::checked(function () use ($id): bool {
+                $this->requireGrantable(Permissions::getRole($id)['permissions'] ?? []);
+                return Permissions::deleteRole($id);
+            })]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
     }
@@ -874,13 +887,18 @@ final class AdminPanel
             $roleIds = $body->rowIds('roleIds');
             $memberIds = $body->texts('memberIds');
 
-            $this->requireGrantable([
-                ...self::rolePermissions($roleIds),
-                ...($id !== null ? Permissions::getUserGroup($id)['effectivePermissions'] ?? [] : []),
-            ]);
-            $group = $id !== null
-                ? Permissions::updateUserGroup($id, $body->text('name'), $body->text('description'), $roleIds, $memberIds, $slug)
-                : Permissions::createUserGroup($body->text('name'), $slug, $body->text('description'), $roleIds, $memberIds);
+            $group = self::checked(function () use ($body, $id, $slug, $roleIds, $memberIds): array {
+                if ($id !== null) {
+                    Permissions::requireUserGroup($id);
+                }
+                $this->requireGrantable([
+                    ...self::rolePermissions($roleIds),
+                    ...($id !== null ? Permissions::getUserGroup($id)['effectivePermissions'] ?? [] : []),
+                ]);
+                return $id !== null
+                    ? Permissions::updateUserGroup($id, $body->text('name'), $body->text('description'), $roleIds, $memberIds, $slug)
+                    : Permissions::createUserGroup($body->text('name'), $slug, $body->text('description'), $roleIds, $memberIds);
+            });
             return Response::json(['ok' => true, 'group' => $group]);
         }
         if ($request->method === 'DELETE') {
@@ -888,8 +906,10 @@ final class AdminPanel
             if ($id === null) {
                 return Response::json(['ok' => false, 'error' => 'User group id is required'], 400);
             }
-            $this->requireGrantable(Permissions::getUserGroup($id)['effectivePermissions'] ?? []);
-            return Response::json(['ok' => true, 'deleted' => Permissions::deleteUserGroup($id)]);
+            return Response::json(['ok' => true, 'deleted' => self::checked(function () use ($id): bool {
+                $this->requireGrantable(Permissions::getUserGroup($id)['effectivePermissions'] ?? []);
+                return Permissions::deleteUserGroup($id);
+            })]);
         }
         return Response::json(['ok' => false, 'error' => 'Method Not Allowed'], 405, ['Allow' => 'POST, DELETE']);
     }
@@ -982,15 +1002,21 @@ final class AdminPanel
         $userSummary = $this->activeAdminUser();
         $loggedIn = $userSummary !== null;
 
-        $permObjects = Permissions::discoverInProject($this->project);
-        $rolesCount = Db::hasConnection() && Permissions::hasTables() ? count(Permissions::listRoles()) : 0;
-        $userGroupsCount = Db::hasConnection() && Schema::hasTable(Permissions::TABLE_GROUPS) ? count(Permissions::listUserGroups()) : 0;
+        $permObjects = [];
+        $rolesCount = $userGroupsCount = 0;
+        try {
+            $permObjects = Permissions::discoverInProject($this->project);
+            $rolesCount = Db::hasConnection() && Permissions::hasTables() ? count(Permissions::listRoles()) : 0;
+            $userGroupsCount = Db::hasConnection() && Schema::hasTable(Permissions::TABLE_GROUPS) ? count(Permissions::listUserGroups()) : 0;
+        } catch (Throwable $e) { // (the actions of the console are of use while the database is down, too)
+            ServerRegistry::report($e, 'AdminPanel::schema');
+        }
 
         return Response::json([
             'ok' => true,
             'title' => $this->title,
             'prefix' => $this->prefix,
-            'framework' => PortInfo::framework(),
+            'framework' => PortInfo::framework($this->project),
             'features' => PortInfo::ADMIN_FEATURES,
             'text' => PortInfo::adminText(),
             'phpVersion' => PHP_VERSION,
@@ -1090,13 +1116,13 @@ final class AdminPanel
             return Response::json([
                 'ok' => false,
                 'status' => 422,
-                'error' => $e->getMessage(),
+                'error' => Mask::message($e->getMessage()),
                 'errors' => $e->errors,
                 'durationMs' => $ms,
             ], 422);
         } catch (RpcError $e) {
             $ms = round((hrtime(true) - $t0) / 1e6, 2);
-            $body = ['ok' => false, 'status' => $e->status, 'error' => $e->getMessage(), 'durationMs' => $ms];
+            $body = ['ok' => false, 'status' => $e->status, 'error' => Mask::message($e->getMessage()), 'durationMs' => $ms];
             if ($e->data !== null) {
                 $body['data'] = $e->data;
             }
@@ -1108,14 +1134,14 @@ final class AdminPanel
                 return Response::json([
                     'ok' => false,
                     'status' => $mapped->status,
-                    'error' => $mapped->getMessage(),
+                    'error' => Mask::message($mapped->getMessage()),
                     'data' => $mapped->data,
                     'durationMs' => $ms,
                 ], $mapped->status);
             }
             ServerRegistry::report($e, $meta['fn']);
             $msg = ($this->allowLoopbackDev || ServerRegistry::isDebug())
-                ? $e->getMessage()
+                ? Mask::message($e->getMessage())
                 : 'Internal Server Error';
             return Response::json([
                 'ok' => false,
@@ -1155,7 +1181,11 @@ final class AdminPanel
         $this->project->boot();
         Auth::clearCache();
 
-        $needsLogin = $this->shouldRequireLogin();
+        try {
+            $needsLogin = $this->shouldRequireLogin();
+        } catch (Throwable $e) {
+            return $this->accountsUnreachable($e, $isApi);
+        }
         $adminSession = $this->adminSessionUser();
         $authUser = $this->normalizeUser(Auth::user());
 
@@ -1208,14 +1238,24 @@ final class AdminPanel
         if ($this->ability !== null || $this->authenticate !== null || self::hasEnvCredentials()) {
             return true;
         }
-        return $this->hasDbUsersTable();
+        return self::hasUsersTable(); // (throws while the database can't be reached: "no accounts" would open the console)
+    }
+
+    /** Whether the app has accounts can't be told, so nobody gets in until its database answers. */
+    private function accountsUnreachable(Throwable $e, bool $isApi): Response
+    {
+        ServerRegistry::report($e, 'AdminPanel::access');
+        $reason = "The database can't be reached, so Lyn can't check whether this console asks for a sign-in. The server's terminal or log has the details.";
+        return $isApi
+            ? Response::json(['ok' => false, 'error' => $reason], 503)
+            : new Response(403, ['Content-Type' => 'text/html; charset=utf-8'], $this->renderForbiddenHtml($reason));
     }
 
     /** Signing in with the users table alone, without an ability: any of the app's users would do, so ask for a role. */
     private function needsAdministrator(): bool
     {
         return $this->guard === null && $this->ability === null && $this->authenticate === null
-            && !self::hasEnvCredentials() && $this->hasDbUsersTable();
+            && !self::hasEnvCredentials() && self::hasUsersTable();
     }
 
     private function hasAuthBackend(): bool
@@ -1374,6 +1414,13 @@ final class AdminPanel
 
         $this->project->boot();
         $user = null;
+        if ($this->authenticate === null && !self::hasEnvCredentials()) {
+            try {
+                self::hasUsersTable();
+            } catch (Throwable $e) {
+                return $this->accountsUnreachable($e, true);
+            }
+        }
 
         // 1. Custom authenticate callback
         if ($this->authenticate !== null) {
@@ -1584,23 +1631,14 @@ final class AdminPanel
             return [];
         }
         try {
-            $all = Auth::impersonatableAccounts(50);
+            $admins = Auth::accountsWithRole(self::ADMIN_ROLES);
         } catch (Throwable) {
             return [];
         }
-        $admins = [];
-        foreach ($all as $acc) {
-            if (!is_array($acc)) {
-                continue;
-            }
-            $role = strtolower(trim((string) ($acc['role'] ?? '')));
-            if (!in_array($role, self::ADMIN_ROLES, true)) {
-                continue;
-            }
-            unset($acc['password'], $acc['password_hash']);
-            $admins[] = $acc;
-        }
-        return $admins;
+        return array_map(static function (array $account): array {
+            unset($account['password'], $account['password_hash']);
+            return $account;
+        }, $admins);
     }
 
     private static function envStr(string $key): ?string

@@ -257,6 +257,7 @@ final class StudioApiDocTest
                 }
             }
         }
+        $missing = array_diff_key($missing, array_flip(SharedUiFixture::NOT_HERE['fields']));
         Assert::same([], array_keys($missing), 'documented fields that no answer had');
     }
 
@@ -314,6 +315,16 @@ final class StudioApiDocTest
             $ask('migrations/run', []);
             $ask('migrations');
             $ask('migrations/rollback', []);
+            Db::connect('sqlite::memory:', name: 'reports');
+            $ask('db/connections');
+            Assert::same(true, $ask('migrations?connection=reports')->runnable);
+            $ask('db/tables?connection=reports');
+            $ask('live/send', ['channel' => 'orders', 'payload' => '{"id": 2}']);
+            $ask('live');
+            $ask('schedules/run', ['id' => '0:clean-up']);
+            $ask('schedules');
+            $ask('mail/clear', []);
+            $ask('mail');
             $failed = Queue::failed()[0]['id'];
             $ask('queue/retry', ['id' => $failed]);
             $ask('queue/work', []);
@@ -436,18 +447,20 @@ final class StudioApiDocTest
         file_put_contents($dir . '/lyn.json', (string) json_encode(['sources' => ['ui' => 'Sd' . bin2hex(random_bytes(4))]]));
         try {
             $app = (new \Lyn\Http\App(\Lyn\Project::fromConfigFile($dir . '/lyn.json')))->hot();
-            foreach (['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/tables', 'migrations', 'queue', 'cache', 'profiler', 'ui/catalog', 'diagnostics'] as $action) {
-                self::matches($action, SharedUiFixture::data($app->handle('GET', Studio::PREFIX . '/api/' . $action, ['Host' => 'localhost']), $action));
+            $call = ['Host' => 'localhost', 'X-Lyn-Studio' => '1'];
+            foreach (['overview', 'routes', 'graph', 'services', 'middlewares', 'impersonation', 'db/connections', 'db/tables', 'migrations', 'queue', 'live', 'schedules', 'mail', 'cache', 'profiler',
+                'ui/catalog', 'diagnostics'] as $action) {
+                self::matches($action, SharedUiFixture::data($app->handle('GET', Studio::PREFIX . '/api/' . $action, $call), $action));
             }
             foreach (['schema', 'rbac'] as $action) {
                 self::matches($action, SharedUiFixture::data($app->handle('GET', AdminPanel::PREFIX . '/api/' . $action, ['Host' => 'localhost', 'X-Lyn-Admin' => '1']), $action));
             }
             Db::connect('sqlite::memory:'); // a database with nothing in it
-            foreach (['overview', 'db/tables', 'migrations', 'queue', 'impersonation'] as $action) {
-                self::matches($action, SharedUiFixture::data($app->handle('GET', Studio::PREFIX . '/api/' . $action, ['Host' => 'localhost']), $action));
+            foreach (['overview', 'db/connections', 'db/tables', 'migrations', 'queue', 'live', 'impersonation'] as $action) {
+                self::matches($action, SharedUiFixture::data($app->handle('GET', Studio::PREFIX . '/api/' . $action, $call), $action));
             }
         } finally {
-            exec('rm -rf ' . escapeshellarg($dir));
+            Os::remove($dir);
         }
     }
 
@@ -467,9 +480,23 @@ final class StudioApiDocTest
         $documented = array_column($rows, 2, 1);
         $code = self::studioActions();
         sort($code);
-        $names = array_keys($documented);
+        $names = array_values(array_diff(array_keys($documented), SharedUiFixture::NOT_HERE['actions']));
         sort($names);
         Assert::same($code, $names, 'the table lists the actions there are');
+        // What only other ports have: described, and unknown here
+        $f = new SharedUiFixture();
+        try {
+            foreach (SharedUiFixture::NOT_HERE['actions'] as $action) {
+                Assert::true(isset($documented[$action], self::shapes()[$action]), "{$action} is in the document");
+                foreach ([null, []] as $body) {
+                    $answer = $f->studio($action, $body);
+                    Assert::same([404, '{"error":"Unknown studio endpoint"}'], [$answer->status, trim($answer->body)], "lyn-php has no {$action}");
+                }
+                unset($documented[$action]);
+            }
+        } finally {
+            $f->remove();
+        }
         $source = (string) file_get_contents(dirname(__DIR__) . '/src/Dev/Studio.php');
         foreach ($documented as $action => $guard) {
             preg_match("/^\\s+'" . preg_quote($action, '/') . "' => (.*)$/m", $source, $m);
@@ -485,7 +512,13 @@ final class StudioApiDocTest
     {
         $doc = self::doc();
         preg_match('/Names \(tab\.section\):\n\s+`([^`]+)`/', $doc, $m);
-        Assert::same(PortInfo::STUDIO_FEATURES, preg_split('/\s+/', trim($m[1] ?? '')), "Studio's features");
+        $features = preg_split('/\s+/', trim($m[1] ?? '')) ?: [];
+        Assert::same(PortInfo::STUDIO_FEATURES, array_values(array_diff($features, SharedUiFixture::NOT_HERE['features'])), "Studio's features");
+        Assert::same(SharedUiFixture::NOT_HERE['features'], array_values(array_diff($features, PortInfo::STUDIO_FEATURES)), 'and those of other ports');
+        foreach (SharedUiFixture::NOT_HERE['text'] as $key) {
+            Assert::contains("`{$key}`", $doc);
+            Assert::true(!isset(PortInfo::studioText()[$key]), "lyn-php has no text {$key}");
+        }
         preg_match('/^### `features` \(Admin\)\n\n`([^`]+)`/m', $doc, $m);
         Assert::same(PortInfo::ADMIN_FEATURES, preg_split('/\s+/', trim($m[1] ?? '')), "Admin's features");
         $keys = static function (string $from, string $to) use ($doc): array {
@@ -515,15 +548,29 @@ final class StudioApiDocTest
                 ['impersonation/start', [], 400], ['impersonation/start', ['id' => 999], 404], ['impersonation/start', ['id' => []], 422],
                 ['env/reveal', ['key' => 'NOT_THERE'], 404], ['env/reveal', ['key' => ['a']], 422],
                 ['db/rows?table=nope', null, 404], ['db/query', ['sql' => ' '], 400], ['db/query', ['sql' => 'DELETE FROM users'], 403],
+                ['db/query', ['sql' => 'SELECT nope FROM users'], 500],
                 ['db/query', ['sql' => 'DELETE FROM users', 'allowWrite' => 'yes'], 422],
                 ['queue/retry', [], 400], ['queue/retry', ['id' => 99999], 404], ['queue/retry', ['id' => 'abc'], 422], ['queue/forget', [], 400], ['queue/forget', ['id' => 99999], 404],
+                ['live/send', [], 400, 'A channel is required'], ['live/send', ['channel' => 'orders', 'payload' => '{oops'], 422, '"payload" isn\'t valid JSON'],
+                ['live/send', ['channel' => 'orders', 'payload' => str_repeat(' ', 65537)], 422, '"payload" is longer than 64 KiB'],
+                ['live/send', ['channel' => 'orders:{id}'], 422, '"orders:{id}" stands for many channels: write the name of one'],
+                ['schedules/run', [], 400, 'An id is required'], ['schedules/run', ['id' => 'nope'], 404, 'No task has this id'],
+                ['mail/message', null, 400, 'An id is required'], ['mail/message?id=nope', null, 404, 'This mail is no longer kept'],
+                ['db/tables?connection=reports', null, 404, 'No connection is called "reports"'],
                 ['queue/work', ['maxJobs' => 'many'], 422], ['cache/forget', [], 422], ['ui/remote/preview', null, 400],
                 ['ui/remote/install', [], 400], ['ui/remote/install', ['file' => 'x.lyn', 'commit' => 'main'], 422], ['ui/add', [], 400], ['ui/crud', [], 400],
                 ['ui/export', ['file' => '../x.lyn'], 400], ['ui/export', ['file' => 'ui/none.lyn'], 404], ['ui/install', [], 400], ['nothing', null, 404],
-            ] as [$action, $body, $status]) {
+            ] as $try) {
+                [$action, $body, $status] = $try;
                 $answer = $f->studio($action, $body);
-                Assert::same($status, $answer->status, "{$action} " . json_encode($body) . ": {$answer->body}");
-                Assert::true(is_string(json_decode($answer->body)->error ?? null), "{$action} says why");
+                Assert::same($status, $answer->status, "{$action} " . substr((string) json_encode($body), 0, 200) . ": {$answer->body}");
+                $error = json_decode($answer->body)->error ?? null;
+                Assert::true(is_string($error), "{$action} says why");
+                if (isset($try[3])) {
+                    // The same words in every port: those of the document
+                    Assert::same($try[3], $error);
+                    Assert::contains(str_starts_with($action, 'db/') ? (string) json_encode($error) : "`{$error}`", self::doc());
+                }
             }
             $f->admin('dev-login', ['id' => 1]);
             foreach ([
@@ -561,7 +608,7 @@ final class StudioApiDocTest
     private static function theRulesAreThere(): void
     {
         $doc = (string) preg_replace('/\s+/', ' ', self::doc());
-        foreach (['**Numbers are JSON numbers**', '**`website` is an `http:` or `https:` URL or `null`.**', '**Ids are numbers or texts**', 'runs code from a repository', "**Slugs are unique**", 'the kind `admin_rpc`'] as $rule) {
+        foreach (['**Numbers are JSON numbers**', '**`website` is an `http:` or `https:` URL or `null`.**', '**Ids are numbers or texts**', 'runs code from a repository', "**Slugs are unique**", 'the kind `admin_rpc`', '**`overview` never fails because of the database.**', '**When unsure, hide.**', "counts as another site's**"] as $rule) {
             Assert::contains($rule, $doc);
         }
         foreach (['ui/Api', 'bootstrap.php', '"registered",', 'effectivePermissions, check'] as $old) {

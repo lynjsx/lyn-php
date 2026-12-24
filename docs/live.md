@@ -63,6 +63,8 @@ function Orders(int $orderId = 1): mixed
 
 You can also pass an explicit channel name as the first argument (`live("job:{$jobId}", job_progress($jobId))` or `live('metrics', ['online' => 0])`) for custom non-DB channels and job progress streams.
 
+Read the first value in the component that calls `live()`, as above. A change that comes while the page is being made then reaches it too. Read in a component around it and passed on, it may miss one until the next change.
+
 ## Custom Publishing & Row-Scoped Channels
 
 You can map table writes to row-specific channels or publish arbitrary payloads manually:
@@ -83,11 +85,29 @@ Table notifications run after the write has happened, so they never throw: if Re
 Live::onPublishFailure(fn (string $channel, Throwable $e) => report_to_tracker($e));
 ```
 
-Inside `Db::transaction()`, the built-in SQL transport records the event in the same transaction, so it commits or rolls back with the write. Redis, Mercure and push-hub notifications are sent right after the transaction commits (through `Db::afterCommit()`), so subscribers never refetch before the change is visible, and not at all if it rolls back. The same goes for a nested `Db::transaction()`: if it rolls back, the notifications for its writes are dropped, even when the transaction around it commits.
+An explicit `Live::publish()` does throw, so you decide whether a failure should fail the request.
 
-A transaction begun on the PDO directly (`Db::pdo()->beginTransaction()`) is one Lyn can't follow: its notifications wait until it has ended, whichever way, and go out on Lyn's next table notification, after each queue job, or at the end of the request (or when you call `Live::flushDeferred()`). Use `Db::transaction()` to get exact behaviour.
+### In a transaction
 
-An explicit `Live::publish()` sends at once and does throw, so you decide whether a failure should fail the request.
+Pages hear of a write once they can read it, never before:
+
+- Inside `Db::transaction()`, the built-in SQL transport stores the event in the same transaction, as the last thing before the COMMIT, so it commits or rolls back with the write.
+- Redis, Mercure and push-hub notifications, and those of a write on [another connection](#another-database-connection), are sent right after the COMMIT (through `Db::afterCommit()`), and not at all after a rollback.
+- If a nested `Db::transaction()` rolls back, the notifications for its writes are dropped, even when the transaction around it commits.
+- A transaction with more than 1,000 changes, an import for example, sends one event per channel for the rest. That is all a page needs to ask again.
+- A transaction begun on the PDO directly (`Db::pdo()->beginTransaction()`) is one Lyn can't follow: its notifications wait until it has ended, whichever way, and go out on Lyn's next table notification, after each queue job, or at the end of the request (or when you call `Live::flushDeferred()`). Use `Db::transaction()` to get exact behaviour.
+
+`Live::publish()` inside `Db::transaction()` is stored with the COMMIT too, and returns 0, because the event has no number yet. Redis and Mercure send it at once. When pages are to read what the transaction wrote, publish after it:
+
+```php
+Db::afterCommit(fn () => Live::publish('orders'));
+```
+
+### Another database connection
+
+Events are kept on the default connection, whichever connection the write was on, because that is where pages ask for them. `Live::useConnection('events')` keeps them on another one.
+
+`_lyn_live_events` is created with the first event. If the app's database user may not create tables, call `Live::ensureTable()` in a migration, and `Queue::ensureTables()` for the queue's.
 
 ## Common Snippets
 
@@ -196,11 +216,12 @@ function OnlineCounter(): mixed
 | `live($channel, $initial)` | 2-arg form: explicit channel name (static or dynamic string) |
 | `Live::channel($pattern, $guard, $watch = true)` | Authorize a channel (`'orders'`, `'orders:{id}'`, `'job:{id}'`) |
 | `Live::watch($tables, $mapper = null)` | Opt tables into DB mutation notifications with optional custom mapper |
-| `Live::publish($channel, $payload = null, $event = 'change')` | Emit an event and return its monotonic cursor ID (throws if the transport fails) |
+| `Live::publish($channel, $payload = null, $event = 'change')` | Emit an event and return its monotonic cursor ID, or 0 [inside a transaction](#in-a-transaction) (throws if the transport fails) |
 | `Live::onPublishFailure($handler)` | Handle failed table notifications (default: `error_log`) |
 | `Live::flushDeferred()` | Send table notifications held back while their transaction was open |
 | `Queue::jobGuard($userKey = 'id')` | Guard for `job:{id}` that lets only the job's owner subscribe |
 | `Live::useConnection($name)` | Isolate `_lyn_live_events` on its own DB connection |
+| `Live::ensureTable()` | Create `_lyn_live_events` now instead of with the first event |
 | `Live::setRetention($seconds)` | Set auto-prune retention window (default `3600`s) |
 | `Live::useHub($url, $secret)` | Enable zero-polling external SSE Push Hub with HMAC-signed tokens |
 | `Live::useRedis($dsn, $prefix)` | Scale `live()` on Redis (zero-dependency pure-PHP RESP client + Pub/Sub) |
@@ -224,7 +245,7 @@ Live::useRedis(
 )->withHub('https://push.example.com', env('LIVE_HUB_SECRET'));
 ```
 
-Every `Live::publish()` writes to a capped sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK`) AND broadcasts on Redis `PUBLISH <prefix>:pubsub:<channel>` so external WebSocket/SSE gateways fan out immediately.
+Every `Live::publish()` writes to a capped sorted-set buffer (`ZADD` + `ZREMRANGEBYRANK`) AND broadcasts on Redis `PUBLISH <prefix>:pubsub:<channel>` so external WebSocket/SSE gateways fan out immediately. It does so in one step, with a script: a Redis user whose rights are limited (ACL) needs `+eval`.
 
 ### Mercure Hub Transport (Caddy / FrankenPHP / Mercure)
 
@@ -249,6 +270,31 @@ Browsers receive events from the hub, and the hub's own history serves `Last-Eve
 
 Clients (or FrankenPHP / long-running runtimes) can request `GET /_lyn/live?channels=orders&since=0&stream=1` (or send `Accept: text/event-stream` and `Last-Event-ID`) to receive standard Server-Sent Events (`text/event-stream`).
 
+## Seeing Events in Lyn Studio
+
+In development, [Lyn Studio](studio.md) → **Activity → Live Hub** lists the channels and the last 50 events, whichever process published them, and can send one. It reads what the transport keeps: the `_lyn_live_events` table, or Redis (up to 1,000 channels). Mercure keeps its events itself, so there the page only lists the channels.
+
+For a transport of your own (`Live::useTransport()`), implement `Lyn\Live\Listing` next to `TransportInterface`:
+
+```php
+use Lyn\Live\Listing;
+use Lyn\Live\TransportInterface;
+
+final class MyTransport implements TransportInterface, Listing
+{
+    /** The newest $limit events of all channels, and the channels that have events, latest first. It must not change anything. */
+    public function recent(int $limit): array
+    {
+        return [
+            'events' => [['id' => 7, 'channel' => 'orders', 'event' => 'change', 'payload' => '{"id":1}', 'createdAt' => time()]],
+            'channels' => ['orders'],
+        ];
+    }
+
+    // ... and the methods of TransportInterface: publish(), latestCursor(), since(), hubConnectionFor() and prune()
+}
+```
+
 ## Built for Production Scale
 
 Holding open SSE connections inside PHP-FPM ties up one worker per browser tab. Lyn avoids PHP-FPM starvation with layered scalability built in:
@@ -258,4 +304,5 @@ Holding open SSE connections inside PHP-FPM ties up one worker per browser tab. 
 3. **Adaptive backoff + jitter**: The browser runtime (`3.5 KB` minified) polls at `1.5s`, smoothly backs off to `3s → 5s → 10s` when idle with `±15%` jitter, pauses in background tabs, and snaps back to `1.5s` on activity or focus.
 4. **Cross-tab `BroadcastChannel`**: Sibling tabs share incoming events and avoid redundant requests.
 5. **Automatic retention pruning**: `_lyn_live_events` auto-prunes expired rows (`Live::setRetention(3600)` default).
-6. **Zero-polling External Push Hub**: Point Lyn at a standalone Go/Limer SSE hub with `Live::useHub('https://hub.example.com', $secret)`. `/_lyn/live` issues short-lived HMAC-SHA256 channel tokens (`Live::signToken()` / `Live::verifyToken()`), and browsers automatically upgrade to `EventSource` directly against the hub — falling back to cursor polling if the hub is unreachable.
+6. **Numbers that only go up**: Events are numbered from the clock's milliseconds up, so pages that are open keep updating with a new database, or a Redis that has lost its data.
+7. **Zero-polling External Push Hub**: Point Lyn at a standalone Go/Limer SSE hub with `Live::useHub('https://hub.example.com', $secret)`. `/_lyn/live` issues short-lived HMAC-SHA256 channel tokens (`Live::signToken()` / `Live::verifyToken()`), and browsers automatically upgrade to `EventSource` directly against the hub — falling back to cursor polling if the hub is unreachable.

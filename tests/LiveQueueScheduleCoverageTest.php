@@ -78,7 +78,7 @@ final class LiveQueueScheduleCoverageTest
         $router = "{$srvDir}/hub.php";
         file_put_contents($router, "<?php file_put_contents(" . var_export($logFile, true) . ", file_get_contents('php://input') . \"\\n\", FILE_APPEND); echo 'ok'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
 
         try {
             Assert::true(self::waitForPort($port), 'live hub server started');
@@ -181,7 +181,7 @@ final class LiveQueueScheduleCoverageTest
         $srvDir = $this->tempDir();
         file_put_contents("{$srvDir}/mercure.php", "<?php http_response_code(200); echo 'urn:uuid:ok'; return true;\n");
         $port = HmrBinary::freePort();
-        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/mercure.php"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", "{$srvDir}/mercure.php"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         try {
             Assert::true(self::waitForPort($port), 'mercure test server started');
             $realT = new MercureTransport("http://127.0.0.1:{$port}/.well-known/mercure", 'pub-key');
@@ -204,7 +204,7 @@ final class LiveQueueScheduleCoverageTest
         $dead = new RedisTransport("redis://127.0.0.1:{$deadPort}/0");
         Assert::throws(static fn () => $dead->latestCursor(), 'Redis connection failed');
 
-        // Start a tiny PHP loopback RESP server supporting AUTH (1 & 2 arg), SELECT, INCR, ZADD, ZREMRANGEBYRANK, EXPIRE, PUBLISH, ZRANGEBYSCORE, GET
+        // Start a tiny PHP loopback RESP server supporting AUTH (1 & 2 arg), SELECT, the script that publishes, ZRANGEBYSCORE, GET
         $srvDir = $this->tempDir();
         $srvScript = "{$srvDir}/redis_mock.php";
         $port = HmrBinary::freePort();
@@ -231,10 +231,11 @@ final class LiveQueueScheduleCoverageTest
                         \$args[] = \$val;
                     }
                     \$cmd = strtoupper(\$args[0] ?? '');
-                    if (\$cmd === 'AUTH' || \$cmd === 'SELECT' || \$cmd === 'ZREMRANGEBYRANK' || \$cmd === 'EXPIRE' || \$cmd === 'PUBLISH') {
+                    if (\$cmd === 'AUTH' || \$cmd === 'SELECT') {
                         fwrite(\$conn, "+OK\\r\\n");
-                    } elseif (\$cmd === 'INCR') {
-                        \$seq++;
+                    } elseif (\$cmd === 'EVAL') {
+                        \$seq = max(\$seq + 1, (int) \$args[9]);
+                        \$zsets[\$args[4]][] = '{"id":' . \$seq . ',' . substr(\$args[6], 1);
                         fwrite(\$conn, ":\$seq\\r\\n");
                     } elseif (\$cmd === 'GET') {
                         if (str_contains((string) (\$args[1] ?? ''), 'eof_bulk')) {
@@ -247,9 +248,6 @@ final class LiveQueueScheduleCoverageTest
                             \$v = (string) \$seq;
                             fwrite(\$conn, "\$" . strlen(\$v) . "\\r\\n\$v\\r\\n");
                         }
-                    } elseif (\$cmd === 'ZADD') {
-                        \$zsets[\$args[1]][] = \$args[3];
-                        fwrite(\$conn, ":1\\r\\n");
                     } elseif (\$cmd === 'ZRANGEBYSCORE') {
                         \$items = \$zsets[\$args[1]] ?? [];
                         \$out = '*' . count(\$items) . "\\r\\n";
@@ -265,7 +263,7 @@ final class LiveQueueScheduleCoverageTest
             }
             PHP);
 
-        $proc = proc_open([Assert::php(), $srvScript], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $proc = proc_open([Assert::php(), $srvScript], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         try {
             Assert::true(self::waitForPort($port), 'mock redis server started');
 
@@ -273,15 +271,15 @@ final class LiveQueueScheduleCoverageTest
             $r1 = new RedisTransport("redis://alice:secret@127.0.0.1:{$port}/2", prefix: 't1');
             $r1->publish('room', 'msg', ['n' => 1]);
             $r1->publish('room', 'msg', ['n' => 2]);
-            $r1->publish('room', 'msg', ['n' => 3]);
+            $last = $r1->publish('room', 'msg', ['n' => 3]);
             $since = $r1->since(['room'], 0, 2);
             Assert::same(2, count($since['events']));
-            Assert::same(3, $r1->latestCursor());
+            Assert::same($last, $r1->latestCursor());
             $r1 = null;
 
             // With password-only AUTH (no username)
             $r2 = new RedisTransport("redis://:onlypass@127.0.0.1:{$port}/1", prefix: 't2');
-            Assert::same(3, $r2->latestCursor());
+            Assert::same($last, $r2->latestCursor());
             $r2 = null;
 
             // Nil bulk response (`$-1`) -> latestCursor returns 0 & bulk EOF error
@@ -383,9 +381,9 @@ final class LiveQueueScheduleCoverageTest
         $tSkip = Schedule::call(static fn () => null, 'skip-true')->everyMinute()->skip(static fn (): bool => true);
         Assert::true(!$tSkip->isDue());
 
-        // Invalid HH:MM time strings
-        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('bad'), "Invalid HH:MM time");
-        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('25:99'), 'out of bounds');
+        // Invalid HH:MM time strings: the app starts, the task says so when it is asked
+        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('bad')->isDue(), "'bad' isn't a time");
+        Assert::throws(static fn () => Schedule::call(static fn () => null)->dailyAt('25:99')->isDue(), "'25:99' isn't a time");
 
         // CronExpression edge cases: impossible date (Feb 30), empty segment, reversed range, out-of-bounds range, invalid token
         $feb30 = new CronExpression('0 0 30 2 *');

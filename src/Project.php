@@ -15,9 +15,11 @@ use Lyn\Compiler\Project\LookupLog;
 use Lyn\Compiler\Project\SourceUnit;
 use Lyn\Compiler\Project\Symbol;
 use Lyn\Compiler\Project\SymbolTable;
+use Lyn\Compiler\SourceFile;
 use Lyn\Runtime\ComponentRegistry;
 use Lyn\Routing\RouteTable;
 use Lyn\Runtime\Loader;
+use Lyn\Runtime\Path;
 use Lyn\Runtime\RawHtml;
 use Lyn\Runtime\ServerRegistry;
 use Lyn\Runtime\SymbolSource;
@@ -70,6 +72,15 @@ final class Project implements SymbolSource
     /** 'spa' or 'ssr' ('mpa' in lyn.json is stored as 'ssr') */
     private readonly string $navigation;
 
+    private readonly string $cacheDir;
+
+    private readonly string|false|null $pages;
+
+    private readonly ?string $bootstrap;
+
+    /** @var array{name?: string, components?: string, public?: string, database?: string, migrations?: string, port?: int, extension?: string, problems?: array<string, list<string>>} */
+    private readonly array $settings;
+
     /**
      * @param string|array<int|string, string|null> $sources directories (or single files) of .lyn sources.
      *        A map `dir => 'App\\Ui'` also enforces namespaces: files in dir/Forms must declare `namespace App\Ui\Forms;`
@@ -88,13 +99,13 @@ final class Project implements SymbolSource
      */
     public function __construct(
         string|array $sources,
-        private readonly string $cacheDir,
+        string $cacheDir,
         ?string $basePath = null,
         private readonly ?bool $watch = null,
-        private readonly string|false|null $pages = null,
+        string|false|null $pages = null,
         string $navigation = 'spa',
-        private readonly ?string $bootstrap = null,
-        private readonly array $settings = [],
+        ?string $bootstrap = null,
+        array $settings = [],
     ) {
         if ($bootstrap !== null && !is_file($bootstrap)) {
             throw new RuntimeException("The bootstrap file {$bootstrap} does not exist");
@@ -102,6 +113,16 @@ final class Project implements SymbolSource
         if (!in_array($navigation, ['spa', 'ssr', 'mpa'], true)) {
             throw new RuntimeException("navigation must be 'spa' or 'mpa' ('ssr' is the same as 'mpa'), not '{$navigation}'");
         }
+        // One way to write a path, whoever gave it (see Path)
+        $this->cacheDir = Path::slashes($cacheDir);
+        $this->pages = is_string($pages) ? Path::slashes($pages) : $pages;
+        $this->bootstrap = $bootstrap === null ? null : Path::slashes($bootstrap);
+        foreach (['components', 'public', 'database', 'migrations'] as $key) {
+            if (isset($settings[$key])) {
+                $settings[$key] = Path::slashes($settings[$key]);
+            }
+        }
+        $this->settings = $settings;
         // 'mpa' is the name every Lyn port uses; 'ssr' is lyn-php's own name for it, and what the browser runtime reads
         $this->navigation = $navigation === 'mpa' ? 'ssr' : $navigation;
         foreach ((array) $sources as $key => $value) {
@@ -109,13 +130,13 @@ final class Project implements SymbolSource
             if ($dir === null) {
                 continue;
             }
-            $real = realpath($dir);
+            $real = Path::real($dir);
             if ($real === false) {
                 throw new RuntimeException("Lyn source directory not found: {$dir}");
             }
             $this->sources[$real] = $prefix === null || $prefix === '' ? null : trim($prefix, '\\');
         }
-        $this->basePath = rtrim($basePath ?? (getcwd() ?: ''), DIRECTORY_SEPARATOR);
+        $this->basePath = rtrim(Path::slashes($basePath ?? (getcwd() ?: '')), '/');
     }
 
     /**
@@ -136,7 +157,7 @@ final class Project implements SymbolSource
         if (json_last_error() !== JSON_ERROR_NONE) {
             throw new RuntimeException("{$configPath} is not valid JSON: " . json_last_error_msg());
         }
-        $root = dirname((string) realpath($configPath));
+        $root = dirname((string) Path::real($configPath));
         if (is_array($config) && $config !== [] && array_is_list($config)) {
             $config = null;
         }
@@ -179,6 +200,7 @@ final class Project implements SymbolSource
         $navigation = $read('navigation', '"spa" or "mpa"', static fn (mixed $v): bool => in_array($v, ['spa', 'mpa', 'ssr'], true)) ?? 'spa';
         $settings = [
             'name' => $read('name', 'the app\'s name, a string', static fn (mixed $v): bool => is_string($v) && trim($v) !== ''),
+            'extension' => $read('extension', '"' . implode('" or "', SourceFile::EXTENSIONS) . '"', static fn (mixed $v): bool => in_array($v, SourceFile::EXTENSIONS, true)),
             'port' => $read('port', 'a port number (1-65535)', static fn (mixed $v): bool => (is_int($v) || (is_string($v) && ctype_digit($v))) && (int) $v >= 1 && (int) $v <= 65535),
         ];
         foreach (['components' => 'folder', 'public' => 'folder', 'database' => 'SQLite file', 'migrations' => 'folder'] as $key => $what) {
@@ -192,7 +214,7 @@ final class Project implements SymbolSource
         $cache = self::absolute($root, $cache);
         if ($problems !== []) {
             $settings['problems'] = [basename($configPath) => $problems];
-            self::report((string) realpath($configPath), $problems, $cache);
+            self::report((string) Path::real($configPath), $problems, $cache);
         }
         return new self($sources, $cache, $root, $watch, is_string($pages) ? self::absolute($root, $pages) : $pages, $navigation,
             $bootstrap === null ? null : self::absolute($root, $bootstrap), $settings);
@@ -284,8 +306,11 @@ final class Project implements SymbolSource
             if ($manifest === null) {
                 throw new RuntimeException("The Lyn cache in {$this->cacheDir} is empty. Compile the project first (lyn build, or php artisan lyn:cache)");
             }
-            $this->manifest = $manifest;
-            $this->table = null; // built lazily in tableOrRefresh() only when full symbol graph is needed
+            if ($manifest !== $this->manifest) { // (the first time, or `lyn cache` ran while a worker goes on)
+                $this->manifest = $manifest;
+                $this->table = null; // built lazily in tableOrRefresh() only when full symbol graph is needed
+                $this->routes = null;
+            }
             if ($frozen) {
                 \Lyn\Runtime\BrowserRuntime::useFrozenCache($this->cacheDir);
             }
@@ -326,7 +351,7 @@ final class Project implements SymbolSource
      */
     public function compileFile(string $path, ?string $content = null): \Lyn\Compiler\CompiledFile
     {
-        $real = realpath($path) ?: $path;
+        $real = Path::of($path);
         $source = $content ?? @file_get_contents($real);
         if (!is_string($source)) {
             throw new RuntimeException("Cannot read {$path}");
@@ -381,7 +406,7 @@ final class Project implements SymbolSource
         $uses = [];
         foreach (array_keys($compiled->lookups) as $name) {
             $symbol = $this->tableOrRefresh()->get((string) $name);
-            if ($symbol !== null && $symbol->path !== (realpath($path) ?: $path)) {
+            if ($symbol !== null && $symbol->path !== Path::of($path)) {
                 $uses[] = $symbol->fqn;
             }
         }
@@ -392,9 +417,9 @@ final class Project implements SymbolSource
     /** Whether $path is inside one of the project's source directories. */
     public function contains(string $path): bool
     {
-        $real = realpath($path) ?: $path;
+        $real = Path::of($path);
         foreach (array_keys($this->sources) as $root) {
-            if ($real === $root || str_starts_with($real, $root . DIRECTORY_SEPARATOR)) {
+            if ($real === $root || str_starts_with($real, $root . '/')) {
                 return true;
             }
         }
@@ -417,7 +442,7 @@ final class Project implements SymbolSource
             }
             return $project->contains($path) ? $project : null;
         }
-        $dir = is_dir($path) ? realpath($path) : dirname((string) realpath($path));
+        $dir = is_dir($path) ? Path::real($path) : dirname((string) Path::real($path));
         while (is_string($dir) && $dir !== '' && $dir !== dirname($dir)) {
             if (is_file($dir . '/artisan') && is_dir($dir . '/resources/lyn')) {
                 $project = new self([$dir . '/resources/lyn' => 'App\\Ui'], $cacheDir ?? $dir . '/storage/framework/lyn', $dir, $watch);
@@ -439,7 +464,7 @@ final class Project implements SymbolSource
         $table = $this->tableOrRefresh();
         $symbol = null;
         try {
-            $unit = SourceUnit::parse($content, realpath($path) ?: $path);
+            $unit = SourceUnit::parse($content, Path::of($path));
             foreach ($unit->symbols() as $own) {
                 if (strcasecmp($own->shortName(), ltrim($written, '\\')) === 0 || strcasecmp($own->fqn, ltrim($written, '\\')) === 0) {
                     $symbol = $own;
@@ -454,7 +479,7 @@ final class Project implements SymbolSource
         if ($symbol === null) {
             return null;
         }
-        $source = $symbol->path === (realpath($path) ?: $path) ? $content : (string) @file_get_contents($symbol->path);
+        $source = $symbol->path === Path::of($path) ? $content : (string) @file_get_contents($symbol->path);
         return [
             'fqn' => $symbol->fqn,
             'kind' => $symbol->kind,
@@ -469,7 +494,7 @@ final class Project implements SymbolSource
      */
     public static function findConfig(string $path): ?string
     {
-        $dir = is_dir($path) ? realpath($path) : dirname((string) realpath($path));
+        $dir = is_dir($path) ? Path::real($path) : dirname((string) Path::real($path));
         while (is_string($dir) && $dir !== '') {
             if (is_file($dir . '/lyn.json')) {
                 return $dir . '/lyn.json';
@@ -489,6 +514,10 @@ final class Project implements SymbolSource
      */
     public function resolveComponentName(string $name): string
     {
+        $manifest = $this->manifestOrRefresh();
+        if ($this->table === null && ($found = self::declared($manifest, $name)) !== null && $found['kind'] === Symbol::COMPONENT) {
+            return $found['fqn'];
+        }
         $table = $this->tableOrRefresh();
         $symbol = $table->get($name);
         if ($symbol !== null && $symbol->isComponent()) {
@@ -1102,12 +1131,12 @@ final class Project implements SymbolSource
             }
             $iterator = new RecursiveIteratorIterator(
                 new \RecursiveCallbackFilterIterator(
-                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS),
                     static fn (\SplFileInfo $f): bool => !($f->isDir() && (in_array($f->getFilename(), self::SKIP_DIRS, true) || str_starts_with($f->getFilename(), '.'))),
                 ),
             );
             foreach ($iterator as $file) {
-                if ($file->isFile() && str_ends_with($file->getFilename(), '.lyn')) {
+                if ($file->isFile() && SourceFile::is($file->getFilename())) {
                     $files[] = $file->getPathname();
                 }
             }
@@ -1159,7 +1188,7 @@ final class Project implements SymbolSource
             return null;
         }
         if ($this->pages !== null) {
-            $real = realpath($this->pages);
+            $real = Path::real($this->pages);
             if ($real === false || !is_dir($real)) {
                 throw new RuntimeException("The pages folder {$this->pages} does not exist");
             }
@@ -1181,8 +1210,8 @@ final class Project implements SymbolSource
             return null;
         }
         foreach ([$name, ucfirst($name)] as $candidate) {
-            if (is_dir($root . DIRECTORY_SEPARATOR . $candidate) && in_array($candidate, scandir($root) ?: [], true)) {
-                return $root . DIRECTORY_SEPARATOR . $candidate;
+            if (is_dir($root . '/' . $candidate) && in_array($candidate, scandir($root) ?: [], true)) {
+                return $root . '/' . $candidate;
             }
         }
         return null;
@@ -1194,6 +1223,12 @@ final class Project implements SymbolSource
         return $this->settings['name'] ?? null;
     }
 
+    /** The extension of the source files the generators write ("extension" in lyn.json): "lyn" or "lphp". Both are read. */
+    public function extension(): string
+    {
+        return $this->settings['extension'] ?? SourceFile::EXTENSIONS[0];
+    }
+
     /**
      * The components folder: "components" in lyn.json, else a components (or Components) folder in the first source
      * folder. Absolute; null when there is none. A configured folder is returned even before it exists, so tools can
@@ -1202,7 +1237,7 @@ final class Project implements SymbolSource
     public function componentsDir(): ?string
     {
         if (isset($this->settings['components'])) {
-            return realpath($this->settings['components']) ?: $this->settings['components'];
+            return Path::of($this->settings['components']);
         }
         foreach (array_keys($this->sources) as $root) {
             return self::childDir($root, 'components');
@@ -1246,8 +1281,8 @@ final class Project implements SymbolSource
     /** @return array{0: string, 1: string} */
     private function target(?string $dir, string $name): array
     {
-        $root = array_key_first($this->sources) ?? $this->basePath . DIRECTORY_SEPARATOR . 'ui';
-        $dir ??= $root . DIRECTORY_SEPARATOR . $name;
+        $root = array_key_first($this->sources) ?? $this->basePath . '/ui';
+        $dir ??= $root . '/' . $name;
         $prefix = $this->sources === [] ? 'App\\Ui' : (string) $this->sources[$root];
         return [$dir, $this->namespaceOf($dir) ?? ltrim($prefix . '\\' . ucfirst($name), '\\')];
     }
@@ -1259,16 +1294,16 @@ final class Project implements SymbolSource
      */
     public function namespaceOf(string $dir): ?string
     {
-        $real = rtrim(realpath($dir) ?: $dir, DIRECTORY_SEPARATOR);
+        $real = rtrim(Path::of($dir), '/');
         foreach ($this->sources as $root => $prefix) {
-            if ($prefix === null || ($real !== $root && !str_starts_with($real, $root . DIRECTORY_SEPARATOR))) {
+            if ($prefix === null || ($real !== $root && !str_starts_with($real, $root . '/'))) {
                 continue;
             }
-            $relative = trim(substr($real, strlen($root)), DIRECTORY_SEPARATOR);
+            $relative = trim(substr($real, strlen($root)), '/');
             if ($relative === '') {
                 return $prefix;
             }
-            return $prefix . '\\' . implode('\\', array_map(ucfirst(...), explode(DIRECTORY_SEPARATOR, $relative)));
+            return $prefix . '\\' . implode('\\', array_map(ucfirst(...), explode('/', $relative)));
         }
         return null;
     }
@@ -1277,9 +1312,9 @@ final class Project implements SymbolSource
     public function publicDir(): ?string
     {
         if (isset($this->settings['public'])) {
-            return realpath($this->settings['public']) ?: $this->settings['public'];
+            return Path::of($this->settings['public']);
         }
-        $default = $this->basePath . DIRECTORY_SEPARATOR . 'public';
+        $default = $this->basePath . '/public';
         return is_dir($default) ? $default : null;
     }
 
@@ -1292,7 +1327,7 @@ final class Project implements SymbolSource
     /** The migrations folder: "migrations" in lyn.json, else database/migrations next to lyn.json. Absolute. */
     public function migrationsDir(): string
     {
-        return $this->settings['migrations'] ?? $this->basePath . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+        return $this->settings['migrations'] ?? $this->basePath . '/database/migrations';
     }
 
     /** The port `lyn serve` listens on unless --port says otherwise ("port" in lyn.json), or null. */
@@ -1310,6 +1345,12 @@ final class Project implements SymbolSource
     /** The project's pages and their URLs. */
     public function routes(): RouteTable
     {
+        $manifest = $this->manifestOrRefresh();
+        if ($this->table === null && ($manifest['frozen'] ?? false) && is_array($manifest['routes']['data'] ?? null)) {
+            // Production: the routes as `lyn cache` found them, without the project's symbols or a look at the folders
+            $this->routesTable = null;
+            return $this->routes ??= RouteTable::fromCacheArray($manifest['routes']['data'], $this->requireSymbol(...));
+        }
         $table = $this->tableOrRefresh();
         if ($this->routes === null || $this->routesTable !== $table) {
             $cached = $this->manifest['routes'] ?? null;
@@ -1327,13 +1368,22 @@ final class Project implements SymbolSource
     /** The .lyn file a compiled file in the cache came from (as display() shows it), for error messages. */
     public function sourceOfCompiled(string $compiledFile): ?string
     {
-        if (!str_starts_with($compiledFile, $this->cacheDir . '/compiled/')) {
+        $path = $this->sourcePathOfCompiled($compiledFile);
+        return $path !== null ? $this->display($path) : null;
+    }
+
+    /** The same file's whole path, to read it. */
+    public function sourcePathOfCompiled(string $compiledFile): ?string
+    {
+        // (PHP names a file by its real path; the cache's may lead through a link, as /var does on macOS)
+        $dir = dirname($compiledFile);
+        if ($dir !== $this->cacheDir . '/compiled' && (!is_dir($dir) || Path::real($dir) !== Path::real($this->cacheDir . '/compiled'))) {
             return null;
         }
         $name = basename($compiledFile);
         foreach (($this->manifest ?? $this->readManifest())['files'] ?? [] as $path => $entry) {
             if (($entry['compiled'] ?? null) === $name) {
-                return $this->display($path);
+                return (string) $path;
             }
         }
         return null;
@@ -1341,7 +1391,8 @@ final class Project implements SymbolSource
 
     public function display(string $path): string
     {
-        if ($this->basePath !== '' && str_starts_with($path, $this->basePath . DIRECTORY_SEPARATOR)) {
+        $path = Path::slashes($path); // (PHP names a file its own way, in an exception for example)
+        if ($this->basePath !== '' && str_starts_with($path, $this->basePath . '/')) {
             return substr($path, strlen($this->basePath) + 1);
         }
         return $path;
@@ -1352,11 +1403,33 @@ final class Project implements SymbolSource
 
     public function requireSymbol(string $fqn): void
     {
-        $symbol = $this->tableOrRefresh()->get($fqn);
-        if ($symbol === null) {
+        $manifest = $this->manifestOrRefresh();
+        $path = $this->table === null ? (self::declared($manifest, $fqn)['path'] ?? null) : $this->table->get($fqn)?->path;
+        if ($path === null) {
             throw new RuntimeException("No .lyn file in the project declares {$fqn}()");
         }
-        $this->requireFile($symbol->path);
+        $this->requireFile($path);
+    }
+
+    /**
+     * A function's symbol, from the manifest itself: a request of a frozen project needs one or two of them, not a
+     * table of all.
+     *
+     * @param array<string, mixed> $manifest
+     * @return array<string, mixed>|null
+     */
+    private static function declared(array $manifest, string $fqn): ?array
+    {
+        $key = strtolower(ltrim($fqn, '\\'));
+        $path = $manifest['componentMap'][$key] ?? $manifest['serverFnMap'][$key]['path'] ?? null;
+        foreach ($path !== null ? [$manifest['files'][$path]] : $manifest['files'] as $entry) {
+            foreach ($entry['error'] === null ? $entry['symbols'] : [] as $symbol) {
+                if (strtolower($symbol['fqn']) === $key) {
+                    return $symbol;
+                }
+            }
+        }
+        return null;
     }
 
     public function loadComponent(string $fqn): bool
@@ -1608,7 +1681,7 @@ final class Project implements SymbolSource
             $dirMtimes[$root] = (int) @filemtime($root);
             $iterator = new RecursiveIteratorIterator(
                 new \RecursiveCallbackFilterIterator(
-                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
+                    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS | FilesystemIterator::UNIX_PATHS),
                     static fn (\SplFileInfo $f): bool => !($f->isDir() && (in_array($f->getFilename(), self::SKIP_DIRS, true) || str_starts_with($f->getFilename(), '.'))),
                 ),
                 RecursiveIteratorIterator::SELF_FIRST,
@@ -1618,7 +1691,7 @@ final class Project implements SymbolSource
                     $d = $item->getPathname();
                     clearstatcache(true, $d);
                     $dirMtimes[$d] = (int) @filemtime($d);
-                } elseif ($item->isFile() && str_ends_with($item->getFilename(), '.lyn')) {
+                } elseif ($item->isFile() && SourceFile::is($item->getFilename())) {
                     $files[] = $item->getPathname();
                 }
             }
@@ -1724,7 +1797,7 @@ final class Project implements SymbolSource
     private function checkNamespace(SourceUnit $unit): void
     {
         foreach ($this->sources as $root => $prefix) {
-            if ($prefix === null || !str_starts_with($unit->path, $root . DIRECTORY_SEPARATOR)) {
+            if ($prefix === null || !str_starts_with($unit->path, $root . '/')) {
                 continue;
             }
             // PHP namespaces ignore case, so ui/pages may hold namespace App\Ui\Pages (the message suggests StudlyCase)
@@ -1862,7 +1935,7 @@ final class Project implements SymbolSource
     {
         $tmp = $path . '.' . bin2hex(random_bytes(6)) . '.tmp';
         // A failure is reported by the exception below, not by PHP's warning
-        if (@file_put_contents($tmp, $contents) === false || !@rename($tmp, $path)) {
+        if (@file_put_contents($tmp, $contents) === false || !Path::move($tmp, $path)) {
             @unlink($tmp);
             throw new RuntimeException("Cannot write {$path}");
         }
@@ -1887,7 +1960,7 @@ final class Project implements SymbolSource
 
     private static function compiledName(string $displayPath, string $path): string
     {
-        $slug = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', preg_replace('/\.lyn$/', '', $displayPath)), '_');
+        $slug = trim((string) preg_replace('/[^A-Za-z0-9]+/', '_', dirname($displayPath) . '/' . SourceFile::name($displayPath)), '_');
         return substr($slug, -80) . '.' . substr(sha1($path), 0, 10) . '.php';
     }
 
@@ -1905,6 +1978,6 @@ final class Project implements SymbolSource
 
     private static function absolute(string $root, string $path): string
     {
-        return str_starts_with($path, '/') || preg_match('~^[A-Za-z]:[\\\\/]~', $path) ? $path : $root . '/' . $path;
+        return Path::slashes(Path::isAbsolute($path) ? $path : $root . '/' . $path);
     }
 }

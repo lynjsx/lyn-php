@@ -29,7 +29,7 @@ DB_DSN=sqlite:database/app.sqlite
 | Key | Purpose |
 | --- | --- |
 | `APP_NAME` | Application display name |
-| `APP_ENV` | Environment (`local`, `staging`, `production`) |
+| `APP_ENV` | `local`, `dev`, `development`, `test` or `testing` where you develop. Every other name is production, `staging` and a misspelled `prodution` too; the error log then names it once an hour. Not set: development. `LYN_ENV` comes first |
 | `APP_DEBUG` | Enables verbose errors in dev (keep `false` in production) |
 | `APP_KEY` | Signing secret for `Auth::issueToken()` / `Auth::verifyToken()` & session security |
 | `DB_DSN` | PDO DSN (`sqlite:...`, `mysql:...`, `pgsql:...`) |
@@ -115,6 +115,27 @@ $ok    = Session::verifyCsrf($candidate); // constant-time hash_equals
 
   Plain `.php` files (a bootstrap file, a controller) start it with `Session::start()` before they use
   `$_SESSION`; `Session::get()`/`put()` start it themselves.
+- **Your own `session_start()`**: a function in a `.lyn` file that calls `session_start()` starts the session itself,
+  with the options it gives. `session_start(['read_and_close' => true])`, for example, reads the session without
+  making the visitor's other requests wait. Lyn only sets the cookie's flags first (`HttpOnly`, `SameSite=Lax`,
+  `Secure` on HTTPS, strict mode); an option you give wins.
+- **Closing the session early** (`session_write_close()`) lets the visitor's other requests through while a slow one
+  goes on. `Session` and `Auth` still save after it, a sign-in or a sign-out too: they open the session for that
+  moment and close it again. Once you have sent output, PHP can't open it: saving then throws a `RuntimeException`,
+  and reading goes on working.
+- **The session's name and lifetime** belong in the bootstrap file. `Session`, `Auth`, `$_SESSION` and your own
+  `session_start()` then share one session:
+
+  ```php
+  // app/boot.php
+  session_name('shop');                                        // the cookie's name (PHP's own is PHPSESSID)
+  session_set_cookie_params(['lifetime' => 30 * 24 * 3600]);   // the browser keeps it for 30 days
+  ```
+
+  A name set in one function only makes a second session there: it doesn't hold what other functions, or
+  `Auth::login()`, keep in the first. The server has to keep the data as long as the browser keeps the cookie: set
+  `session.gc_maxlifetime` in `php.ini` to the same number of seconds. (`ini_set()` isn't enough on Debian and
+  Ubuntu, which delete old sessions by the value in `php.ini`.)
 - **Start the session before any output**: if a web request starts the session after output was sent, the
   cookie can't be set. Reads then see an empty session and writes (`put`, `Auth::login()`, ...) throw a
   `RuntimeException` naming where the output started, rather than a login that looks successful and isn't
@@ -412,7 +433,7 @@ Beyond coarse gates, Lyn provides full **Granular RBAC** backed by auto-discover
 - **JSX element & component gating**: `<div permission="tasks.create">...</div>` or `<DeleteButton permission="tasks.delete" />` — enforced in both SSR and reactive browser JS (`<meta name="lyn-permissions">`), never leaking `permission=` into DOM HTML.
 - **Component body & JSX flow checks**: call `isAllowed('tasks.create')` or `is_allowed('tasks.create')` in PHP or reactive JSX expressions (supports `*`, `prefix.*`, `prefix:*`, and OR `a|b`).
 - **Endpoint & component attribute**: `#[Permission('tasks.delete', label: 'Delete Tasks', group: 'Tasks')]` enforces HTTP `401`/`403` on JSON endpoints and server RPCs while auto-registering the permission key into the RBAC catalog.
-- **Programmatic API**: `Lyn\Permissions::define()`, `Permissions::createRole()`, `Permissions::setRolePermissions()`, `Permissions::createUserGroup()`, `Permissions::assignRoleToGroup()`, `Permissions::addUserToGroup()`, and `Permissions::check($key)`.
+- **Programmatic API**: `Lyn\Permissions::define()`, `Permissions::createRole()`, `Permissions::setRolePermissions()`, `Permissions::createUserGroup()`, `Permissions::setGroupRoles()`, `Permissions::setGroupMembers()`, and `Permissions::allowed($key)`. A role or group that doesn't exist is refused with an `InvalidArgumentException` ("Role #9 not found."), and a change that fails leaves everything as it was. Member ids aren't looked up, since your users needn't be in this database.
 
 See the complete guide in [Admin Console (`/_lyn/admin`) & Granular RBAC](admin.md).
 

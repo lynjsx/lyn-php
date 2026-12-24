@@ -212,10 +212,13 @@ final class App
      * Handles the current request from PHP's globals and sends the response. An exception nothing answered
      * is logged (ServerRegistry's logger, else error_log) and the visitor gets a plain 500 page: with
      * display_errors on, PHP would print its message and stack trace with status 200. In debug mode, or with
-     * hot(), it is thrown, for PHP and the error page to show.
+     * hot() for a visitor at this computer, it is thrown, for PHP and the error page to show.
      */
     public function run(): void
     {
+        if ($this->studio !== null) {
+            \Lyn\Dev\ActivityStore::keepIn($this->project->cacheDir()); // the app's mails, for Studio's page
+        }
         $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
         try {
@@ -229,11 +232,11 @@ final class App
                 $response = $this->handle($method, $uri, $request->headers, $request->body);
             }
         } catch (Throwable $e) {
-            if ($this->hmr !== null || ServerRegistry::isDebug()) {
+            if (ServerRegistry::isDebug() || ($this->hmr !== null && ErrorPage::isAllowed())) {
                 throw $e;
             }
             ServerRegistry::report($e, $method . ' ' . Request::pathOf($uri));
-            $response = new Response(500, [
+            $response = $this->hmr !== null || ErrorPage::onDevServer() ? $this->withSecurityHeaders(ErrorPage::plain()) : new Response(500, [
                 'Content-Type' => 'text/html; charset=utf-8',
                 'Cache-Control' => 'no-store',
             ] + SecurityHeaders::defaults(), "<!DOCTYPE html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Server error</title></head>\n"
@@ -246,7 +249,8 @@ final class App
     private static function refuseInProduction(string $what): void
     {
         if (\Lyn\Config\Env::isProduction()) {
-            throw new \LogicException("{$what} is for development, and APP_ENV is production (or LYN_ENV)."
+            $why = \Lyn\Config\Env::unknownStage() ?? 'APP_ENV is production (or LYN_ENV)';
+            throw new \LogicException("{$what} is for development, and {$why}."
                 . ' Remove the call from the production entry point (or set APP_ENV to something else where you develop).');
         }
     }

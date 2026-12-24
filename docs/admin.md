@@ -269,7 +269,7 @@ Table, log, stats, and detail cells automatically render semantic badges for boo
 - **Amber**: `pending`, `warning`, `warn`, `medium`, `lead`, `delayed`, `in progress`, `draft`
 - **Red**: `failed`, `error`, `deleted`, `blocked`, `suspended`, `rejected`, `critical`, `high`, `false`
 
-When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto-loaded panels (`table`, `stats`, `chart`, `log`, `detail`) in the same group automatically refresh so tables and KPIs stay in sync.
+When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto-loaded panels (`table`, `stats`, `chart`, `log`, `detail`) in the same group automatically refresh so tables and KPIs stay in sync. **Refresh** reads those panels again; it never repeats a form, an action or an import.
 
 ---
 
@@ -277,7 +277,7 @@ When a `form`, `action`, or `import` succeeds inside a group tab, read-only auto
 
 ### Parameter Binding by Transport
 
-- Route placeholders (`{userId}`) are URL-encoded into the endpoint path.
+- Route placeholders (`{userId}`) are URL-encoded into the endpoint path. `.` and `..` are refused: they would make it another address.
 - `GET` / `DELETE` parameters bind as query-string parameters.
 - `POST` / `PUT` / `PATCH` parameters bind as a JSON request body.
 - `UploadedFile $file` parameters automatically switch the endpoint request to `multipart/form-data` (and `Endpoints::call()` coerces sibling `bool`/`int`/`float` multipart fields cleanly).
@@ -314,6 +314,8 @@ Credentials are verified automatically in this priority order:
 1. **Custom verifier**: `$app->admin(authenticate: fn (string $email, string $password, Request $req): array|bool|null => ...)`
 2. **Environment credentials**: `LYN_ADMIN_PASSWORD_HASH` (or `LYN_ADMIN_PASSWORD`) + optional `LYN_ADMIN_EMAIL` / `LYN_ADMIN_USER` (defaults to `admin`). Make a hash with `php -r "echo password_hash('your password', PASSWORD_DEFAULT);"` (bcrypt; Argon2id works too) and put it between single quotes in `.env`, because it contains `$`: `LYN_ADMIN_PASSWORD_HASH='$2y$12$...'`
 3. **Database `users` table (`Lyn\Auth`)**: verifies email/username against `Auth::tableName()` and `Auth::passwordColumn()` with constant-time dummy-hash protection
+
+While the `users` table decides who gets in and the database can't be reached, the console stays closed for everybody, you included: pages answer `403`, the API `503`, and the terminal or the log has the error. Start the database, or set `LYN_ADMIN_PASSWORD` to get in without it.
 
 ### Localhost Quick Admin Sign-In (Development Only)
 
@@ -423,4 +425,4 @@ Permission Objects are automatically discovered across your `.lyn` project and s
    {is_allowed('tasks.export') ? <a href="/export">Export CSV</a> : <span>Read-only</span>}
    ```
 
-Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content="[...]">` so reactive client-side re-renders and SPA navigations stay 100% consistent with server-side checks. Programmatic definitions (`Permissions::define()`), role/group seeding (`Permissions::createRole()`, `Permissions::createUserGroup()`), OR expressions (`'tasks.edit|tasks.manage'`), and wildcards (`'*'`, `'tasks.*'`) are all supported out of the box.
+Effective permissions for the active user are evaluated on the server during SSR and hydrated into `<meta name="lyn-permissions" content="[...]">` so reactive client-side re-renders and SPA navigations stay 100% consistent with server-side checks. Only pages whose browser code asks for a permission carry the list; the others don't look for it, and with `Db::register()` they don't open the database for it. Programmatic definitions (`Permissions::define()`), role/group seeding (`Permissions::createRole()`, `Permissions::createUserGroup()`), OR expressions (`'tasks.edit|tasks.manage'`), and wildcards (`'*'`, `'tasks.*'`) are all supported out of the box.

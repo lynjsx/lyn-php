@@ -20,9 +20,29 @@ final class Schema
     {
         $blueprint = new Table($table, $connection);
         $definition($blueprint);
-        foreach ($blueprint->toSql($ifNotExists) as $sql) {
-            Db::statement($sql, [], $connection);
+        $statements = $blueprint->toSql($ifNotExists);
+        Db::statement(array_shift($statements), [], $connection);
+        if ($statements === []) {
+            return;
         }
+        // CREATE INDEX IF NOT EXISTS waits on PostgreSQL for every open transaction that wrote to the table, also when the
+        // index is there: an app that says it with each request would stand still behind a long one
+        $there = $ifNotExists && Db::driver($connection) === 'pgsql' ? self::indexes($table, $connection) : [];
+        foreach ($blueprint->indexNames() as $i => $name) {
+            if (!in_array($name, $there, true)) {
+                Db::statement($statements[$i], [], $connection);
+            }
+        }
+    }
+
+    /** @return list<string> the names of a table's indexes on PostgreSQL */
+    private static function indexes(string $table, string $connection): array
+    {
+        return array_column(Db::select(
+            'SELECT c.relname AS name FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid WHERE i.indrelid = to_regclass(?)',
+            [Db::quoteIdentifier($table, $connection)],
+            $connection,
+        ), 'name');
     }
 
     public static function dropIfExists(string $table, string $connection = 'default'): void
@@ -76,7 +96,8 @@ final class Schema
     }
 
     /**
-     * Lists columns of a table (for schema inspection and Lyn Studio).
+     * Lists columns of a table (for schema inspection and Lyn Studio). `pk`: part of the primary key, which may have
+     * several columns.
      *
      * @return list<array{name: string, type: string, nullable: bool, default: mixed, pk: bool}>
      */
@@ -99,8 +120,22 @@ final class Schema
         }
 
         if ($driver === 'pgsql') {
+            // The key is read from pg_constraint, which everybody may read: information_schema.table_constraints has
+            // none of a table's for a user who may only select from it. (conkey leaves out the columns of INCLUDE)
             $rows = Db::select(
-                "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = ? ORDER BY ordinal_position",
+                <<<'SQL'
+                    SELECT c.column_name, c.data_type, c.is_nullable, c.column_default,
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_constraint k
+                            JOIN pg_catalog.pg_class t ON t.oid = k.conrelid
+                            JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+                            JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (k.conkey)
+                            WHERE k.contype = 'p' AND n.nspname = c.table_schema AND t.relname = c.table_name AND a.attname = c.column_name
+                        ) THEN 1 ELSE 0 END AS is_pk
+                    FROM information_schema.columns c
+                    WHERE c.table_schema = current_schema() AND c.table_name = ?
+                    ORDER BY c.ordinal_position
+                    SQL,
                 [$table],
                 $connection,
             );
@@ -109,13 +144,27 @@ final class Schema
                 'type' => (string) $r['data_type'],
                 'nullable' => strtoupper((string) $r['is_nullable']) === 'YES',
                 'default' => $r['column_default'],
-                'pk' => false,
+                'pk' => (int) $r['is_pk'] === 1,
             ], $rows);
         }
 
         if ($driver === 'sqlsrv') {
+            // sys.indexes shows a table's key to whoever has any permission on the table, SELECT too
             $rows = Db::select(
-                "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = ? ORDER BY ORDINAL_POSITION",
+                <<<'SQL'
+                    SELECT c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT,
+                        CASE WHEN EXISTS (
+                            SELECT 1 FROM sys.indexes i
+                            JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+                            JOIN sys.columns k ON k.object_id = ic.object_id AND k.column_id = ic.column_id
+                            JOIN sys.tables t ON t.object_id = i.object_id
+                            JOIN sys.schemas s ON s.schema_id = t.schema_id
+                            WHERE i.is_primary_key = 1 AND s.name = c.TABLE_SCHEMA AND t.name = c.TABLE_NAME AND k.name = c.COLUMN_NAME
+                        ) THEN 1 ELSE 0 END AS IS_PK
+                    FROM INFORMATION_SCHEMA.COLUMNS c
+                    WHERE c.TABLE_NAME = ?
+                    ORDER BY c.ORDINAL_POSITION
+                    SQL,
                 [$table],
                 $connection,
             );
@@ -124,17 +173,20 @@ final class Schema
                 'type' => (string) $r['DATA_TYPE'],
                 'nullable' => strtoupper((string) $r['IS_NULLABLE']) === 'YES',
                 'default' => $r['COLUMN_DEFAULT'],
-                'pk' => false,
+                'pk' => (int) $r['IS_PK'] === 1,
             ], $rows);
         }
 
         $rows = Db::select("SHOW COLUMNS FROM {$q}", [], $connection);
+        // PRI isn't always the primary key: in a table without one, a unique column that can't be null is shown so
+        $key = in_array('PRI', array_column($rows, 'Key'), true)
+            ? array_column(Db::select("SHOW KEYS FROM {$q} WHERE Key_name = 'PRIMARY'", [], $connection), 'Column_name') : [];
         return array_map(static fn (array $r): array => [
             'name' => (string) $r['Field'],
             'type' => (string) $r['Type'],
             'nullable' => strtoupper((string) $r['Null']) === 'YES',
             'default' => $r['Default'],
-            'pk' => strtoupper((string) $r['Key']) === 'PRI',
+            'pk' => in_array($r['Field'], $key, true),
         ], $rows);
     }
 }

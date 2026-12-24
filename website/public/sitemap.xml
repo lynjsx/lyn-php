@@ -28,5 +28,5 @@
   <url><loc>https://lynphp.com/docs/reference</loc><priority>0.7</priority></url>
   <url><loc>https://lynphp.com/components</loc><priority>0.9</priority></url>
   <url><loc>https://lynphp.com/llms.txt</loc><priority>0.7</priority></url>
-  <url><loc>https://lynphp.com/v0.13.1/llms.txt</loc><priority>0.7</priority></url>
+  <url><loc>https://lynphp.com/v0.14.0/llms.txt</loc><priority>0.7</priority></url>
 </urlset>

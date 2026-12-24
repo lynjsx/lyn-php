@@ -47,7 +47,8 @@ page, with any arguments. Treat it like a controller action:
 - **Throw `RpcError` for messages meant for the user**: `throw new RpcError('Name is taken', 409)`. A handler can
   catch it with `try { ... } catch (\Throwable $e) { $error = $e->getMessage(); }`.
 - **Other exceptions are hidden**: the browser gets "Server function save() failed" and the real error goes to
-  `error_log` (or `ServerRegistry::configure(logger: ...)`). The dev server turns on `debug: true` to show it.
+  `error_log` (or `ServerRegistry::configure(logger: ...)`). The dev server shows it to a browser on
+  your own computer, with passwords masked, and in the terminal.
 
 Requests must be `POST` with `Content-Type: application/json` and an `X-Lyn-Rpc: 1` header, and cross-origin
 requests are refused. Together these block cross-site form posts (CSRF). Bodies over 1 MiB are refused

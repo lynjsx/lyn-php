@@ -508,13 +508,19 @@ final class Auth
             return true; // signs in another way (OAuth, a link)
         }
         if (!is_string($mark)) {
-            Session::put(self::PASSWORD_KEY, self::passwordMark($hash));
+            if (Session::canSave()) { // (or the visitor's next request adds it)
+                Session::put(self::PASSWORD_KEY, self::passwordMark($hash));
+            }
             return true;
         }
         if (hash_equals($mark, self::passwordMark($hash))) {
             return true;
         }
-        Session::invalidate();
+        if (Session::canSave()) {
+            Session::invalidate();
+        } else {
+            $_SESSION = []; // closed by the app, and output was sent: signed out here, and again on every next request
+        }
         return false;
     }
 
@@ -830,7 +836,7 @@ final class Auth
                 return self::account($row);
             }
         }
-        foreach (self::impersonatableAccounts($ownTable ? 200 : PHP_INT_MAX) as $account) {
+        foreach (self::accounts($ownTable ? 200 : PHP_INT_MAX) as $account) {
             $same = $id !== null
                 ? (string) ($account[self::$idColumn] ?? $account['id'] ?? '') === (string) $id
                 : $email !== '' && is_string($account['email'] ?? null) && strcasecmp($account['email'], $email) === 0;
@@ -867,11 +873,53 @@ final class Auth
     }
 
     /**
-     * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped).
+     * user() for Studio, which names someone without a name or email by the "id", and finds them by it in the list of
+     * accounts: the value of the id column, also when there is another column that is called "id".
+     *
+     * @internal
+     */
+    public static function userWithId(): mixed
+    {
+        $user = self::user();
+        return is_array($user) && $user !== [] ? ['id' => $user[self::$idColumn] ?? $user['id'] ?? '?'] + $user : $user;
+    }
+
+    /**
+     * Lists accounts available for dev impersonation in Lyn Studio (passwords always stripped). "id" is what
+     * findAccount() takes, as in userWithId().
      *
      * @return list<array<string, mixed>>
      */
     public static function impersonatableAccounts(int $limit = 50): array
+    {
+        return array_map(static fn (array $account): array => ['id' => $account[self::$idColumn] ?? $account['id']] + $account, self::accounts($limit));
+    }
+
+    /**
+     * Accounts whose `role` is one of these (in small letters), wherever they are among all: impersonatableAccounts()
+     * ends after the first ones, which may all be customers.
+     *
+     * @internal
+     * @param list<string> $roles
+     * @return list<array<string, mixed>>
+     */
+    public static function accountsWithRole(array $roles, int $limit = 50): array
+    {
+        $found = [];
+        $table = self::$accountsResolver === null && Db::hasConnection() && \Lyn\Db\Schema::hasTable(self::$table)
+            && in_array('role', array_column(\Lyn\Db\Schema::columns(self::$table), 'name'), true);
+        $rows = $table ? array_map(self::account(...), Db::table(self::$table)->whereIn('role', $roles)->limit($limit)->get()) : [];
+        foreach ([...self::accounts(self::$accountsResolver === null ? $limit : PHP_INT_MAX), ...$rows] as $account) {
+            $id = $account[self::$idColumn] ?? $account['id'] ?? null;
+            if (is_string($account['role'] ?? null) && in_array(strtolower(trim($account['role'])), $roles, true)) {
+                $found[(string) (is_scalar($id) ? $id : count($found))] ??= ['id' => $id] + $account;
+            }
+        }
+        return array_slice(array_values($found), 0, $limit);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private static function accounts(int $limit): array
     {
         if (self::$accountsResolver !== null) {
             $list = array_slice(array_values(array_filter((self::$accountsResolver)(), is_array(...))), 0, $limit);

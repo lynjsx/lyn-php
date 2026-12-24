@@ -125,6 +125,18 @@ final class Request
     }
 
     /**
+     * Whether less of the body arrived than its Content-Length says: the connection ended on the way. PHP hands such a
+     * request on like any other, and `amount=100` cut to `amount=1` would be acted on. Not known for a multipart body,
+     * which PHP reads itself (a file that was cut is one with an upload error), nor for one the web server unpacked.
+     */
+    public static function isCutShort(?string $length, ?string $encoding, ?string $contentType, string $body): bool
+    {
+        return $length !== null && strlen($body) < (int) $length
+            && in_array(strtolower(trim($encoding ?? '')), ['', 'identity'], true)
+            && !str_starts_with(strtolower(ltrim($contentType ?? '')), 'multipart/form-data');
+    }
+
+    /**
      * Builds a Request from PHP globals ($_SERVER, $_GET, $_COOKIE, php://input).
      */
     public static function fromGlobals(int $maxBodyBytes = 1048576): self

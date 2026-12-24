@@ -26,7 +26,7 @@ final class CallTest
             $this->testPhpHelperAndBundling();
             $this->testCompilerVariants();
             $this->testCompileErrors();
-            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            $node = Os::node();
             if ($node !== '') {
                 $this->testBrowserExecution($node);
             }

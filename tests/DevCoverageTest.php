@@ -358,7 +358,7 @@ final class DevCoverageTest
         file_put_contents("{$mirror}/lyn-hmr-linux-arm64", "binary-bytes");
         file_put_contents("{$mirror}/" . HmrBinary::CHECKSUMS, str_repeat('a', 64) . "  other-binary\n");
         $port = HmrBinary::freePort();
-        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', "{$binDir}/mirror"], [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+        $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", '-t', "{$binDir}/mirror"], [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         putenv("LYN_HMR_RELEASES=http://127.0.0.1:{$port}");
         try {
             $ready = false;

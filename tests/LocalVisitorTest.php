@@ -38,10 +38,25 @@ final class LocalVisitorTest
         'X-Client-IP' => ['host' => 'localhost', 'x-client-ip' => '203.0.113.9'],
         'X-Cluster-Client-IP' => ['host' => 'localhost', 'x-cluster-client-ip' => '203.0.113.9'],
         'Fly-Client-IP' => ['host' => 'localhost', 'fly-client-ip' => '203.0.113.9'],
+        'X-Original-Forwarded-For' => ['host' => 'localhost', 'x-original-forwarded-for' => '203.0.113.9'],
+        'Fastly-Client-IP' => ['host' => 'localhost', 'fastly-client-ip' => '203.0.113.9'],
+        'X_Envoy.Connecting IP, another spelling' => ['host' => 'localhost', 'x_envoy.connecting_ip' => '203.0.113.9'],
         'a tunnel in front of a local proxy' => ['host' => 'localhost', 'x-forwarded-for' => '203.0.113.9:4000, 127.0.0.1'],
         'Forwarded after a quote the visitor left open' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1:, for="203.0.113.9:4711";host="localhost:8080"'],
         'the same with a bracket' => ['host' => 'localhost', 'forwarded' => 'for="[::1], for="[2001:db8::7]:4711"'],
         'the same without quotes of its own' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1:, for=203.0.113.9'],
+        'text after an address in Forwarded' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1 evil'],
+        'text after an address in quotes' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1"x'],
+        'a quote that isn\'t closed' => ['host' => 'localhost', 'forwarded' => 'for="127.0.0.1'],
+        'an open quote around the proxy\'s own' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1;ext="a, for=203.0.113.9'],
+        'for= after a space' => ['host' => 'localhost', 'forwarded' => 'proto=https for=203.0.113.9'],
+        'for= that isn\'t in front' => ['host' => 'localhost', 'forwarded' => 'proto=https;by=127.0.0.1; for=203.0.113.9'],
+        'for= without an address' => ['host' => 'localhost', 'forwarded' => 'for='],
+        'for= with an empty text' => ['host' => 'localhost', 'forwarded' => 'for=""'],
+        'no pairs' => ['host' => 'localhost', 'forwarded' => '127.0.0.1'],
+        'an open quote in X-Forwarded-For' => ['host' => 'localhost', 'x-forwarded-for' => '"127.0.0.1'],
+        'a quote at its end' => ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1"'],
+        'an open quote around a name' => ['host' => 'localhost', 'x-forwarded-host' => '"localhost'],
         'more than an address' => ['host' => 'localhost', 'x-forwarded-for' => '127.0.0.1:80 203.0.113.9'],
         'Forwarded' => ['host' => 'localhost', 'forwarded' => 'for=127.0.0.1, for="[2001:db8::7]:4711";proto=https'],
         'an address it hides' => ['host' => 'localhost', 'x-forwarded-for' => 'unknown'],
@@ -57,6 +72,8 @@ final class LocalVisitorTest
         'no Host' => [],
         'behind lyn-hmr' => ['host' => 'localhost:8080', 'x-forwarded-for' => '127.0.0.1', 'x-forwarded-host' => 'localhost:8080', 'x-forwarded-proto' => 'http'],
         'a local proxy' => ['host' => 'localhost', 'forwarded' => 'for="[::1]:4711";proto=http;host=localhost:8080', 'x-real-ip' => '::1'],
+        'Forwarded in every way it may be written' => ['host' => 'localhost', 'forwarded' => 'ext="a\\"b, for=203.0.113.9";FOR = "127.0.0.\\1" , ,for=[::1]:80;by=203.0.113.9;'],
+        'quotes in pairs' => ['host' => 'localhost', 'x-forwarded-for' => '"127.0.0.1", "[::1]:80"', 'x-forwarded-host' => '"localhost:8080"'],
         'an empty header' => ['host' => 'localhost', 'x-forwarded-for' => ''],
     ];
 
@@ -349,7 +366,7 @@ final class LocalVisitorTest
         // As behind lyn-hmr, which connects from this computer and says who for in X-Forwarded-For
         foreach (['polling' => [], 'behind lyn-hmr' => [HmrBinary::PROXY_ENV => '1']] as $mode => $env) {
             $server = proc_open([Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, "--port={$port}", '--poll'],
-                [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, $env + getenv());
+                [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, $dir, $env + getenv());
             Assert::true(is_resource($server));
             try {
                 $status = static fn (string ...$headers): int => (int) (explode(' ', self::raw($port, $headers))[1] ?? 0);
@@ -378,8 +395,7 @@ final class LocalVisitorTest
                 Assert::same(403, $status('X-A: b', ' c', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a folded line");
                 Assert::same(403, $status('X-A', 'X-Forwarded-For: 203.0.113.9'), "{$mode}: after a line without a colon");
             } finally {
-                proc_terminate($server);
-                proc_close($server);
+                Os::stop($server);
             }
             $port = HmrBinary::freePort();
         }
@@ -409,10 +425,10 @@ final class LocalVisitorTest
         }
         $dir = $this->dir();
         $binary = "{$dir}/lyn-hmr.sh";
-        foreach (['v0.13.0 (protocol 1)' => false, 'v0.13.1 (protocol 2)' => true, 'v9 (protocol 10)' => true, 'something else' => false] as $version => $names) {
+        foreach (['v0.13.0 (protocol 1)' => false, 'v0.13.1 (protocol 2)' => false, 'v0.14.0 (protocol 3)' => true, 'v9 (protocol 10)' => true, 'something else' => false] as $version => $names) {
             file_put_contents($binary, "#!/bin/sh\necho 'lyn-hmr {$version}'\n");
             chmod($binary, 0755);
-            Assert::same($names, HmrBinary::namesVisitors($binary), $version);
+            Assert::same($names, HmrBinary::isCurrent($binary), $version);
         }
         file_put_contents($binary, "#!/bin/sh\nexit 126\n");
         putenv('LYN_HMR_BIN');
@@ -422,7 +438,7 @@ final class LocalVisitorTest
         $port = HmrBinary::freePort();
         $this->files($dir);
         $command = [Assert::php(), dirname(__DIR__) . '/bin/lyn', 'serve', $dir, '--host=0.0.0.0', "--port={$port}"];
-        $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
+        $server = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, $dir, ['LYN_HMR_BIN' => $binary] + getenv());
         Assert::true(is_resource($server));
         $out = '';
         while (!str_contains($out, 'Press Ctrl+C') && ($line = fgets($pipes[1])) !== false) {

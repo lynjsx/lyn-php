@@ -6,7 +6,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 
 | Command | Description |
 | --- | --- |
-| `lyn new <dir> [--minimal\|--api\|--saas]` | Scaffold a new Lyn application with chosen starter preset |
+| `lyn new <dir> [--minimal\|--api\|--saas] [--ext=lphp]` | Scaffold a new Lyn application with chosen starter preset; `--ext=lphp` names its source files `.lphp` instead of `.lyn` |
 | `lyn serve [target] [--port 8080] [--split] [--replicas N] [--worker-ports 4610-4619] [--service name]` | Start the dev server (hot reload + Lyn Studio + optional microservice split) |
 | `lyn check [target] [--format=text\|github\|json]` | Static-check every `.lyn` file for compile, type, and route problems (CI-ready) |
 | `lyn list [target] [--json]` | List pages, JSON endpoints, components, and server functions (with why a function runs on the server, when markup calls it) |
@@ -25,7 +25,7 @@ Every command works against a Lyn project (`lyn.json` in the current directory o
 | `lyn lsp [target]` | Start the built-in stdio Language Server Protocol (LSP 3.17) server for Neovim, Zed, Helix, PhpStorm, and VS Code |
 | `lyn make <Folder/Name> [target] [--island]` | Generate a new `.lyn` component |
 | `lyn make:model <Name> [target] [--migration]` | Generate an ActiveRecord ORM model (and optional migration) |
-| `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList) |
+| `lyn make:crud <Model> [target] [--fields=...] [--virtual] [--auth]` | Generate a full-stack CRUD page (DataTable or VirtualList). Columns that hold secrets (`password_hash`, `remember_token`) or decide who may do what (`role`, `is_admin`) are left out, unless `--fields` names them |
 | `lyn make:migration <name> [target]` | Create a timestamped migration file |
 | `lyn ui:list \| ui:add \| ui:export \| ui:install` | Manage built-in & shareable `.lyn` UI components |
 | `lyn cache [target]` / `lyn clear [target]` | Precompile & freeze production cache, or wipe `.lyn-cache` |
@@ -146,5 +146,8 @@ vendor/bin/lyn clear
 vendor/bin/lyn cache
 vendor/bin/lyn migrate
 ```
+
+An app made by `lyn new` runs its migrations by itself while you develop. In production it leaves them to this step, and
+opens the database at the first query: a page that asks nothing of the database doesn't wait for it.
 
 > Note: `lyn build` produces a static HTML/JS bundle with no PHP backend. If any event handler calls a server function, `build` prints a warning because RPC calls require a running PHP endpoint.

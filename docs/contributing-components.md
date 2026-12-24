@@ -107,7 +107,8 @@ are no container; look at the source (the **Code** tab) of a repository you don'
 
 - It runs in a PHP process of its own, never inside the app: without the app's environment (no keys, no
   passwords), in a temporary folder that is deleted afterwards, for at most 10 seconds and with a limit on its memory
-  and output. PHP's file functions reach only that folder, which has its own copy of Lyn, and a demo can't write files.
+  and output. PHP's file functions reach only that folder, which has its own copy of Lyn, and a demo can't write files
+  (it can in that folder on Windows, before PHP 8.3 and without the `posix` extension: only the system can forbid it).
   Of PHP's extensions it has only those that work on data (`mbstring`, `intl`, `bcmath`, `json`…): nothing that starts
   programs or opens connections. On macOS the system's sandbox holds it as well.
 - Where PHP 8.5 or newer has an extension such as `soap` built in and there is no such sandbox, Studio says so and runs no

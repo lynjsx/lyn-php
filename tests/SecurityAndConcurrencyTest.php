@@ -19,6 +19,7 @@ use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Middleware;
 use Lyn\Project;
+use Lyn\Runtime\PrivateDir;
 use Lyn\Runtime\ServerRegistry;
 use PDOException;
 
@@ -40,6 +41,7 @@ final class SecurityAndConcurrencyTest
 {
     public function run(): void
     {
+        $this->foldersNobodyElseCanChange();
         Db::reset();
         Auth::reset();
         RateLimiter::reset();
@@ -193,7 +195,7 @@ final class SecurityAndConcurrencyTest
             $profiler->recordRequest(new Request('GET', '/test'), Response::text('ok'), 1.2);
             $profFile = $project->cacheDir() . '/studio-profiler.json';
             Assert::true(is_file($profFile), 'profiler file written');
-            Assert::same(0600, fileperms($profFile) & 0777, 'profiler file restricted to 0600');
+            Os::assertMode(0600, $profFile, 'profiler file restricted to 0600');
         } finally {
             self::rmDir($dir);
             Db::reset();
@@ -215,5 +217,40 @@ final class SecurityAndConcurrencyTest
             $f->isDir() ? @rmdir($f->getPathname()) : @unlink($f->getPathname());
         }
         @rmdir($dir);
+    }
+
+    /** Compiled code, locks and revoked tokens are in the temp folder: one that another account could change is refused */
+    private function foldersNobodyElseCanChange(): void
+    {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            return; // no modes there
+        }
+        $root = sys_get_temp_dir() . '/lyn_private_' . bin2hex(random_bytes(4));
+        mkdir($root, 0700);
+        try {
+            Assert::same("{$root}/new", PrivateDir::ensure("{$root}/new"));
+            Assert::same(0700, fileperms("{$root}/new") & 0777);
+            chmod("{$root}/new", 0755);
+            Assert::same("{$root}/new", PrivateDir::ensure("{$root}/new"), 'others may read it');
+            foreach ([0770, 0707, 0720, 0702] as $mode) {
+                chmod("{$root}/new", $mode);
+                Assert::throws(static fn () => PrivateDir::ensure("{$root}/new"), "{$root}/new can't be used", decoct($mode));
+            }
+            chmod("{$root}/new", 0700);
+            symlink("{$root}/new", "{$root}/link");
+            symlink("{$root}/nowhere", "{$root}/dangling");
+            file_put_contents("{$root}/file", '');
+            foreach (['link', 'dangling', 'file', 'no/such/parent'] as $name) {
+                Assert::throws(static fn () => PrivateDir::ensure("{$root}/{$name}"), "{$name} can't be used", $name);
+            }
+            Assert::true(!file_exists("{$root}/nowhere"), 'nothing is made where a link leads');
+            // Without ext-posix the account is that of a new file
+            file_put_contents("{$root}/temp.php", '<?php require ' . var_export(dirname(__DIR__) . '/src/Runtime/PrivateDir.php', true) . '; echo Lyn\Runtime\PrivateDir::temp("x");');
+            file_put_contents("{$root}/no-posix.ini", 'disable_functions=posix_geteuid');
+            $command = 'PHP_INI_SCAN_DIR=:' . escapeshellarg($root) . ' TMPDIR=' . escapeshellarg($root) . ' ' . Assert::phpCommand() . ' ' . escapeshellarg("{$root}/temp.php");
+            Assert::same("{$root}/lyn-" . fileowner($root) . '/x', (string) shell_exec($command . ' 2>&1'));
+        } finally {
+            Os::remove($root);
+        }
     }
 }

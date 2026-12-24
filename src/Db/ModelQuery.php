@@ -281,10 +281,10 @@ final class ModelQuery
         return $this->scopedQuery()->delete();
     }
 
-    /** Permanently deletes matching records regardless of soft deletes. */
+    /** Permanently deletes matching records, in the trash or not; after onlyTrashed() only those in the trash. */
     public function forceDelete(): int
     {
-        return $this->query->delete();
+        return ($this->onlyTrashed ? $this->scopedQuery() : $this->query)->delete();
     }
 
     private function scopedQuery(): Query
@@ -294,12 +294,12 @@ final class ModelQuery
         }
         $col = ($this->modelClass)::deletedAtColumn();
         if ($this->onlyTrashed) {
-            return $this->query->whereNotNull($col);
+            return $this->query->together()->whereNotNull($col);
         }
         if ($this->includeTrashed) {
             return $this->query;
         }
-        return $this->query->whereNull($col);
+        return $this->query->together()->whereNull($col);
     }
 
     /** @param list<TModel> $models */

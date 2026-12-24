@@ -42,6 +42,34 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: hmr/go.mod
+      # jsdom, for the tests of Studio's page (tests/SharedPagesTest.php); without it only the small DOM is used
+      - name: Node packages
+        run: npm ci --ignore-scripts
+      - name: Tests
+        run: php tests/run.php
+
+  # Faults that only Windows has (paths, permissions, processes) don't show anywhere else
+  windows:
+    name: PHP 8.4 / Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.4'
+          # The last ones are on by default elsewhere, but PHP for Windows has them as files that its php.ini has to name
+          extensions: mbstring, pdo, pdo_sqlite, sqlite3, fileinfo, openssl, curl, sodium
+          coverage: none
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: hmr/go.mod
+      - name: Node packages
+        run: npm ci --ignore-scripts
       - name: Tests
         run: php tests/run.php
 
@@ -50,7 +78,7 @@ jobs:
   apcu:
     name: PHP 8.4 + APCu
     runs-on: ubuntu-latest
-    # A real Redis for CacheTest; the other jobs use tests/redis-server.php
+    # A real Redis for CacheTest and StudioActivityTest; the other jobs use tests/redis-server.php
     services:
       redis:
         image: redis:7
@@ -78,6 +106,8 @@ jobs:
       - name: APCu is on
         run: |
           php -r 'exit(function_exists("apcu_enabled") && apcu_enabled() ? 0 : 1);'
+      - name: Node packages
+        run: npm ci --ignore-scripts
       - name: Tests
         run: php tests/run.php
 
@@ -111,12 +141,12 @@ jobs:
             sudo ln -sf "$bindir/phpdbg$ver" "$bindir/phpdbg"
           fi
           "$bindir/phpdbg" -V
-      # The report measures a plain (not minified) build of the runtime, made with runtime/build.mjs
+      # The report measures a plain (not minified) build of the runtime, made with runtime/build.mjs; and jsdom
       - name: Node packages
         run: npm ci --ignore-scripts
       - name: Coverage, with a floor
-        # The floor: just under what this job last measured (97.63%). Raise it as coverage grows, never lower it
-        run: php tests/coverage.php --summary --min=97.5
+        # The floor: just under what this job last measured (97.73%). Raise it as coverage grows, never lower it
+        run: php tests/coverage.php --summary --min=97.7
 
   # Db, Model, Queue, Live and Schedule on real database servers: DDL, dialects, savepoints, row locks and error
   # codes that SQLite can't check (tests/DatabaseDriversTest.php; tests/TestDb.php gives each run its own schema or

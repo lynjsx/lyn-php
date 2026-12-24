@@ -29,7 +29,7 @@ final class AdminDevSignInTest
         'theDeveloperMaySignInWithoutAPassword', 'aTunnelsVisitorMayNot', 'anAddressFromElsewhereTurnsItOff', 'theHostMustBeThisMachine',
         'thePeerMustBeThisMachine', 'aConfiguredLoginTurnsItOff', 'aPasswordKeepsTheHostCheckInDevelopment',
         'aPasswordOnAServerLeavesTheHostAlone', 'accessRulesAndHosts', 'changedAccountsAreSignedOut', 'wrongTypedIds',
-        'behindTheHmrBinary',
+        'behindTheHmrBinary', 'closedWhileTheDatabaseIsDown',
     ];
 
     private const PREFIX = AdminPanel::PREFIX;
@@ -71,7 +71,7 @@ final class AdminDevSignInTest
             $_SERVER = $server;
             Db::reset();
             self::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -296,6 +296,44 @@ final class AdminDevSignInTest
         }
         Assert::same(403, $this->devLogin($app, self::LOCAL, 999)->status, 'no such account');
         Assert::same(200, $this->devLogin($app, self::LOCAL, (string) $this->adminId)->status, 'an id as text is the same account');
+    }
+
+    /** Whether the app has accounts can't be told then: "none" would open the console to whoever asks */
+    private function closedWhileTheDatabaseIsDown(): void
+    {
+        Session::put('_lyn_admin_auth', ['id' => $this->adminId, 'name' => 'Maya', 'email' => 'maya@example.com', 'role' => 'admin']);
+        Db::register('sqlite:' . $this->dir . '/ui/pages/index.lyn/app.sqlite'); // (below a file: can't be opened)
+        $app = (new App($this->project))->hot();
+        $log = $this->dir . '/errors.log';
+        $before = ini_set('error_log', $log);
+        try {
+            foreach (['GET /api/schema', 'GET /api/me', 'POST /api/invoke', 'POST /api/login'] as $call) {
+                [$method, $path] = explode(' ', $call);
+                $answer = $app->handle($method, self::PREFIX . $path, self::CALL + self::LOCAL, '{"email":"maya@example.com","password":"s3cret-pass","fn":"x"}');
+                Assert::same(503, $answer->status, "{$call}: {$answer->body}");
+                Assert::contains("The database can't be reached", $answer->body, $call);
+                Assert::notContains('SQLSTATE', $answer->body, $call);
+            }
+            $page = $app->handle('GET', self::PREFIX, self::LOCAL);
+            Assert::same(403, $page->status, $page->body);
+            Assert::contains('The database can&#039;t be reached', $page->body);
+            Assert::notContains('SQLSTATE', $page->body);
+            Assert::same(200, $app->handle('GET', self::PREFIX . '/login', self::LOCAL)->status, 'the sign-in page itself');
+            Assert::same(403, $this->devLogin($app, self::LOCAL)->status);
+
+            // What doesn't need the accounts goes on: a password of its own, or the app's choice to ask for none
+            $open = (new App($this->project))->hot()->admin(requireLogin: false)->handle('GET', self::PREFIX . '/api/schema', self::CALL + self::LOCAL);
+            Assert::same(200, $open->status, $open->body);
+            putenv('LYN_ADMIN_PASSWORD=long-enough-password');
+            Env::reset();
+            $app = (new App($this->project))->hot();
+            Assert::same(401, $app->handle('GET', self::PREFIX . '/api/schema', self::CALL + self::LOCAL)->status);
+            Assert::same(200, $app->handle('POST', self::PREFIX . '/api/login', self::CALL + self::LOCAL, '{"email":"admin","password":"long-enough-password"}')->status);
+            $open = $app->handle('GET', self::PREFIX . '/api/schema', self::CALL + self::LOCAL);
+            Assert::same(200, $open->status, $open->body);
+        } finally {
+            ini_set('error_log', (string) $before);
+        }
     }
 
     /** lyn-hmr passes every request on, and says for whom: X-Forwarded-For has one address, a tunnel's visitor's too */

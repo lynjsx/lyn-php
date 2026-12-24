@@ -19,8 +19,7 @@ namespace Lyn\Http;
 final class LocalVisitor
 {
     /** Headers in which proxies name the visitor's address. lyn-hmr (hmr/visitor.go) reads the same ones */
-    private const ADDRESS_HEADERS = ['x-forwarded-for', 'x-real-ip', 'cf-connecting-ip', 'true-client-ip', 'x-client-ip',
-        'x-cluster-client-ip', 'fly-client-ip'];
+    private const ADDRESS_HEADERS = 'forwarded-for|real-ip|connecting-ip|client-ip';
 
     /**
      * @param string $peer the address that connected (REMOTE_ADDR), never one from a header
@@ -61,9 +60,8 @@ final class LocalVisitor
                     // No header has such a name: PHP's server makes one of a folded line and the header after it
                     preg_match('/\s/', (string) $name) === 1 => true,
                     // It also joins a line without a colon to the next header: X-A and X-Forwarded-For
-                    preg_match('/.(' . implode('|', self::ADDRESS_HEADERS) . ')$/D', $key, $m) === 1 => self::hasRemote(explode(',', $value)),
-                    in_array($key, self::ADDRESS_HEADERS, true) => self::hasRemote(explode(',', $value)),
-                    $key === 'forwarded' => self::hasRemote(self::forwarded($value, 'for')) || self::hasOtherHost(self::forwarded($value, 'host'), $host),
+                    preg_match('/(?:' . self::ADDRESS_HEADERS . ')$/D', $key) === 1 => self::hasRemote(explode(',', $value)),
+                    $key === 'forwarded' => self::isForwardedElsewhere($value, $host),
                     // A tunnel that asks for localhost here tells the name the visitor used
                     $key === 'x-forwarded-host' => self::hasOtherHost(explode(',', $value), $host),
                     default => false,
@@ -127,7 +125,7 @@ final class LocalVisitor
     private static function hasRemote(array $hops): bool
     {
         foreach ($hops as $hop) {
-            $hop = trim($hop, " \t\"");
+            $hop = self::unquoted($hop);
             // The address alone, 192.0.2.1:4711 or [2001:db8::1]:4711. Anything more isn't an address: a quote the
             // visitor left open can swallow what the proxy added after it
             $address = preg_match('/^(?|\[([^\[\]]+)\]|([^:\[\]]+))(?::\d+)?$/D', $hop, $m) === 1 ? $m[1] : $hop;
@@ -142,7 +140,7 @@ final class LocalVisitor
     private static function hasOtherHost(array $names, ?string $host): bool
     {
         foreach ($names as $name) {
-            $name = trim($name, " \t\"");
+            $name = self::unquoted($name);
             if ($name !== '' && !self::isLocalHost($name) && ($host === null || self::hostName($name) !== $host)) {
                 return true;
             }
@@ -150,11 +148,33 @@ final class LocalVisitor
         return false;
     }
 
-    /** @return list<string> the for= or host= values of a Forwarded header (RFC 7239) */
-    private static function forwarded(string $value, string $what): array
+    /**
+     * Whether a Forwarded header (RFC 7239) names an address or host elsewhere, or isn't one: `for=127.0.0.1 evil`, or
+     * a quote left open, could be what a visitor sent to hide what the proxy added after it.
+     */
+    private static function isForwardedElsewhere(string $value, ?string $host): bool
     {
-        preg_match_all('/(?:^|[;,])\s*' . $what . '\s*=\s*("[^"]*"|[^;,\s]*)/i', $value, $found);
-        return array_values($found[1]);
+        $for = $hosts = [];
+        for ($at = 0; $at < strlen($value); $at += strlen($m[0])) {
+            if (preg_match('/[ \t;,]*(?:([\w!#$%&\'*+.^`|~-]+)[ \t]*=[ \t]*("(?:[^"\\\\]|\\\\.)*"|[^\s;,"\\\\]+)[ \t]*(?=[;,]|\z)|\z)/A', $value, $m, 0, $at) !== 1) {
+                return true;
+            }
+            $name = strtolower($m[1] ?? '');
+            $given = stripslashes($m[2] ?? '');
+            if ($name === 'for') {
+                $for[] = trim($given, " \t\"") === '' ? 'unknown' : $given;
+            } elseif ($name === 'host') {
+                $hosts[] = $given;
+            }
+        }
+        return self::hasRemote($for) || self::hasOtherHost($hosts, $host);
+    }
+
+    /** Without the white space around it and one pair of quotes. A quote that has no other stays: that is no address. */
+    private static function unquoted(string $value): string
+    {
+        $value = trim($value, " \t");
+        return strlen($value) > 1 && $value[0] === '"' && str_ends_with($value, '"') ? trim(substr($value, 1, -1), " \t") : $value;
     }
 
     /**

@@ -38,6 +38,16 @@ final class MarkupTest
         Assert::same('a&amp;<i>b</i>', (string) Html::fragment('a&', new RawHtml('<i>b</i>'), null));
         // Compiled markup passes the tag names written in its source; anything else as a tag name would be markup
         Assert::same('<my-el_2 a="1"></my-el_2>', (string) Html::element('my-el_2', ['a' => 1]));
+        $object = new class () implements \Stringable {
+            public function __toString(): string
+            {
+                return "\nb";
+            }
+        };
+        // Browsers leave out the first line break of a textarea, whatever kind of value it is from
+        foreach ([[null, ''], [false, ''], ['', ''], [true, '1'], [0, '0'], [1.5, '1.5'], ["a\n", "a\n"], ["\na", "\n\na"], ["\r\n<", "\n\r\n&lt;"], ["\ra", "\n\ra"], [$object, "\n\nb"], [new RawHtml("\n&lt;"), "\n\n&lt;"]] as [$value, $text]) {
+            Assert::same("<textarea>{$text}</textarea>", (string) Html::element('textarea', ['value' => $value], 'child'), json_encode($text));
+        }
         foreach (['img src=x onerror=alert(1)', 'p><script>alert(1)</script', '', '1p', "p\n", '#node', 'svg:script'] as $tag) {
             Assert::throws(static fn () => Html::element($tag, [], 'x'), 'Not a tag name', 'tag ' . json_encode($tag));
         }
@@ -68,7 +78,7 @@ final class MarkupTest
             }
             PHP)->phpCode;
         Assert::contains(
-            "return new \\Lyn\\Runtime\\RawHtml('<article class=\"card\"><h2>' . \\Lyn\\Runtime\\Html::child((\$title)) . '</h2><p>Tags &amp; more: <b>' . \\Lyn\\Runtime\\Html::child((count(\$tags))) . '</b></p><hr></article>');",
+            "return new \\Lyn\\Runtime\\RawHtml('<article class=\"card\"><h2>' . \\Lyn\\Runtime\\Html::child((\$title)) . '</h2><p>Tags &amp; more: <b>' . \\Lyn\\Runtime\\Html::child((count(\$tags))) . '</b></p><hr></article>')",
             $php,
             'nested markup is one string: static parts written out and escaped, values between them',
         );

@@ -300,7 +300,7 @@ final class OAuth
         if ($userRes['status'] < 200 || $userRes['status'] >= 300) {
             throw new RuntimeException("OAuth user profile request failed (HTTP {$userRes['status']})");
         }
-        $raw = json_decode($userRes['body'], true);
+        $raw = json_decode($userRes['body'], true, 512, JSON_BIGINT_AS_STRING); // (an id can be longer than PHP's int)
         if (!is_array($raw)) {
             throw new RuntimeException('OAuth user profile response was not valid JSON');
         }
@@ -400,7 +400,11 @@ final class OAuth
     /** @param array<string, mixed> $raw */
     private static function extractId(string $provider, array $raw): string
     {
-        $id = $raw['sub'] ?? $raw['id'] ?? '';
+        // Without one, everybody of whom the provider says nothing would be the same account
+        $id = $raw['sub'] ?? $raw['id'] ?? null;
+        if ((!is_string($id) && !is_int($id) && !is_float($id)) || trim((string) $id) === '') {
+            throw new RuntimeException("The profile that {$provider} sent has no id, so nobody can be signed in with it");
+        }
         return (string) $id;
     }
 

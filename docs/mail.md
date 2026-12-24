@@ -43,8 +43,8 @@ If `Mailer::send()` runs before any `Mailer::use*()` call, what happens depends 
 | `APP_ENV` | What happens |
 |---|---|
 | `local`, `dev`, `development`, `testing`, `test` | The whole message is written to PHP's error log, so you can copy links from it |
-| `production`, `prod` | `send()` throws: a production server must not put reset links in its log instead of sending them |
-| unset or anything else | Only the recipients and subject are logged, not the body, and nothing is sent |
+| Any other name, such as `production` or `staging` | `send()` throws: a production server must not put reset links in its log instead of sending them |
+| not set | Only the recipients and subject are logged, not the body, and nothing is sent |
 
 To keep mail in a file on purpose, call `Mailer::useLog(__DIR__ . '/storage/mail.log')`.
 
@@ -78,6 +78,10 @@ commas, quotes, angle brackets or other special characters as a quoted string (`
 non-ASCII name as RFC 2047 encoded words, so a name like `Bob <attacker@evil.com>, Bob` stays one display name and
 can't add a recipient. Addresses with a quoted local part (`"a,b"@x.com`) and header names containing `:` or spaces
 are refused.
+
+## Seeing Mail in Development
+
+[Lyn Studio](studio.md) → **Activity → Sent Mail** shows the last 50 mails the app sent, or failed to send, from the web server and from `lyn queue:work`, however they went out. To look at mail without sending it, use `Mailer::useLog()` or no mailer at all in development: it is listed as `logged`. Nothing is kept in production ([what is kept](studio.md#what-is-kept-for-these-pages)).
 
 ## Testing Emails
 

@@ -264,8 +264,10 @@ without being compared, unless it reads other values that changed (`$selected` i
 only that row, also when the handler assigns the list anew (`$rows = array_filter(...)`) or the rows come
 back from the server. Rows
 that call functions from your `.lyn` files, `rand()` or `time()`, or hold markup, are compared every time.
-Rows with form fields (`<input>`, `<select>`, `<textarea>`) are built element by element, so the first
-re-render keeps what was typed into the page the server sent.
+Rows with form fields (`<input>`, `<select>`, `<textarea>`) are built element by element. What a visitor typed or
+chose in an `<input>` or `<textarea>` before the page's JavaScript ran stays when it starts; the next re-render of
+that markup shows the state again, so give the field a handler that stores what it holds. A `<select>` shows the
+state from the start.
 
 ## Components in markup the browser re-renders
 

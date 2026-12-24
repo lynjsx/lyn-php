@@ -8,17 +8,14 @@ use function Coop\Ui\Data\{authenticateUser, getMemberBySession, getNavBadges, l
 
 /*
  * Who is signed in. The store keeps its own session table (sid => member); the browser holds the sid in a
- * PHP session, so it never reaches JavaScript. Pages and server functions both start here.
+ * PHP session (bootstrap.php names it), so it never reaches JavaScript. Pages and server functions both start here.
  */
-
-const SESSION_NAME = 'coop_session';
 
 /** The session's sid, read without holding PHP's session lock for the rest of the request. */
 function sessionSid(): ?string
 {
     if (session_status() === PHP_SESSION_NONE) {
-        session_name(SESSION_NAME);
-        session_start(['read_and_close' => true, 'cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+        session_start(['read_and_close' => true]);
     }
     $sid = $_SESSION['coop_sid'] ?? null;
     return is_string($sid) && $sid !== '' ? $sid : null;
@@ -30,8 +27,7 @@ function rememberSid(?string $sid): void
     if (session_status() === PHP_SESSION_ACTIVE) {
         session_write_close();
     }
-    session_name(SESSION_NAME);
-    session_start(['cookie_httponly' => true, 'cookie_samesite' => 'Lax']);
+    session_start();
     session_regenerate_id(true);
     if ($sid === null) {
         unset($_SESSION['coop_sid']);

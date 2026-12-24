@@ -7,6 +7,7 @@ namespace Lyn;
 use Lyn\Compiler\CompiledFile;
 use Lyn\Compiler\CompileError;
 use Lyn\Compiler\FileCompiler;
+use Lyn\Compiler\SourceFile;
 use Lyn\Runtime\ComponentRegistry;
 use Lyn\Runtime\PageRenderer;
 use Lyn\Runtime\RawHtml;
@@ -64,10 +65,10 @@ final class Lyn
             throw new RuntimeException("Cannot create the Lyn cache directory {$cacheDir}");
         }
 
-        $real = realpath($sourcePath) ?: $sourcePath;
+        $real = Runtime\Path::of($sourcePath);
         clearstatcache(true, $real);
         $hash = sha1($real . ':' . filemtime($real) . ':' . filesize($real) . ':' . self::compilerSignature());
-        $compiledPath = $cacheDir . '/' . basename($sourcePath, '.lyn') . '.' . $hash . '.php';
+        $compiledPath = $cacheDir . '/' . SourceFile::name($sourcePath) . '.' . $hash . '.php';
 
         if (!is_file($compiledPath)) {
             $source = file_get_contents($real);
@@ -81,7 +82,7 @@ final class Lyn
             }
             // Write then rename, so a concurrent request never includes a half-written file
             $tmp = $compiledPath . '.' . bin2hex(random_bytes(6)) . '.tmp';
-            if (file_put_contents($tmp, $compiled->phpCode) === false || !rename($tmp, $compiledPath)) {
+            if (file_put_contents($tmp, $compiled->phpCode) === false || !Runtime\Path::move($tmp, $compiledPath)) {
                 @unlink($tmp);
                 throw new RuntimeException("Cannot write the compiled file {$compiledPath}");
             }
@@ -113,13 +114,33 @@ final class Lyn
      */
     public static function loadFile(string $sourcePath): void
     {
-        $real = realpath($sourcePath) ?: $sourcePath;
+        $real = Runtime\Path::of($sourcePath);
         $compiledPhp = self::compileFile($sourcePath);
 
         if ((self::$loadedFiles[$real] ?? null) !== $compiledPhp) {
             self::$loadedFiles[$real] = $compiledPhp;
             require_once $compiledPhp;
         }
+    }
+
+    /**
+     * The .lyn file a compiled file came from, of the project in use or a file loaded on its own, for error messages.
+     *
+     * @internal
+     */
+    public static function sourceOfCompiled(string $file): ?string
+    {
+        $project = Runtime\Loader::source();
+        $source = $project instanceof Project ? $project->sourceOfCompiled($file) : null;
+        if ($source !== null) {
+            return $source;
+        }
+        foreach (self::$loadedFiles as $path => $compiled) {
+            if ($file === $compiled || $file === realpath($compiled)) { // (PHP names a file by its real path)
+                return (string) $path;
+            }
+        }
+        return null;
     }
 
     /**

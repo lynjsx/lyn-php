@@ -95,7 +95,8 @@ Set these environment variables on your nodes (no `app/boot.php` wiring needed â
 Every node holds `INTERNAL_SERVICE_KEY`, so one compromised worker can sign calls to every other node, as any
 caller and any user. Per-service keys remove that: each caller signs with its own Ed25519 secret key, and each
 node lists the public keys it accepts, by caller name. A node that holds only public keys can verify calls but
-can't make one. (Needs the `sodium` extension, which PHP bundles.)
+can't make one. (Needs the `sodium` extension, which PHP bundles; on Windows, put
+`extension=sodium` in php.ini.)
 
 Make a keypair for each node that calls others: the gateway, and any worker that calls on to another.
 

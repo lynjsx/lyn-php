@@ -344,7 +344,7 @@ final class QueueTest
         $retryState = Queue::progress($failId);
         Assert::same('pending', $retryState['status'] ?? null, 'retried tracked job returns to pending with error');
         Assert::same(40, $retryState['progress'] ?? -1);
-        Assert::same('The job failed', $retryState['error'] ?? null, 'pages see no exception text outside debug mode');
+        Assert::same('The job failed', $retryState['error'] ?? null, 'pages see no exception text');
 
         // Second attempt exhausts maxAttempts -> status becomes 'failed'
         Assert::same('failed', Queue::workNext('default', 'w1', 60, null, $now + 10));
@@ -352,6 +352,9 @@ final class QueueTest
         Assert::same('failed', $deadState['status'] ?? null, 'dead-lettered tracked job marked failed');
         Assert::same('The job failed', $deadState['error'] ?? null);
         Assert::contains('network timeout', (string) (Queue::recentProgress(10)[0]['error'] ?? ''), 'dashboards do');
+        \Lyn\Runtime\ServerRegistry::configure(debug: true);
+        Assert::same('The job failed', Queue::progress($failId)['error'] ?? null, 'nor in debug mode: a page can be anybody\'s');
+        \Lyn\Runtime\ServerRegistry::configure(debug: false);
 
         // An RpcError's message is written for visitors
         Queue::register('refuses', static fn () => throw new \Lyn\Runtime\RpcError('No rows to export', 422));

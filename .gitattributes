@@ -1,3 +1,7 @@
+# LF line ends in every checkout, also where Git for Windows is set to write CRLF: the browser runtime, Studio's page and
+# the documents are compared by hash and read by tests, and a clone on Windows would else show or publish other bytes
+* text=auto eol=lf
+
 # Exclude development, test, benchmark, and example directories from Composer dist archives
 /.github export-ignore
 /.gitignore export-ignore

@@ -8,6 +8,7 @@ use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
+use Exception;
 use InvalidArgumentException;
 
 /**
@@ -22,6 +23,9 @@ final class Task
     public bool $preventOverlap = false;
     public bool $oneServer = false;
     public int $overlapTtl = 600;
+
+    /** What is wrong with a time that isn't one */
+    private ?string $problem = null;
 
     /** @var list<Closure(): bool> */
     private array $filters = [];
@@ -50,10 +54,41 @@ final class Task
         return $this;
     }
 
+    /**
+     * An expression that can't be read doesn't stop the app, which registers its tasks with every request: the task
+     * never runs, and says why in `lyn schedule:list`, `lyn schedule:run` and Lyn Studio. The other tasks run.
+     */
     public function cron(string $expression): self
     {
-        // Validate immediately so typos fail fast during boot
-        $this->expression = (new CronExpression($expression))->expression;
+        $this->problem = null;
+        try {
+            $this->expression = (new CronExpression($expression))->expression;
+        } catch (InvalidArgumentException) {
+            $this->expression = trim($expression); // problem() tells
+        }
+        return $this;
+    }
+
+    /** Why it can't be told when the task runs (an expression, a time or a timezone that can't be read), or null. */
+    public function problem(): ?string
+    {
+        try {
+            $this->problem ?? new CronExpression($this->expression);
+            $this->timezone === null || new DateTimeZone($this->timezone);
+        } catch (Exception $e) {
+            return $e->getMessage();
+        }
+        return $this->problem;
+    }
+
+    /** @param array{0: int, 1: int}|null $at null for a time that can't be read */
+    private function at(string $time, ?array $at, string $days): self
+    {
+        if ($at !== null) {
+            return $this->cron("{$at[1]} {$at[0]} {$days}");
+        }
+        $this->expression = "{$time} {$days}";
+        $this->problem = "'{$time}' isn't a time of the day (HH:MM, 00:00 to 23:59)";
         return $this;
     }
 
@@ -68,24 +103,21 @@ final class Task
 
     public function dailyAt(string $time): self
     {
-        [$h, $m] = self::parseHm($time);
-        return $this->cron("{$m} {$h} * * *");
+        return $this->at($time, self::parseHm($time), '* * *');
     }
 
     public function weekly(): self { return $this->cron('0 0 * * 0'); }
 
     public function weeklyOn(int $dayOfWeek, string $time = '00:00'): self
     {
-        [$h, $m] = self::parseHm($time);
-        return $this->cron("{$m} {$h} * * {$dayOfWeek}");
+        return $this->at($time, self::parseHm($time), "* * {$dayOfWeek}");
     }
 
     public function monthly(): self { return $this->cron('0 0 1 * *'); }
 
     public function monthlyOn(int $dayOfMonth = 1, string $time = '00:00'): self
     {
-        [$h, $m] = self::parseHm($time);
-        return $this->cron("{$m} {$h} {$dayOfMonth} * *");
+        return $this->at($time, self::parseHm($time), "{$dayOfMonth} * *");
     }
 
     public function weekdays(): self
@@ -100,7 +132,6 @@ final class Task
 
     public function timezone(string $tz): self
     {
-        new DateTimeZone($tz); // validates timezone
         $this->timezone = $tz;
         return $this;
     }
@@ -143,7 +174,7 @@ final class Task
 
     public function isDue(?DateTimeInterface $at = null): bool
     {
-        $dt = $this->inTimezone($at);
+        $dt = $this->readable()->inTimezone($at);
         if (!(new CronExpression($this->expression))->isDue($dt)) {
             return false;
         }
@@ -162,12 +193,19 @@ final class Task
 
     public function nextRunDate(?DateTimeInterface $from = null): DateTimeImmutable
     {
-        return (new CronExpression($this->expression))->nextRunDate($this->inTimezone($from));
+        $dt = $this->readable()->inTimezone($from);
+        return (new CronExpression($this->expression))->nextRunDate($dt);
     }
 
     public function execute(): mixed
     {
         return ($this->callback)();
+    }
+
+    /** @throws InvalidArgumentException when it can't be told when the task runs */
+    private function readable(): self
+    {
+        return ($problem = $this->problem()) === null ? $this : throw new InvalidArgumentException($problem);
     }
 
     private function inTimezone(?DateTimeInterface $at): DateTimeImmutable
@@ -181,22 +219,20 @@ final class Task
 
     private function spliceField(int $idx, string $val): self
     {
+        if ($this->problem() !== null) {
+            return $this;
+        }
         $parts = preg_split('/\s+/', $this->expression) ?: ['*', '*', '*', '*', '*'];
         $parts[$idx] = $val;
         return $this->cron(implode(' ', $parts));
     }
 
-    /** @return array{0: int, 1: int} */
-    private static function parseHm(string $time): array
+    /** @return array{0: int, 1: int}|null */
+    private static function parseHm(string $time): ?array
     {
-        if (preg_match('/^(\d{1,2}):(\d{2})$/', trim($time), $m) !== 1) {
-            throw new InvalidArgumentException("Invalid HH:MM time '{$time}'");
+        if (preg_match('/^(\d{1,2}):(\d{2})$/D', trim($time), $m) !== 1 || (int) $m[1] > 23 || (int) $m[2] > 59) {
+            return null;
         }
-        $h = (int) $m[1];
-        $min = (int) $m[2];
-        if ($h < 0 || $h > 23 || $min < 0 || $min > 59) {
-            throw new InvalidArgumentException("Time '{$time}' out of bounds");
-        }
-        return [$h, $min];
+        return [(int) $m[1], (int) $m[2]];
     }
 }

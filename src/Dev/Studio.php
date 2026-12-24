@@ -9,6 +9,7 @@ use Lyn\Auth;
 use Lyn\Cache\Cache;
 use Lyn\Cache\Listing;
 use Lyn\Cli\UiScaffold;
+use Lyn\Compiler\SourceFile;
 use Lyn\Config\Env;
 use Lyn\Db\Db;
 use Lyn\Db\Migrator;
@@ -19,6 +20,9 @@ use Lyn\Http\JsonBody;
 use Lyn\Http\LocalVisitor;
 use Lyn\Http\Request;
 use Lyn\Http\Response;
+use Lyn\Live\Live;
+use Lyn\Live\MercureTransport;
+use Lyn\Live\RedisTransport;
 use Lyn\Project;
 use Lyn\Queue\Job;
 use Lyn\Queue\Queue;
@@ -34,6 +38,7 @@ use Throwable;
  *  - Overview & masked `.env` inspector
  *  - Routes, JSON Endpoints & Server Functions explorer + live interactive API/RPC Playground
  *  - Database table browser, SQL query runner, and one-click Migration runner/rollback
+ *  - Activity: the Live Hub, scheduled tasks with Run now, and the mail that was sent (ActivityStore, TaskRuns)
  *  - Live Request & SQL Query Profiler
  *  - On-demand `lyn check` Diagnostics panel
  *
@@ -49,6 +54,13 @@ final class Studio
     /** Extra host names Studio answers to, comma-separated (for `lyn serve`, which calls `$app->hot()` itself) */
     public const HOSTS_ENV = 'LYN_STUDIO_HOSTS';
 
+    /** Seconds after which opening a database connection gives up, where the driver can */
+    private const OPEN_WITHIN = 5;
+    private const LIVE_EVENTS = 50;
+    private const LIVE_CHANNELS = 200;
+    private const LIVE_SHOWN = 8 * 1024;
+    private const LIVE_SENT = 64 * 1024;
+
     /**
      * @param (Closure(): list<string>)|null $globalMiddlewares
      * @param list<string> $allowedHosts host names Studio answers to besides localhost, *.localhost and IP
@@ -62,6 +74,7 @@ final class Studio
         private readonly ?Closure $globalMiddlewares = null,
         private readonly array $allowedHosts = [],
         private readonly RemoteDemo $remoteDemo = new RemoteDemo(),
+        private readonly TaskRuns $taskRuns = new TaskRuns(),
     ) {
     }
 
@@ -87,6 +100,9 @@ final class Studio
                 . LocalVisitor::reason($request->headers)], 403);
         }
 
+        // Somebody looks at Studio: mails and runs are kept for the next 24 hours
+        $this->activity()->renew();
+
         $sub = substr($request->path, strlen(self::PREFIX));
         if ($sub === '' || $sub === '/') {
             return new Response(200, [
@@ -107,6 +123,10 @@ final class Studio
 
     private function handleApi(string $action, Request $request): Response
     {
+        if (str_starts_with($action, 'mail') && !in_array('activity.mail', PortInfo::studioFeatures(), true)) {
+            return Response::json(['error' => 'Unknown studio endpoint'], 404);
+        }
+        Db::openWithin(self::OPEN_WITHIN);
         try {
             return match ($action) {
                 'overview' => $this->apiOverview(),
@@ -122,16 +142,28 @@ final class Studio
                 'impersonation/stop' => $this->requireMutation($request, fn (): Response => $this->apiImpersonateStop()),
                 // A secret's full value: a POST from Studio's own page only, so no other site can read it
                 'env/reveal' => $this->requireMutation($request, fn (): Response => $this->apiEnvReveal($request)),
-                'db/tables' => $this->apiDbTables(),
+                'db/connections' => $this->apiDbConnections(),
+                'db/tables' => $this->apiDbTables($request),
                 'db/rows' => $this->apiDbRows($request),
                 'db/query' => $this->requireMutation($request, fn (): Response => $this->apiDbQuery($request)),
-                'migrations' => $this->apiMigrations(),
-                'migrations/run' => $this->requireMutation($request, fn (): Response => $this->apiMigrationsRun()),
-                'migrations/rollback' => $this->requireMutation($request, fn (): Response => $this->apiMigrationsRollback()),
+                'migrations' => $this->apiMigrations($request),
+                'migrations/run' => $this->requireMutation($request, fn (): Response => $this->apiMigrationsRun($request)),
+                'migrations/rollback' => $this->requireMutation($request, fn (): Response => $this->apiMigrationsRollback($request)),
                 'queue' => $this->apiQueue(),
                 'queue/work' => $this->requireMutation($request, fn (): Response => $this->apiQueueWork($request)),
                 'queue/retry' => $this->requireMutation($request, fn (): Response => $this->apiQueueRetry($request)),
                 'queue/forget' => $this->requireMutation($request, fn (): Response => $this->apiQueueForget($request)),
+                // What the app sent to people: read by Studio's own page only
+                'live' => $this->requireStudioCall($request, fn (): Response => $this->apiLive()),
+                'live/send' => $this->requireMutation($request, fn (): Response => $this->apiLiveSend($request)),
+                'schedules' => $this->apiSchedules(),
+                'schedules/run' => $this->requireMutation($request, fn (): Response => $this->apiSchedulesRun($request)),
+                'mail' => $this->requireStudioCall($request, fn (): Response => $this->apiMail()),
+                'mail/message' => $this->requireStudioCall($request, fn (): Response => $this->apiMailMessage($request)),
+                'mail/clear' => $this->requireMutation($request, function (): Response {
+                    $this->activity()->clearMails();
+                    return Response::json(['ok' => true]);
+                }),
                 'cache' => $this->apiCache(),
                 'cache/forget' => $this->requireMutation($request, fn (): Response => $this->apiCacheForget($request)),
                 'cache/flush' => $this->requireMutation($request, static fn (): Response => Response::json(['ok' => Cache::flush()])),
@@ -155,10 +187,17 @@ final class Studio
                 default => Response::json(['error' => 'Unknown studio endpoint'], 404),
             };
         } catch (RpcError $e) {
-            return Response::json(['error' => $e->getMessage()], $e->status); // what is wrong with the request
+            return Response::json(['error' => Mask::message($e->getMessage())], $e->status); // what is wrong with the request
         } catch (Throwable $e) {
-            return Response::json(['error' => $e->getMessage()], 500);
+            return Response::json(['error' => Mask::message($e->getMessage())], 500);
+        } finally {
+            Db::openWithin(null);
         }
+    }
+
+    private function activity(): ActivityStore
+    {
+        return new ActivityStore($this->project->cacheDir());
     }
 
     private function requireMutation(Request $request, Closure $fn): Response
@@ -216,14 +255,6 @@ final class Studio
     }
 
     /**
-     * DNS rebinding: a page on attacker.example re-points its own name at 127.0.0.1, so its requests reach
-     * Studio from a loopback address and count as same-origin (Origin and Host are both attacker.example).
-     * Only the Host header gives it away, so Studio answers only to names that can't be re-pointed: localhost,
-     * *.localhost (browsers resolve those to loopback themselves), IP addresses (no DNS at all), and names the
-     * developer allowed. Behind a guard (Studio opened to a real domain), Host is checked only when allowed
-     * hosts are configured.
-     */
-    /**
      * Why a request to Studio or another dev endpoint (the hot reloader's /_lyn/hmr) is refused, or null: a Host
      * that DNS rebinding could use (see hostError()), or a request the browser says another site sent
      * (Sec-Fetch-Site: cross-site, or an Origin that isn't this host). Studio's mutations check more.
@@ -241,6 +272,14 @@ final class Studio
         return self::crossOriginError($request);
     }
 
+    /**
+     * DNS rebinding: a page on attacker.example re-points its own name at 127.0.0.1, so its requests reach
+     * Studio from a loopback address and count as same-origin (Origin and Host are both attacker.example).
+     * Only the Host header gives it away, so Studio answers only to names that can't be re-pointed: localhost,
+     * *.localhost (browsers resolve those to loopback themselves), IP addresses (no DNS at all), and names the
+     * developer allowed. Behind a guard (Studio opened to a real domain), Host is checked only when allowed
+     * hosts are configured.
+     */
     private function hostError(Request $request): ?Response
     {
         $allowed = $this->allowedHostNames();
@@ -331,10 +370,14 @@ final class Studio
         $entries = $this->profiler->entries();
         $errorCount = count(array_filter($entries, static fn (array $e): bool => ($e['status'] ?? 200) >= 500 || !empty($e['error'])));
 
+        // With the database down the rest is still worth showing; what is wrong with it is said where its tables are
         $tables = [];
         $dbConnected = Db::hasConnection();
-        if ($dbConnected) {
-            $tables = Schema::tables();
+        $driver = $dbConnected ? Db::connections()['default'] ?? null : null;
+        try {
+            $tables = $dbConnected ? Schema::tables() : [];
+        } catch (Throwable) {
+            $dbConnected = false;
         }
 
         return Response::json([
@@ -349,15 +392,15 @@ final class Studio
             'endpointsCount' => count($routes->endpoints()),
             'serverFunctionsCount' => count($serverFns),
             'dbConnected' => $dbConnected,
-            'dbDriver' => $dbConnected ? Db::driver() : null,
+            'dbDriver' => $driver,
             'tablesCount' => count($tables),
             'recentRequests' => count($entries),
             'recentErrors' => $errorCount,
             'lastCompile' => $this->profiler->lastCompile(),
             'refreshMs' => $refreshMs,
             'env' => Env::partlyMasked(),
-            'framework' => PortInfo::framework(),
-            'features' => PortInfo::STUDIO_FEATURES,
+            'framework' => PortInfo::framework($this->project),
+            'features' => PortInfo::studioFeatures(),
             'text' => PortInfo::studioText(),
         ]);
     }
@@ -511,9 +554,8 @@ final class Studio
     {
         $this->project->boot();
         Auth::clearCache();
-        $user = Auth::user();
         return Response::json([
-            'currentUser' => $user,
+            'currentUser' => Auth::userWithId(),
             'isImpersonating' => Auth::isImpersonating(),
             'impersonatorId' => Auth::impersonatorId(),
             'accounts' => Auth::impersonatableAccounts(50),
@@ -543,7 +585,7 @@ final class Studio
 
         return Response::json([
             'ok' => true,
-            'currentUser' => Auth::user(),
+            'currentUser' => Auth::userWithId(),
             'isImpersonating' => Auth::isImpersonating(),
             'impersonatorId' => Auth::impersonatorId(),
         ]);
@@ -556,43 +598,72 @@ final class Studio
         Auth::clearCache();
         return Response::json([
             'ok' => true,
-            'currentUser' => Auth::user(),
+            'currentUser' => Auth::userWithId(),
             'isImpersonating' => Auth::isImpersonating(),
             'impersonatorId' => Auth::impersonatorId(),
         ]);
     }
 
-    private function apiDbTables(): Response
+    private function apiDbConnections(): Response
     {
-        if (!Db::hasConnection()) {
+        $names = Db::connections();
+        if (array_key_exists('default', $names)) {
+            $names = ['default' => $names['default']] + $names;
+        }
+        $list = [];
+        foreach ($names as $name => $driver) {
+            $list[] = ['name' => (string) $name, 'driver' => $driver];
+        }
+        return Response::json(['default' => array_key_exists('default', $names) ? 'default' : null, 'connections' => $list]);
+    }
+
+    /** The connection an action is for: the default one when none is named, else one of the app's, spelled the same. */
+    private static function connection(string $name): string
+    {
+        if ($name === '') {
+            return 'default';
+        }
+        if (!array_key_exists($name, Db::connections())) {
+            throw new RpcError('No connection is called "' . Text::cut(Text::utf8($name), 100) . '"', 404);
+        }
+        return $name;
+    }
+
+    private function apiDbTables(Request $request): Response
+    {
+        $connection = self::connection(self::queryText($request, 'connection'));
+        if (!Db::hasConnection($connection)) {
             return Response::json(['connected' => false, 'tables' => []]);
         }
         $out = [];
-        foreach (Schema::tables() as $table) {
+        foreach (Schema::tables($connection) as $table) {
             try {
-                $out[] = ['name' => $table, 'rows' => Query::of($table)->count(), 'columns' => Schema::columns($table)];
+                // Only the app's main database is counted: another one may be a warehouse with billions of rows
+                $rows = $connection === 'default' ? Query::of($table)->count() : null;
+                $out[] = ['name' => $table, 'rows' => $rows, 'columns' => Schema::columns($table, $connection)];
             } catch (Throwable $e) {
                 // One table that can't be read (no permission, a missing extension) doesn't hide the others
-                $out[] = ['name' => $table, 'rows' => null, 'columns' => [], 'error' => $e->getMessage()];
+                $out[] = ['name' => $table, 'rows' => null, 'columns' => [], 'error' => Mask::message($e->getMessage())];
             }
         }
-        return Response::json(['connected' => true, 'driver' => Db::driver(), 'tables' => $out]);
+        return Response::json(['connected' => true, 'driver' => Db::driver($connection), 'tables' => $out]);
     }
 
     private function apiDbRows(Request $request): Response
     {
-        if (!Db::hasConnection()) {
+        $connection = self::connection(self::queryText($request, 'connection'));
+        if (!Db::hasConnection($connection)) {
             return Response::json(['error' => 'Database is not connected'], 400);
         }
         $table = $request->query['table'] ?? '';
-        if (!is_string($table) || $table === '' || !Schema::hasTable($table)) {
+        if (!is_string($table) || $table === '' || !Schema::hasTable($table, $connection)) {
             return Response::json(['error' => 'Unknown table'], 404);
         }
         $page = max(1, (int) self::query($request, 'page'));
         $perPage = max(1, min(100, (int) (self::query($request, 'perPage') ?: 25)));
-        $data = Query::of($table)->paginate($perPage, $page);
+        $data = Query::of($table, $connection)->paginate($perPage, $page);
         $data['items'] = self::cells($data['items']);
-        $data['columns'] = Schema::columns($table);
+        $data['columns'] = Schema::columns($table, $connection);
         return Response::json($data);
     }
 
@@ -636,63 +707,81 @@ final class Studio
 
     private function apiDbQuery(Request $request): Response
     {
-        if (!Db::hasConnection()) {
+        $body = JsonBody::of($request);
+        $connection = self::connection($body->text('connection'));
+        if (!Db::hasConnection($connection)) {
             return Response::json(['error' => 'Database is not connected'], 400);
         }
-        $body = JsonBody::of($request);
         $sql = trim($body->text('sql'));
         $allowWrite = $body->flag('allowWrite');
         if ($sql === '') {
             return Response::json(['error' => 'SQL query is required'], 400);
         }
 
-        $problem = SqlGuard::problem($sql, Db::driver());
+        $problem = SqlGuard::problem($sql, Db::driver($connection));
         if ($problem !== null && !$allowWrite) {
             return Response::json(['error' => "Not run, because {$problem}. To run it anyway, enable \"Allow write queries\""], 403);
         }
 
         $start = hrtime(true);
         if ($problem === null) {
-            $read = SqlGuard::read($sql, 200);
+            $read = SqlProcess::run($sql, false, 200, $connection) ?? SqlGuard::read($sql, 200, $connection);
             $ms = round((hrtime(true) - $start) / 1e6, 2);
             return Response::json(['type' => 'select', 'rows' => self::cells($read['rows']), 'count' => $read['count'], 'durationMs' => $ms]);
         }
 
-        $affected = Db::statement($sql);
+        $done = SqlProcess::run($sql, true, 0, $connection);
+        if ($done !== null) {
+            Db::record(Db::real($connection), $sql, [], $start, $done['count']);
+            [$affected, $open] = [$done['count'], $done['open']];
+        } else {
+            $within = Db::inTransaction($connection); // the app's own
+            $affected = Db::statement($sql, [], $connection);
+            $open = !$within && Db::driver($connection) === 'sqlite' && SqlProcess::isOpen(Db::pdo($connection));
+        }
+        if ($open) {
+            return Response::json(['error' => 'Rolled back: the statement left a transaction open, and Studio runs one statement at a time'], 422);
+        }
         $ms = round((hrtime(true) - $start) / 1e6, 2);
         return Response::json(['type' => 'statement', 'affected' => $affected, 'durationMs' => $ms]);
     }
 
-    private function apiMigrations(): Response
+    private function apiMigrations(Request $request): Response
     {
-        if (!Db::hasConnection()) {
+        $connection = self::connection(self::queryText($request, 'connection'));
+        if (!Db::hasConnection($connection)) {
             return Response::json(['connected' => false, 'migrations' => []]);
         }
         $dir = $this->resolveMigrationsDir();
-        $migrator = new Migrator($dir);
+        $migrator = new Migrator($dir, $connection);
         return Response::json([
             'connected' => true,
             'directory' => $dir,
+            'runnable' => true,
             'migrations' => $migrator->status(),
         ]);
     }
 
-    private function apiMigrationsRun(): Response
+    private function apiMigrationsRun(Request $request): Response
     {
-        if (!Db::hasConnection()) {
-            return Response::json(['error' => 'Database is not connected'], 400);
-        }
-        $migrator = new Migrator($this->resolveMigrationsDir());
+        $migrator = $this->migratorFor($request);
         $applied = $migrator->migrate();
         return Response::json(['ok' => true, 'applied' => $applied, 'migrations' => $migrator->status()]);
     }
 
-    private function apiMigrationsRollback(): Response
+    /** On another connection than the default, Migrator lets that one stand in for the default while the files run. */
+    private function migratorFor(Request $request): Migrator
     {
-        if (!Db::hasConnection()) {
-            return Response::json(['error' => 'Database is not connected'], 400);
+        $connection = self::connection(JsonBody::of($request)->text('connection'));
+        if (!Db::hasConnection($connection)) {
+            throw new RpcError('Database is not connected', 400);
         }
-        $migrator = new Migrator($this->resolveMigrationsDir());
+        return new Migrator($this->resolveMigrationsDir(), $connection);
+    }
+
+    private function apiMigrationsRollback(Request $request): Response
+    {
+        $migrator = $this->migratorFor($request);
         $rolledBack = $migrator->rollback(1);
         return Response::json(['ok' => true, 'rolledBack' => $rolledBack, 'migrations' => $migrator->status()]);
     }
@@ -722,6 +811,14 @@ final class Studio
         }
 
         $stats = Queue::stats();
+        $masked = static function (array $row): array {
+            foreach (['error', 'error_message', 'trace', 'message'] as $key) {
+                if (is_string($row[$key] ?? null)) {
+                    $row[$key] = Mask::secrets($row[$key]);
+                }
+            }
+            return $row;
+        };
         $jobs = array_map(static fn (Job $j): array => [
             'id' => self::safeInt($j->id),
             'queue' => $j->queue,
@@ -734,7 +831,7 @@ final class Studio
             'reservedAt' => $j->reservedAt,
             'reservedBy' => $j->reservedBy,
             'uniqueKey' => $j->uniqueKey,
-            'lastError' => $j->lastError,
+            'lastError' => $j->lastError === null ? null : Mask::secrets($j->lastError),
             'createdAt' => $j->createdAt,
         ], Queue::list(limit: 50));
 
@@ -743,8 +840,8 @@ final class Studio
             'initialized' => true,
             'stats' => $stats,
             'jobs' => $jobs,
-            'failed' => self::cells(Queue::failed(50)),
-            'progress' => array_map(static fn (array $p): array => ['jobId' => self::cell($p['jobId'] ?? null)] + $p, Queue::recentProgress(25)),
+            'failed' => array_map($masked, self::cells(Queue::failed(50))),
+            'progress' => array_map(static fn (array $p): array => $masked(['jobId' => self::cell($p['jobId'] ?? null)] + $p), Queue::recentProgress(25)),
         ]);
     }
 
@@ -810,6 +907,114 @@ final class Studio
         return Response::json(['ok' => true, 'removed' => 1, 'stats' => Queue::stats()]);
     }
 
+    private function apiLive(): Response
+    {
+        $transport = Live::transport();
+        $events = $error = null;
+        $channels = array_map(static fn (string $name): array => ['name' => $name, 'pattern' => Live::isPattern($name)], Live::patterns());
+        try {
+            $recent = Live::recent(self::LIVE_EVENTS);
+            foreach (array_diff($recent['channels'], array_column($channels, 'name')) as $name) {
+                $channels[] = ['name' => $name, 'pattern' => false];
+            }
+            $events = array_map(static fn (array $event): array => [
+                'id' => self::safeInt($event['id']),
+                'channel' => $event['channel'],
+                'event' => $event['event'],
+                'payload' => Text::cutBytes(Text::utf8($event['payload']), self::LIVE_SHOWN),
+                'createdAt' => $event['createdAt'],
+            ], $recent['events']);
+        } catch (Throwable $e) {
+            $error = Mask::message($e->getMessage());
+        }
+        return Response::json([
+            'transport' => match (true) {
+                $transport === null => 'database',
+                $transport instanceof RedisTransport => 'redis',
+                $transport instanceof MercureTransport => 'mercure',
+                default => Text::nameOf($transport),
+            },
+            // Whether a transport of the app's own keeps its events for every process isn't known
+            'scope' => $transport === null || $transport instanceof RedisTransport || $transport instanceof MercureTransport ? 'shared' : 'process',
+            'history' => 'all',
+            'payloads' => true,
+            'error' => $error,
+            // (PHP handles each request afresh, so nobody holds the open streams)
+            'channels' => array_map(static fn (array $channel): array => $channel + ['subscribers' => null], array_slice($channels, 0, self::LIVE_CHANNELS)),
+            'events' => $events,
+        ]);
+    }
+
+    private function apiLiveSend(Request $request): Response
+    {
+        $body = JsonBody::of($request);
+        $channel = trim($body->text('channel'));
+        $json = $body->text('payload');
+        if ($channel === '') {
+            throw new RpcError('A channel is required', 400);
+        }
+        if (Live::isPattern($channel)) {
+            throw new RpcError("\"{$channel}\" stands for many channels: write the name of one", 422);
+        }
+        $problem = Live::channelProblem($channel);
+        if ($problem !== null) {
+            throw new RpcError($problem, 422);
+        }
+        if (strlen($json) > self::LIVE_SENT) {
+            throw new RpcError('"payload" is longer than 64 KiB', 422);
+        }
+        $payload = null;
+        if (trim($json, " \t\r\n") !== '') {
+            $payload = json_decode($json); // (as objects: {} stays {})
+            if (json_last_error() === JSON_ERROR_INVALID_PROPERTY_NAME) {
+                $payload = json_decode($json, true); // a key that starts with a NUL
+            }
+            // Also what can be read but not written again: 1e400, or nested so deep that no transport can wrap it
+            if (json_last_error() !== JSON_ERROR_NONE || json_encode([[$payload]]) === false) {
+                throw new RpcError('"payload" isn\'t valid JSON', 422);
+            }
+        }
+        Live::publish($channel, $payload);
+        return Response::json(['ok' => true, 'registered' => Live::hasChannelMatching($channel)]);
+    }
+
+    private function apiSchedules(): Response
+    {
+        return Response::json(['scope' => 'shared', 'tasks' => TaskRuns::list($this->activity())]);
+    }
+
+    private function apiSchedulesRun(Request $request): Response
+    {
+        $id = JsonBody::of($request)->id();
+        if ($id === null) {
+            throw new RpcError('An id is required', 400);
+        }
+        if (TaskRuns::find((string) $id) === null) {
+            throw new RpcError('No task has this id', 404);
+        }
+        return Response::json($this->taskRuns->run($this->project, (string) $id));
+    }
+
+    private function apiMail(): Response
+    {
+        $messages = [];
+        foreach ($this->activity()->mails() as $id => $mail) {
+            $messages[] = ['id' => $id] + array_intersect_key($mail, array_flip(['sentAt', 'to', 'recipients', 'subject', 'transport', 'status', 'error']));
+        }
+        return Response::json(['scope' => 'shared', 'messages' => $messages]);
+    }
+
+    private function apiMailMessage(Request $request): Response
+    {
+        $id = self::queryText($request, 'id');
+        if ($id === '') {
+            throw new RpcError('An id is required', 400);
+        }
+        // Looked up among the kept ones: what a request sends is never part of a path
+        $mail = $this->activity()->mails()[$id] ?? throw new RpcError('This mail is no longer kept', 404);
+        return Response::json(['id' => $id] + $mail);
+    }
+
     /** The keys of the cache, not the values: those may be what one visitor saw. */
     private function apiCache(): Response
     {
@@ -824,7 +1029,7 @@ final class Studio
         try {
             $out['entries'] = $store instanceof Listing ? $store->entries(200) : [];
         } catch (Throwable $e) {
-            $out['error'] = $e->getMessage();
+            $out['error'] = Mask::message($e->getMessage());
         }
         return Response::json($out);
     }
@@ -842,6 +1047,7 @@ final class Studio
     {
         $problems = $this->project->check();
         $items = [];
+        $checked = array_fill_keys(array_map($this->project->display(...), $this->project->files()), 0);
         foreach ($problems as $p) {
             $items[] = [
                 'message' => $p->getMessage(),
@@ -850,8 +1056,14 @@ final class Studio
                 'column' => $p->sourceColumn ?? 0,
             ];
         }
+        foreach (array_filter(array_column($items, 'file'), static fn (string $file): bool => $file !== '') as $file) {
+            $checked[$file] = ($checked[$file] ?? 0) + 1; // (also a file that isn't a component: lyn.json)
+        }
+        $rows = array_map(static fn (int|string $file, int $errors): array => ['file' => (string) $file, 'errors' => $errors, 'warnings' => 0], array_keys($checked), $checked);
+        usort($rows, static fn (array $a, array $b): int => $b['errors'] <=> $a['errors'] ?: strcmp($a['file'], $b['file']));
         return Response::json([
             'files' => count($this->project->files()),
+            'checked' => $rows,
             'problems' => $items,
         ]);
     }
@@ -861,7 +1073,7 @@ final class Studio
         [$compDir, $compNs] = $this->project->componentsTarget();
         $catalog = [];
         foreach (UiKit::catalog() as $item) {
-            $installed = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
+            $installed = is_file(SourceFile::target($compDir, $item['name']));
             $catalog[] = [
                 'name' => $item['name'],
                 'version' => $item['version'],
@@ -872,9 +1084,12 @@ final class Studio
             ];
         }
 
-        $tables = Db::hasConnection()
-            ? array_values(array_filter(Schema::tables(), static fn (string $t): bool => !str_starts_with($t, '_lyn_')))
-            : [];
+        try { // (the names are only suggestions for a page of rows: components can be added with the database down)
+            $tables = Db::hasConnection() ? Schema::tables() : [];
+        } catch (Throwable) {
+            $tables = [];
+        }
+        $tables = array_values(array_filter($tables, static fn (string $t): bool => !str_starts_with($t, '_lyn_')));
 
         $projectFiles = [];
         foreach ($this->project->files() as $abs) {
@@ -901,7 +1116,7 @@ final class Studio
         $data = RemoteRegistry::list($repo, $branch, $this->project->cacheDir(), $refresh);
         [$compDir, $compNs] = $this->project->componentsTarget();
         foreach ($data['items'] as &$item) {
-            $item['installed'] = is_file($compDir . DIRECTORY_SEPARATOR . $item['name'] . '.lyn');
+            $item['installed'] = is_file(SourceFile::target($compDir, $item['name']));
         }
         unset($item);
         $data['componentsDir'] = ltrim(str_replace($this->project->basePath(), '', $compDir), '/\\');
@@ -935,9 +1150,9 @@ final class Studio
         }
         try {
             $component = RemoteRegistry::preview($file, $repo, $branch);
-            $html = $this->remoteDemo->render($component['source'], RemoteRegistry::preview($demo, $repo, $component['commit'])['source'], basename($file, '.lyn') . ' Demo');
+            $html = $this->remoteDemo->render($component['source'], RemoteRegistry::preview($demo, $repo, $component['commit'])['source'], SourceFile::name($file) . ' Demo');
         } catch (Throwable $e) {
-            return Response::text($e->getMessage(), 500, RemoteDemo::HEADERS);
+            return Response::text(Mask::message($e->getMessage()), 500, RemoteDemo::HEADERS);
         }
         return new Response(200, ['Content-Type' => 'text/html; charset=utf-8'] + RemoteDemo::HEADERS, $html);
     }
@@ -947,6 +1162,16 @@ final class Studio
     {
         $value = $request->query[$name] ?? '';
         return is_string($value) ? trim($value) : '';
+    }
+
+    /** The same exactly as it was sent, where a list must not pass for "missing": 422 */
+    private static function queryText(Request $request, string $name): string
+    {
+        $value = $request->query[$name] ?? '';
+        if (!is_string($value)) {
+            throw new RpcError("\"{$name}\" must be text", 422);
+        }
+        return $value;
     }
 
     private function apiUiRemoteInstall(Request $request): Response
@@ -985,7 +1210,7 @@ final class Studio
             return Response::json(['error' => 'Component name is required'], 400);
         }
         [$compDir, $compNs] = $this->project->componentsTarget();
-        $path = UiKit::add($name, $compDir, $compNs, overwrite: $force);
+        $path = UiKit::add($name, $compDir, $compNs, overwrite: $force, extension: $this->project->extension());
         $this->project->refresh();
         return Response::json([
             'ok' => true,
@@ -1045,7 +1270,7 @@ final class Studio
         if (
             $realBase === false
             || $realFile === false
-            || !str_ends_with($realFile, '.lyn')
+            || !SourceFile::is($realFile)
             || !str_starts_with($realFile, $realBase . DIRECTORY_SEPARATOR)
             || !in_array($realFile, $knownFiles, true)
         ) {
@@ -1082,7 +1307,7 @@ final class Studio
 
     private function resolveMigrationsDir(): string
     {
-        return $this->migrationsDir ?? ($this->project->basePath() . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+        return $this->migrationsDir ?? ($this->project->basePath() . '/database/migrations');
     }
 
     /**

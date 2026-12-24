@@ -188,6 +188,12 @@ final class OAuthTest
         Assert::same('p@x.test', $u->unverifiedEmail);
 
         // Google: email_verified, as a boolean or the string some endpoints send
+        // Without an id, everybody the provider says nothing about would be one account
+        foreach ([[], ['sub' => null, 'id' => null], ['sub' => ''], ['sub' => '  '], ['id' => ''], ['sub' => true], ['sub' => ['1']], ['id' => false]] as $none) {
+            Assert::throws(static fn () => $login('google', $none + ['email' => 'a@g.test', 'email_verified' => true]), 'has no id');
+        }
+        Assert::same(['0', '7', '12345678901234567890'], [$login('google', ['sub' => 0])->id, $login('google', ['sub' => null, 'id' => 7])->id, $login('google', ['sub' => '12345678901234567890'])->id]);
+
         Assert::same(null, $login('google', ['sub' => 's', 'email' => 'a@g.test', 'email_verified' => false])->email);
         Assert::same(null, $login('google', ['sub' => 's', 'email' => 'a@g.test'])->email, 'Google: no claim, not verified');
         Assert::same('a@g.test', $login('google', ['sub' => 's', 'email' => 'a@g.test', 'email_verified' => true])->email);

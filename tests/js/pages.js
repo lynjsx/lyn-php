@@ -1,6 +1,7 @@
 // Runs the shared pages (src/Dev/ui) the way a person uses them, with what lyn-php really answers.
 //
 //   node tests/js/pages.js <folder of the pages> <answers.json> [case]    # one JSON line per case: {name, ok, message}
+//   ... activity                                                          # those of activity.js only
 //
 // answers.json: {studio: {"<action>": data}, admin: {"<action>": data}} (SharedUiFixture::answers())
 'use strict';
@@ -8,9 +9,18 @@ const fs = require('node:fs');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { open } = require(process.env.LYN_TEST_DOM || './dom.js');
+const access = require('./access.js');
+const activity = require('./activity.js');
 
 const [dir, answersFile, only] = process.argv.slice(2);
 const answers = JSON.parse(fs.readFileSync(answersFile, 'utf8'));
+// Sections of the page for things this port doesn't have: with answers as the document describes them
+for (const [f, t] of [['activity.workflows', 'workflowsEmpty'], ['activity.traces', 'tracesEmpty']]) {
+  if (answers.studio.overview.features.includes(f)) continue;
+  answers.studio.overview.features.push(f);
+  answers.studio.overview.text[t] = activity.TEXTS[t];
+  for (const [action, data] of Object.entries(activity.MORE)) if (action.startsWith(f.slice(9))) answers.studio[action] = data;
+}
 const file = name => fs.readFileSync(path.join(dir, name), 'utf8');
 const copy = data => JSON.parse(JSON.stringify(data));
 const one = () => copy(answers);
@@ -52,14 +62,84 @@ const STUDIO_VIEWS = [
   ['graph', null],
   ['auth', 'impersonation'], ['auth', 'matrix'], ['auth', 'global'], ['auth', 'builtin'],
   ['db', 'tables'], ['db', 'table:users'], ['db', 'sql'], ['db', 'migrations'], ['db', 'queue'],
+  ['activity', 'live'], ['activity', 'schedules'], ['activity', 'mail'], ['activity', 'workflows'], ['activity', 'traces'],
   ['ui', 'catalog'], ['ui', 'remote'], ['ui', 'crud'], ['ui', 'export'], ['ui', 'install'],
-  ['profiler', 'all'], ['diagnostics', null],
+  ['profiler', 'all'], ['diagnostics', null], ['diagnostics', 'files'],
 ];
 const adminViews = data => [
   ['overview', null], ...(data.admin.schema.groups || []).map(g => [g.slug, null]),
   ['rbac', 'roles'], ['rbac', 'groups'], ['rbac', 'permissions'], ['rbac', 'inspect'],
   ...data.admin.docs.sections.map(s => ['docs', s.id]),
 ];
+
+// Every text and number of every answer, one at a time and all at once, replaced by HTML that would do something.
+// `uses`: the views each action's answer is shown in (a function gets the "id" that was asked for). The number of views
+async function hostile(side, uses, data_ = one) {
+  const HOSTILE = `"><img src=x onerror=boom()>'\\\`\${boom()}&lt;`;
+  // The port's own HTML
+  const trusted = { overview: /^(text|features|framework\.keywords)(\.|$)/, schema: /^(text|features|framework\.keywords)(\.|$)/ };
+  const paths = (value, at = '') => Array.isArray(value) ? [...new Set(value.flatMap(v => paths(v, at + '.*')))]
+    : value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => paths(v, at ? at + '.' + k : k))
+    : typeof value === 'string' || typeof value === 'number' ? [at] : [];
+  const put = (value, way) => {
+    if (!way.length) return typeof value === 'string' || typeof value === 'number' ? HOSTILE : value;
+    const [key, ...rest] = way;
+    if (Array.isArray(value)) return key === '*' ? value.map(v => put(v, rest)) : value;
+    if (value && typeof value === 'object' && key in value) return { ...value, [key]: put(value[key], rest) };
+    return value;
+  };
+  const check = (page, where) => {
+    for (const el of page.document.querySelectorAll('*')) {
+      assert.ok(!(el.localName === 'img' && el.getAttribute('src') === 'x'), `${where}: an image of the attacker's`);
+      for (const name of el.getAttributeNames()) {
+        const value = el.getAttribute(name);
+        assert.ok(!/boom|onerror/.test(name), `${where}: <${el.localName}> has the attribute ${name}`);
+        if (name.startsWith('on')) assert.ok(!value.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '').includes('boom'), `${where}: ${name}="${value}"`);
+        if (name === 'style') assert.ok(!value.includes('boom'), `${where}: style="${value}"`);
+      }
+    }
+  };
+  // What a view shows after a click, too
+  const inside = async (page, tab, sub) => {
+    if (tab === 'profiler') for (const e of page.all('#sidebar [data-id]').slice(0, 1)) await page.click(e);
+    if (tab === 'graph') for (const id of page.all('.lg-item').map(b => b.dataset.id)) { page.all('.lg-item').find(b => b.dataset.id === id).click(); check(page, 'graph: ' + id); }
+    if (sub === 'remote') for (const label of ['Source', 'Demo', 'Docs']) if (page.all('#rem-list button').some(b => b.textContent.trim() === label)) { await page.click(page.button(label, '#rem-list')); check(page, 'remote: ' + label); }
+    if (sub === 'inspect') { await page.click(page.button('Inspect Effective Permissions')); check(page, 'inspect'); }
+    if (sub === 'roles' && page.all('button').some(b => b.textContent === 'Delete Role')) await page.click(page.button('Delete Role'));
+    // A message above the view says the thing's name; and a connection's name is in the buttons of the migrations
+    for (const at of ['Run now', 'Send', 'Show']) for (const b of page.all('#studio-main button').filter(b => b.textContent === at).slice(0, 1)) { await page.click(b); check(page, at); }
+    if (sub === 'migrations') for (const b of page.all('#studio-main button').filter(b => /^R.* on /.test(b.textContent))) { await page.click(b); check(page, 'asked once more'); b.dataset.asked = '1'; await page.click(b); check(page, 'migrated'); }
+  };
+  let seen = 0;
+  for (const [action, data] of Object.entries(answers[side])) {
+    const name = action.split('?')[0];
+    const views = typeof uses[name] === 'function' ? uses[name](new URLSearchParams(action.split('?')[1]).get('id')) : uses[name];
+    if (!views) continue;
+    const leaves = paths(data).filter(p => !(trusted[name] || /$^/).test(p));
+    for (const way of [...leaves.map(p => [p]), leaves]) {
+      const changed = data_();
+      for (const p of way) changed[side][action] = put(changed[side][action], p.split('.'));
+      const where = `${side} ${action} ${way.length === 1 ? way[0] : '(everything)'}`;
+      const page = await (side === 'studio' ? studio : admin)(changed, (a, call) => a.startsWith('/api/cards') || a === 'invoke' ? { body: { ok: true, result: { items: [{ [HOSTILE]: HOSTILE, color: HOSTILE, value: 5 }] }, items: [{ [HOSTILE]: HOSTILE }] } }
+        : call.method === 'POST' && /^(schedules\/run|live\/send|migrations\/)/.test(a) ? { body: { ok: true, status: HOSTILE, durationMs: HOSTILE, applied: [HOSTILE], rolledBack: [HOSTILE], registered: a.length > 99 } } : null);
+      check(page, where);
+      for (const [tab, sub] of views) {
+        try {
+          await go(page, tab, sub);
+          check(page, where + ` in ${tab}/${sub}`);
+          await inside(page, tab, sub);
+          check(page, where + ` in ${tab}/${sub}`);
+        } catch (e) {
+          e.message = `${where} in ${tab}/${sub}: ${e.message}`;
+          throw e;
+        }
+        seen++;
+      }
+      page.close();
+    }
+  }
+  return seen;
+}
 
 const cases = {
   // --------------------------------------------------------------------------------------------- every view works
@@ -69,7 +149,8 @@ const cases = {
       'overview/env': 'APP_NAME', 'overview/cache': 'cards.kept', 'routes/endpoints': '/api/cards', 'routes/rpc': 'save_card', 'routes/services': 'billing',
       'graph/null': 'Lost.lyn', 'auth/impersonation': 'bob@example.com', 'auth/matrix': '/api/cards', 'db/tables': 'users', 'db/table:users': 'Ada',
       'db/migrations': 'create_notes', 'db/queue': 'No paper', 'ui/catalog': 'DataTable', 'ui/remote': 'StatusBadge', 'ui/export': 'Card.lyn',
-      'profiler/all': 'save_card', 'diagnostics/null': 'never closed',
+      'profiler/all': 'save_card', 'diagnostics/null': 'never closed', 'diagnostics/files': 'Card.lyn',
+      'activity/live': 'orders:{id}', 'activity/schedules': 'clean-up', 'activity/mail': 'Your order', 'activity/workflows': 'onboarding', 'activity/traces': 'GET /orders',
     };
     for (const [tab, sub] of STUDIO_VIEWS) {
       await go(page, tab, sub);
@@ -115,7 +196,7 @@ const cases = {
     assert.deepEqual(page.all('.top-nav').filter(b => page.visible(b)).map(b => b.dataset.tab), ['routes', 'db'], 'the tabs that are left');
     assert.ok(page.text('#studio-main').includes('save_card'), 'the first page is one there is');
     // By the menu, a script, or a click on something hidden: no way in
-    for (const tab of ['overview', 'auth', 'ui', 'graph', 'profiler', 'diagnostics']) {
+    for (const tab of ['overview', 'auth', 'activity', 'ui', 'graph', 'profiler', 'diagnostics']) {
       const before = page.text('#studio-main');
       for (const b of page.all(`[data-tab="${tab}"]`)) b.click();
       await go(page, tab);
@@ -144,7 +225,7 @@ const cases = {
     delete data.studio.overview.features;
     delete data.admin.schema.features;
     const page = await studio(data);
-    assert.equal(page.all('.top-nav').filter(b => page.visible(b)).length, 8);
+    assert.equal(page.all('.top-nav').filter(b => page.visible(b)).length, 9);
     assert.equal((await admin(data)).all('#top-tabs [data-tab="rbac"], #top-tabs [data-tab="docs"]').length, 2);
   },
 
@@ -252,6 +333,7 @@ const cases = {
       ['ui', 'catalog', () => '+ Add to Project', 'ui/add'], ['ui', 'remote', () => '+ Install', 'ui/remote/install'],
       ['ui', 'crud', () => 'Generate CRUD Page', 'ui/crud'], ['ui', 'export', () => 'Export JSON', 'ui/export'], ['ui', 'install', () => 'Install Component', 'ui/install'],
       ['profiler', 'all', () => 'Clear', 'profiler/clear'],
+      ['activity', 'live', () => 'Send', 'live/send'], ['activity', 'schedules', () => 'Run now', 'schedules/run'], ['activity', 'mail', () => 'Clear', 'mail/clear'], ['activity', 'traces', () => 'Clear', 'traces/clear'],
     ];
     for (const [tab, sub, label, action] of mutations) {
       const page = await studio(one(), (a, call) => call.method === 'POST' && a === action ? refuse(a) : null);
@@ -615,76 +697,18 @@ const cases = {
     assert.ok(!frame(own));
   },
 
-  // Every text and number of every answer, one at a time and all at once, replaced by HTML that would do something
   async nothingInAnAnswerIsHtml() {
-    const HOSTILE = `"><img src=x onerror=boom()>'\\\`\${boom()}&lt;`;
-    const trusted = /^(text|sections|keywords|features)(\.|$)|\.(text|keywords|features)(\.|$)/;
-    const paths = (value, at = '') => Array.isArray(value) ? [...new Set(value.flatMap(v => paths(v, at + '.*')))]
-      : value && typeof value === 'object' ? Object.entries(value).flatMap(([k, v]) => paths(v, at ? at + '.' + k : k))
-      : typeof value === 'string' || typeof value === 'number' ? [at] : [];
-    const put = (value, way) => {
-      if (!way.length) return typeof value === 'string' || typeof value === 'number' ? HOSTILE : value;
-      const [key, ...rest] = way;
-      if (Array.isArray(value)) return key === '*' ? value.map(v => put(v, rest)) : value;
-      if (value && typeof value === 'object' && key in value) return { ...value, [key]: put(value[key], rest) };
-      return value;
-    };
-    const check = (page, where) => {
-      for (const el of page.document.querySelectorAll('*')) {
-        assert.ok(!(el.tag === 'img' && el.src === 'x'), `${where}: an image of the attacker's`);
-        for (const [name, value] of el.attrs) {
-          assert.ok(!/boom|onerror/.test(name), `${where}: <${el.tag}> has the attribute ${name}`);
-          if (name.startsWith('on')) assert.ok(!value.replace(/'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*"/g, '').includes('boom'), `${where}: ${name}="${value}"`);
-          if (name === 'style') assert.ok(!value.includes('boom'), `${where}: style="${value}"`);
-        }
-      }
-    };
-    // What a view shows after a click, too
-    const inside = async (page, tab, sub) => {
-      if (tab === 'profiler') for (const e of page.all('#sidebar [data-id]').slice(0, 1)) await page.click(e);
-      if (tab === 'graph') for (const id of page.all('.lg-item').map(b => b.dataset.id)) { page.all('.lg-item').find(b => b.dataset.id === id).click(); check(page, 'graph: ' + id); }
-      if (sub === 'remote') for (const label of ['Source', 'Demo', 'Docs']) if (page.all('#rem-list button').some(b => b.textContent.trim() === label)) { await page.click(page.button(label, '#rem-list')); check(page, 'remote: ' + label); }
-      if (sub === 'inspect') { await page.click(page.button('Inspect Effective Permissions')); check(page, 'inspect'); }
-      if (sub === 'roles' && page.all('button').some(b => b.textContent === 'Delete Role')) await page.click(page.button('Delete Role'));
-    };
-    const uses = {
+    const seen = await hostile('studio', {
       overview: [['overview', 'summary'], ['overview', 'env']], cache: [['overview', 'cache']],
       routes: [['routes', 'pages'], ['routes', 'endpoints'], ['routes', 'rpc'], ['routes', 'playground']], services: [['routes', 'services']],
       graph: [['graph', null]], impersonation: [['auth', 'impersonation']], middlewares: [['auth', 'matrix'], ['auth', 'global'], ['auth', 'builtin']],
       'db/tables': [['db', 'tables'], ['db', 'sql']], 'db/rows': [['db', 'table:users']], migrations: [['db', 'migrations']], queue: [['db', 'queue']],
       'ui/catalog': [['ui', 'catalog'], ['ui', 'crud'], ['ui', 'export'], ['ui', 'install']], 'ui/remote': [['ui', 'remote']], 'ui/remote/preview': [['ui', 'remote']],
-      profiler: [['profiler', 'all']], diagnostics: [['diagnostics', null]],
+      profiler: [['profiler', 'all']],
+    }) + await hostile('admin', {
       schema: [['overview', null], ['cards', null], ['reports', null], ['maintenance', null], ['docs', 'discovery']],
       rbac: [['rbac', 'roles'], ['rbac', 'groups'], ['rbac', 'permissions'], ['rbac', 'inspect']], 'rbac/inspect': [['rbac', 'inspect']],
-    };
-    let seen = 0;
-    for (const [side, opened] of [['studio', studio], ['admin', admin]]) {
-      for (const [action, data] of Object.entries(answers[side])) {
-        const views = uses[action.split('?')[0]];
-        if (!views) continue;
-        const leaves = paths(data).filter(p => !trusted.test(p));
-        for (const way of [...leaves.map(p => [p]), leaves]) {
-          const changed = one();
-          for (const p of way) changed[side][action] = put(changed[side][action], p.split('.'));
-          const where = `${side} ${action} ${way.length === 1 ? way[0] : '(everything)'}`;
-          const page = await opened(changed, a => a.startsWith('/api/cards') || a === 'invoke' ? { body: { ok: true, result: { items: [{ [HOSTILE]: HOSTILE, color: HOSTILE, value: 5 }] }, items: [{ [HOSTILE]: HOSTILE }] } } : null);
-          check(page, where);
-          for (const [tab, sub] of views) {
-            try {
-              await go(page, tab, sub);
-              check(page, where + ` in ${tab}/${sub}`);
-              await inside(page, tab, sub);
-              check(page, where + ` in ${tab}/${sub}`);
-            } catch (e) {
-              e.message = `${where} in ${tab}/${sub}: ${e.message}`;
-              throw e;
-            }
-            seen++;
-          }
-          page.close();
-        }
-      }
-    }
+    });
     assert.ok(seen > 200, `only ${seen} views were looked at`);
   },
 
@@ -744,11 +768,13 @@ const cases = {
   },
 };
 const page_ = { down: false };
+const more = activity.cases({ answers, one, studio, go, sent, hostile });
+Object.assign(cases, more, access.cases({ one, start, studio, admin, go, sent, STUDIO_VIEWS, adminViews, LOGIN, FORBIDDEN }));
 
 (async () => {
   let failed = false;
   for (const [name, run] of Object.entries(cases)) {
-    if (only && !name.toLowerCase().includes(only.toLowerCase())) continue;
+    if (only && !(only === 'activity' ? name in more : name.toLowerCase().includes(only.toLowerCase()))) continue;
     const from = Date.now();
     let message = '';
     try { await run(); } catch (e) { failed = true; message = (e && e.message) || String(e); if (process.env.TRACE) message += '\n' + e.stack; }

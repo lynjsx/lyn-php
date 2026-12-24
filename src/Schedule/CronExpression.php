@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Lyn\Schedule;
 
-use DateInterval;
 use DateTimeImmutable;
 use DateTimeInterface;
 use InvalidArgumentException;
@@ -195,32 +194,38 @@ final class CronExpression
         return [[$hi, $after - $before, $before]];
     }
 
-    /** Computes the next matching DateTimeImmutable strictly after `$from` (minute precision). */
+    /** The next minute after `$from` in which isDue() says yes, the nights when the clocks change included. */
     public function nextRunDate(?DateTimeInterface $from = null): DateTimeImmutable
     {
         $base = $from !== null ? DateTimeImmutable::createFromInterface($from) : new DateTimeImmutable('now');
-        // Advance to start of next whole minute
-        $cur = $base->setTime((int) $base->format('H'), (int) $base->format('i'), 0)->add(new DateInterval('PT1M'));
-        $limit = $cur->add(new DateInterval('P4Y'));
+        $zone = $base->getTimezone();
+        // Instants are counted, not the clock's hours: it may show an hour twice, or leave one out
+        $ts = $base->getTimestamp() - (int) $base->format('s') + 60;
+        $limit = $ts + 1461 * 86400;
+        $at = static fn (int $t): DateTimeImmutable => (new DateTimeImmutable('@' . $t))->setTimezone($zone);
 
-        while ($cur <= $limit) {
-            if (!isset($this->months[(int) $cur->format('n')])) {
-                $cur = $cur->modify('first day of next month')->setTime(0, 0, 0);
-                continue;
-            }
-            if (!$this->matchesDay((int) $cur->format('j'), (int) $cur->format('w'))) {
-                $cur = $cur->add(new DateInterval('P1D'))->setTime(0, 0, 0);
-                continue;
-            }
-            if (!isset($this->hours[(int) $cur->format('G')])) {
-                $cur = $cur->add(new DateInterval('PT1H'));
-                $cur = $cur->setTime((int) $cur->format('H'), 0, 0);
-                continue;
-            }
-            if (isset($this->minutes[(int) $cur->format('i')])) {
+        for ($cur = $at($ts); $ts <= $limit; $cur = $at($ts)) {
+            if ($this->isDue($cur)) {
                 return $cur;
             }
-            $cur = $cur->add(new DateInterval('PT1M'));
+            // To the next day, hour or minute; but not past a change of the clocks, where the next of them is another
+            [$minute, $hour, $day, $month, $weekday] = array_map(intval(...), explode(' ', $cur->format('i G j n w')));
+            $next = $ts + 60 * match (true) {
+                !isset($this->months[$month]) || !$this->matchesDay($day, $weekday) => 1440 - 60 * $hour - $minute,
+                !isset($this->hours[$hour]) => 60 - $minute,
+                default => 1,
+            };
+            if ($at($next)->getOffset() !== $cur->getOffset()) {
+                for ($lo = $ts; $next - $lo > 1;) {
+                    $mid = intdiv($lo + $next, 2);
+                    if ($at($mid)->getOffset() === $cur->getOffset()) {
+                        $lo = $mid;
+                    } else {
+                        $next = $mid;
+                    }
+                }
+            }
+            $ts = $next;
         }
 
         throw new InvalidArgumentException("Cron expression '{$this->expression}' has no run date within 4 years");

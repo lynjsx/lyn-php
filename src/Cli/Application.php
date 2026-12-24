@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Lyn\Cli;
 
 use Lyn\Compiler\CompileError;
+use Lyn\Compiler\SourceFile;
 use Lyn\Dev\Hmr;
 use Lyn\Dev\HmrBinary;
 use Lyn\Lyn;
@@ -84,7 +85,7 @@ final class Application
         } else {
             try {
                 // (with its path: the browser code's source map points at the file)
-                $compiled = Lyn::compileSource((string) file_get_contents($file), realpath($file) ?: $file);
+                $compiled = Lyn::compileSource((string) file_get_contents($file), \Lyn\Runtime\Path::of($file));
             } catch (CompileError $e) {
                 throw $e->withPath($file);
             }
@@ -219,7 +220,7 @@ final class Application
         [$project] = $this->open($positional[1] ?? null, preferProject: true, requireProject: true);
         $sources = $project->sources();
         $dir = array_key_first($sources);
-        $path = Scaffold::component($name, $dir, $sources[$dir], isset($flags['island']));
+        $path = Scaffold::component($name, $dir, $sources[$dir], isset($flags['island']), $project->extension());
         echo 'Created ' . $project->display($path) . "\n";
         return 0;
     }
@@ -251,7 +252,7 @@ final class Application
             $sourceCode = $projectCode;
             $label = "project {$project->cacheDir()}";
         } else {
-            $sourceCode = var_export((string) realpath($file), true);
+            $sourceCode = var_export((string) \Lyn\Runtime\Path::real($file), true);
             $label = "entry: {$file}";
         }
 
@@ -373,6 +374,9 @@ final class Application
             // Both are for this computer: with --host=0.0.0.0 (a phone on the network), open them at localhost
             $here = in_array($host, ['0.0.0.0', '::', '[::]'], true) ? 'localhost' : $host;
             echo "Lyn Studio UI: http://{$here}:{$port}/_lyn/studio\n";
+            $activity = new \Lyn\Dev\ActivityStore($project->cacheDir());
+            $activity->renew();
+            $activity->pruneMails();
             echo "Lyn Admin UI:  http://{$here}:{$port}/_lyn/admin\n";
         }
         if ($problem !== null) {
@@ -389,7 +393,7 @@ final class Application
                 array_push($server, '-t', $docRoot);
             }
             $server[] = $routerPath;
-            $hmr = new Hmr($project ?? (string) realpath((string) $file), $docRoot);
+            $hmr = new Hmr($project ?? (string) \Lyn\Runtime\Path::real((string) $file), $docRoot);
             // The binary starts PHP, which inherits this: its router takes the client's address from the binary
             putenv(HmrBinary::PROXY_ENV . '=1');
             $exitCode = HmrBinary::run(HmrBinary::command($binary, $hmr, "{$host}:{$port}", $internal, $server));
@@ -505,15 +509,11 @@ if (%s && ($_SERVER['REQUEST_URI'] ?? '/') !== '/') {
     }
 }
 
-// Development: show exception messages in the browser, and send components' code readable, with source maps
-// to the .lyn files. Never enable debug in production.
-\Lyn\Runtime\ServerRegistry::configure(debug: true);
-\Lyn\Runtime\ComponentRegistry::debug();
+// Development, for a browser on this computer only: exception messages, and components' code readable, with source
+// maps to the .lyn files
+\Lyn\Dev\ErrorPage::startRequest();
 // PHP's notices and deprecations go to this terminal, never into a response (a server function's JSON, a page)
-$app = null;
-\Lyn\Dev\ErrorPage::logNotices(static function (string $file) use (&$app): ?string {
-    return $app instanceof \Lyn\Http\App ? $app->project()->sourceOfCompiled($file) : null;
-});
+\Lyn\Dev\ErrorPage::logNotices(\Lyn\Lyn::sourceOfCompiled(...));
 try {
     $app = new \Lyn\Http\App(%s);
     if (%s) {
@@ -521,13 +521,7 @@ try {
     }
     $app->run();
 } catch (\Throwable $e) {
-    http_response_code(500);
-    header('Content-Type: text/html; charset=utf-8');
-    $kind = $e instanceof \Lyn\Compiler\CompileError ? 'Compile error' : get_class($e);
-    echo '<!DOCTYPE html><meta charset="utf-8"><title>Lyn error</title>'
-        . '<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,monospace;padding:1.5rem;color:#b91c1c">'
-        . htmlspecialchars($kind . ': ' . $e->getMessage() . "\n\n" . $e->getFile() . ':' . $e->getLine(), ENT_QUOTES) . '</pre>';
-    file_put_contents('php://stderr', "[lyn] {$kind}: {$e->getMessage()}\n");
+    \Lyn\Dev\ErrorPage::unanswered($e)->send();
 }
 return true;
 PHP,
@@ -551,11 +545,12 @@ require_once %s;
 \Lyn\Dev\HmrBinary::trustProxiedClient();
 
 $uri = \Lyn\Http\Request::pathOf($_SERVER['REQUEST_URI'] ?? '/');
-// Development: components' code readable, each its own script with a source map to its .lyn file
-\Lyn\Runtime\ComponentRegistry::debug();
+// Development, for a browser on this computer only: exception messages, and components' code readable, each its own
+// script with a source map to its .lyn file
+\Lyn\Dev\ErrorPage::startRequest();
 $source = %s;
 // PHP's notices and deprecations go to this terminal, never into a response (a server function's JSON, a page)
-\Lyn\Dev\ErrorPage::logNotices(static fn (string $file): ?string => $source instanceof \Lyn\Project ? $source->sourceOfCompiled($file) : null);
+\Lyn\Dev\ErrorPage::logNotices(\Lyn\Lyn::sourceOfCompiled(...));
 if ($source instanceof \Lyn\Project) {
     $source->runBootstrap();
 }
@@ -572,8 +567,6 @@ if ($uri === '/lyn.js') {
 }
 
 if ($uri === '/_lyn/rpc') {
-    // Development: show exception messages in the browser. Never enable debug in production.
-    \Lyn\Runtime\ServerRegistry::configure(debug: true);
     \Lyn\Lyn::serveRpc($source);
     return true;
 }
@@ -596,12 +589,7 @@ if ($uri === '/' || $uri === '/index.html') {
             runtimeParts: \Lyn\Runtime\BrowserRuntime::parts(false, $hot),
         );
     } catch (\Throwable $e) {
-        http_response_code(500);
-        $kind = $e instanceof \Lyn\Compiler\CompileError ? 'Compile error' : get_class($e);
-        echo '<!DOCTYPE html><meta charset="utf-8"><title>Lyn error</title>'
-            . '<pre style="white-space:pre-wrap;font:14px/1.5 ui-monospace,monospace;padding:1.5rem;color:#b91c1c">'
-            . htmlspecialchars($kind . ': ' . $e->getMessage(), ENT_QUOTES) . '</pre>';
-        file_put_contents('php://stderr', "[lyn] {$kind}: {$e->getMessage()}\n");
+        \Lyn\Dev\ErrorPage::unanswered($e)->send();
     }
     return true;
 }
@@ -635,10 +623,10 @@ PHP,
             return $this->openConfig($config);
         }
         if (str_ends_with($target, '.json') && is_file($target)) {
-            return $this->openConfig((string) realpath($target));
+            return $this->openConfig((string) \Lyn\Runtime\Path::real($target));
         }
         if (is_dir($target)) {
-            $dir = (string) realpath($target);
+            $dir = (string) \Lyn\Runtime\Path::real($target);
             if (is_file($dir . '/lyn.json')) {
                 return $this->openConfig($dir . '/lyn.json');
             }
@@ -680,8 +668,8 @@ PHP,
             $path = HmrBinary::install($release, $flags['to'] ?? null, $flags['os'] ?? null, $flags['arch'] ?? null);
             $version = HmrBinary::version($path);
             echo "Installed {$path}" . ($version !== null ? " ({$version})" : '') . "\n";
-            if ($version !== null && !HmrBinary::namesVisitors($path)) {
-                echo 'That build is older than this Lyn and can\'t tell the visitors of a tunnel from you, so `lyn serve` doesn\'t use it:'
+            if ($version !== null && !HmrBinary::isCurrent($path)) {
+                echo 'That build is older than this Lyn: it doesn\'t watch .lphp files, or can\'t tell the visitors of a tunnel from you. So `lyn serve` doesn\'t use it:'
                     . " pages poll for changes. Install the build of this Lyn's own release (it may still be on its way there).\n";
                 return 1;
             }
@@ -722,7 +710,7 @@ PHP,
         [$positional, $flags] = $this->parseArgs($args);
         $dir = $positional[0] ?? null;
         if ($dir === null) {
-            fwrite(STDERR, "Usage: lyn new <directory> [--minimal|--api|--saas|--preset=default|minimal|api|saas]\n");
+            fwrite(STDERR, "Usage: lyn new <directory> [--minimal|--api|--saas|--preset=default|minimal|api|saas] [--ext=lyn|lphp]\n");
             return 1;
         }
         $preset = 'default';
@@ -736,7 +724,7 @@ PHP,
             $preset = $flags['preset'];
         }
 
-        $created = AppScaffold::createApp($dir, $preset);
+        $created = AppScaffold::createApp($dir, $preset, $flags['ext'] ?? SourceFile::EXTENSIONS[0]);
         echo "Created Lyn app ({$preset} preset) in {$dir}/:\n";
         foreach ($created as $rel) {
             echo "  + {$rel}\n";
@@ -755,14 +743,14 @@ PHP,
             return 1;
         }
         [$project] = $this->open($positional[1] ?? null, preferProject: true);
-        $root = $project !== null ? $project->basePath() : (getcwd() ?: '.');
-        $modelsDir = $flags['dir'] ?? ($root . DIRECTORY_SEPARATOR . 'app' . DIRECTORY_SEPARATOR . 'Models');
+        $root = $project !== null ? $project->basePath() : \Lyn\Runtime\Path::slashes(getcwd() ?: '.');
+        $modelsDir = $flags['dir'] ?? ($root . '/app/Models');
         $path = AppScaffold::createModel($name, $modelsDir);
         echo "Created model: {$path}\n";
 
         if (isset($flags['migration']) || isset($flags['m'])) {
             $snake = strtolower((string) preg_replace('/(?<!^)[A-Z]/', '_$0', $name));
-            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project !== null ? $project->migrationsDir() : $root . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations');
+            $mig = AppScaffold::createMigration("create_{$snake}s_table", $project !== null ? $project->migrationsDir() : $root . '/database/migrations');
             echo "Created migration: {$mig}\n";
         }
         return 0;
@@ -781,7 +769,7 @@ PHP,
             $project->runBootstrap();
             [$pagesDir, $namespace] = $project->pagesTarget();
         } else {
-            $pagesDir = (getcwd() ?: '.') . '/ui/pages';
+            $pagesDir = \Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/ui/pages';
             $namespace = 'App\\Ui\\Pages';
         }
 
@@ -825,8 +813,8 @@ PHP,
             fwrite(STDERR, "Usage: lyn ui:add <Component> [target] [--force]\n");
             return 1;
         }
-        [$destDir, $namespace] = $this->componentsTarget($positional[1] ?? null);
-        $path = \Lyn\Ui\UiKit::add($name, $destDir, $namespace, overwrite: isset($flags['force']));
+        [$destDir, $namespace, $project] = $this->componentsTarget($positional[1] ?? null);
+        $path = \Lyn\Ui\UiKit::add($name, $destDir, $namespace, overwrite: isset($flags['force']), extension: $project?->extension() ?? SourceFile::EXTENSIONS[0]);
         echo "Added UI component: {$path} (namespace {$namespace})\n";
         return 0;
     }
@@ -839,8 +827,8 @@ PHP,
             fwrite(STDERR, "Usage: lyn ui:export <file.lyn> [--out=path.lyn-ui.json] [--version=1.0.0] [--author=...] [--description=...]\n");
             return 1;
         }
-        $name = $flags['name'] ?? basename($file, '.lyn');
-        $out = $flags['out'] ?? ((getcwd() ?: '.') . '/dist/ui/' . $name . '.lyn-ui.json');
+        $name = $flags['name'] ?? SourceFile::name($file);
+        $out = $flags['out'] ?? (\Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/dist/ui/' . $name . '.lyn-ui.json');
         $meta = array_filter([
             'name' => $name,
             'version' => $flags['version'] ?? null,
@@ -878,7 +866,7 @@ PHP,
             // "components" in lyn.json, else ui/components (or an older project's ui/Components)
             return [...$project->componentsTarget(), $project];
         }
-        return [(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components', null];
+        return [\Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/ui/components', 'App\\Ui\\Components', null];
     }
 
     private function handleMakeMigration(array $args): int
@@ -952,7 +940,7 @@ PHP,
     private function migrationsDir(?string $target): string
     {
         [$project] = $this->open($target, preferProject: true);
-        return $project !== null ? $project->migrationsDir() : (getcwd() ?: '.') . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
+        return $project !== null ? $project->migrationsDir() : \Lyn\Runtime\Path::slashes(getcwd() ?: '.') . '/database/migrations';
     }
 
     private function handleQueueWork(array $args): int
@@ -1031,6 +1019,7 @@ PHP,
         }
         [$project] = $this->open($target, preferProject: true, requireProject: true);
         $project->runBootstrap();
+        \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
     }
 
     private function handleHelp(): int
@@ -1038,7 +1027,7 @@ PHP,
         echo <<<TEXT
 Lyn - PHP components with JSX, rendered on the server and updated in the browser
 
-A project is a directory of .lyn files (or a lyn.json listing them). Commands that take [target]
+A project is a directory of .lyn or .lphp files (or a lyn.json listing them). Commands that take [target]
 use the lyn.json in the current directory when no target is given.
 
 Usage:
@@ -1079,7 +1068,7 @@ Usage:
   lyn clear [target]
       Delete the compiled cache.
 
-  lyn new <directory> [--minimal|--api|--saas]
+  lyn new <directory> [--minimal|--api|--saas] [--ext=lyn|lphp]
       Scaffold a full-stack Lyn app (.env, SQLite DB, migrations, Auth, Validation, and Lyn Studio);
       --minimal: a static/interactive site without a database, --api: a JSON API (health check,
       rate limits, auth, CRUD endpoints), --saas: layouts, auth guards, billing and settings pages.
@@ -1130,15 +1119,17 @@ TEXT;
         return 0;
     }
 
-    private function bootScheduleProject(?string $target): void
+    private function bootScheduleProject(?string $target): ?Project
     {
         if ($target === null && \Lyn\Project::findConfig(getcwd() ?: '.') === null) {
-            return;
+            return null;
         }
         [$project] = $this->open($target, preferProject: true);
         if ($project !== null) {
             $project->runBootstrap();
+            \Lyn\Dev\ActivityStore::keepIn($project->cacheDir()); // in development: mails and runs, for Studio's pages
         }
+        return $project;
     }
 
     private function handleScheduleList(array $args): int
@@ -1151,7 +1142,11 @@ TEXT;
             return 0;
         }
         foreach ($tasks as $t) {
-            $next = $t->nextRunDate()->format('Y-m-d H:i:s T');
+            try {
+                $next = $t->nextRunDate()->format('Y-m-d H:i:s T');
+            } catch (\Exception $e) { // one task that can't be read doesn't hide the others
+                $next = 'never (' . $e->getMessage() . ')';
+            }
             $lock = $t->preventOverlap ? ' [no-overlap]' : '';
             $desc = $t->description !== '' ? " — {$t->description}" : '';
             echo sprintf("  %-15s %-22s next: %s%s%s\n", $t->expression, $t->name, $next, $lock, $desc);
@@ -1161,8 +1156,13 @@ TEXT;
 
     private function handleScheduleRun(array $args): int
     {
-        [$positional] = $this->parseArgs($args);
-        $this->bootScheduleProject($positional[0] ?? null);
+        [$positional, $flags] = $this->parseArgs($args);
+        $id = isset($flags['studio']) ? \Lyn\Dev\TaskRuns::take($flags['studio']) : null; // Studio's Run now: one task, and its result in this file
+        $project = $this->bootScheduleProject($positional[0] ?? null);
+        if ($id !== null && $project !== null) {
+            \Lyn\Dev\TaskRuns::child($project, $flags['studio'], $id);
+            return 0;
+        }
         $results = \Lyn\Schedule\Schedule::runDue();
         if ($results === []) {
             echo "No scheduled tasks are due.\n";
@@ -1250,12 +1250,29 @@ TEXT;
         if (!ctype_digit($port) || (int) $port < 1 || (int) $port > 65535) {
             return false; // the server says what is wrong with it
         }
-        $socket = @stream_socket_server("tcp://{$host}:{$port}", $code, $message);
+        if (PHP_OS_FAMILY === 'Windows') {
+            // It gives PHP a port that another program listens on as well, and one of the two gets the requests
+            return self::answers($host, $port);
+        }
+        // Without listening: a browser that waits for the server to come back would be let in here, and get no answer
+        $socket = @stream_socket_server("tcp://{$host}:{$port}", $code, $message, STREAM_SERVER_BIND);
         if ($socket !== false) {
             fclose($socket);
             return false;
         }
         return in_array($code, [48, 98, 10048], true) || stripos($message, 'in use') !== false;
+    }
+
+    /** Whether something takes connections at that address; for one that means every address, on this computer. */
+    private static function answers(string $host, string $port): bool
+    {
+        $at = ['0.0.0.0' => '127.0.0.1', '::' => '[::1]', '[::]' => '[::1]'][$host] ?? $host;
+        $socket = @stream_socket_client("tcp://{$at}:{$port}", $code, $message, 0.3);
+        if ($socket === false) {
+            return false;
+        }
+        fclose($socket);
+        return true;
     }
 
     /** @return list<int> the ports of "4610-4619" (or of "4610": that one and those after it), at least $needed */

@@ -6,7 +6,9 @@ namespace Lyn\Dev;
 
 use FilesystemIterator;
 use Lyn\Lyn;
+use Lyn\Runtime\Path;
 use Lyn\Runtime\PrivateDir;
+use Lyn\Runtime\Program;
 use RecursiveCallbackFilterIterator;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
@@ -59,8 +61,15 @@ final class RemoteDemo
     /** These of ext-posix only: child() and PrivateDir need them, and they give a demo nothing */
     private const POSIX = ['posix_geteuid', 'posix_setsid', 'posix_setrlimit'];
 
-    /** Extensions with classes that open connections by themselves */
-    private const CONNECT = ['soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'];
+    /** Extensions with classes that open connections by themselves (or, com_dotnet, start any program of Windows) */
+    private const CONNECT = ['com_dotnet', 'soap', 'mysqli', 'snmp', 'pdo_mysql', 'pdo_pgsql', 'pdo_dblib', 'PDO_ODBC', 'PDO_Firebird', 'pdo_sqlsrv', 'pdo_oci'];
+
+    /**
+     * Classes that PHP can't be without: up to 8.4 it looks for two of XMLReader's methods when it starts, and crashes when
+     * they are gone (where the extension is part of php itself, as on Windows and in Docker's images). It reads files and
+     * addresses as file_get_contents() does, so open_basedir and allow_url_fopen hold for it.
+     */
+    private const STAY = ['XMLReader'];
 
     /** Of the extensions that stay */
     private const DISABLED = [
@@ -76,6 +85,18 @@ final class RemoteDemo
         // Who and where this is: the page it makes can send that anywhere
         'get_current_user', 'gethostname', 'php_uname', 'phpinfo',
     ];
+
+    /**
+     * error_log() on Windows, where PHP's own is taken away: to send mail it starts "cmd.exe" by that name alone, whatever
+     * sendmail_path says, and Windows looks for it in the current folder too. A demo can write there, so that was any program.
+     */
+    private const ERROR_LOG = 'function error_log(string $message, int $message_type = 0, ?string $destination = null, ?string $additional_headers = null): bool {
+        return match ($message_type) {
+            0, 4 => fwrite(STDERR, $message . PHP_EOL) !== false,
+            3 => file_put_contents((string) $destination, $message, FILE_APPEND) !== false,
+            default => false,
+        };
+    } ';
 
     /** The sandbox of macOS, by the program that has always come with it */
     private const MAC_SANDBOX = '/usr/bin/sandbox-exec';
@@ -198,7 +219,7 @@ final class RemoteDemo
             $why = trim(substr($said[2], 0, 4_000));
             throw new RuntimeException("The demo doesn't work: " . match (true) {
                 $status['signaled'] && $status['termsig'] === 25 => 'it writes to a file, which a demo may not', // SIGXFSZ
-                $why !== '' => str_replace($dir, '', $why),
+                $why !== '' => str_replace([$dir, Path::slashes($dir)], '', $why),
                 default => 'its process ended with ' . ($status['signaled'] ? 'signal ' . $status['termsig'] : 'code ' . $status['exitcode']),
             });
         }
@@ -221,7 +242,7 @@ final class RemoteDemo
         // -n: no php.ini, so none of the extensions it loads (they are in files on most systems) but the ones here
         $php = [self::php(), '-n'];
         foreach (self::extensionFiles() as $file) {
-            array_push($php, '-d', "extension={$file}");
+            array_push($php, '-d', 'extension=' . self::iniValue($file));
         }
         [$functions, $classes] = self::ask($php);
         $ini = [
@@ -235,7 +256,7 @@ final class RemoteDemo
             'allow_url_fopen' => '0',
             'allow_url_include' => '0',
             'ffi.enable' => '0',
-            // error_log() can send mail too
+            // error_log() can send mail too (on Windows: see ERROR_LOG)
             'sendmail_path' => 'exit 1',
             'opcache.enable_cli' => '0',
             'display_errors' => 'stderr',
@@ -244,9 +265,9 @@ final class RemoteDemo
         ];
         $command = [...self::macSandbox($dir), ...$php];
         foreach ($ini as $name => $value) {
-            array_push($command, '-d', "{$name}={$value}");
+            array_push($command, '-d', $name . '=' . ($name === 'open_basedir' ? self::iniValue($value) : $value));
         }
-        array_push($command, '-r', 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
+        array_push($command, '-r', (PHP_OS_FAMILY === 'Windows' ? self::ERROR_LOG : '') . 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
             '--', $dir, self::macSandbox($dir) !== [] ? 'sandboxed' : 'php');
         return $command;
     }
@@ -260,7 +281,8 @@ final class RemoteDemo
      */
     private static function ask(array $php): array
     {
-        $process = proc_open([...$php, '-r', 'require $argv[1]; echo json_encode(Lyn\Dev\RemoteDemo::taken());', '--', __FILE__],
+        // (what PHP says about an extension it can't load isn't in the answer then)
+        $process = proc_open([...$php, '-d', 'display_errors=stderr', '-r', 'require $argv[1]; echo json_encode(Lyn\Dev\RemoteDemo::taken());', '--', __FILE__],
             [1 => ['pipe', 'w'], 2 => ['file', PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null', 'w']], $pipes);
         $taken = is_resource($process) ? json_decode((string) stream_get_contents($pipes[1]), true) : null;
         if (!is_array($taken)) {
@@ -279,14 +301,17 @@ final class RemoteDemo
      */
     public static function taken(): array
     {
-        $functions = self::DISABLED;
+        $functions = [...self::DISABLED, ...(PHP_OS_FAMILY === 'Windows' ? ['error_log'] : [])];
         $classes = [];
         foreach (get_loaded_extensions() as $extension) {
             if (!in_array($extension, self::EXTENSIONS, true)) {
                 array_push($functions, ...array_diff(get_extension_funcs($extension) ?: [], self::POSIX));
-                array_push($classes, ...(new ReflectionExtension($extension))->getClassNames());
+                array_push($classes, ...array_diff((new ReflectionExtension($extension))->getClassNames(), self::STAY));
             }
         }
+        // A class before the one it extends: PHP frees a class's properties when it is taken away, and would then read them
+        // through each class that inherited them
+        $classes = array_reverse($classes);
         return [array_values(array_unique(array_map('strtolower', $functions))), $classes]; // (PHP finds only lower-case names)
     }
 
@@ -341,16 +366,16 @@ final class RemoteDemo
     }
 
     /** @return list<string> the start of the command that puts it in macOS's sandbox; elsewhere nothing */
-    private static function macSandbox(string $dir): array
+    private static function macSandbox(string $dir, string $os = PHP_OS_FAMILY, string $program = self::MAC_SANDBOX): array
     {
-        if (PHP_OS_FAMILY !== 'Darwin' || !is_executable(self::MAC_SANDBOX)) {
+        if ($os !== 'Darwin' || !is_executable($program)) {
             return [];
         }
         $quote = static fn (string $path): string => '"' . addcslashes($path, '"\\') . '"';
         $php = (string) realpath(self::php());
         $read = ['/System', '/usr', '/opt', '/Library/Apple', '/private/etc/localtime', '/private/var/db/timezone', '/dev', '/nix/store', dirname($php, 2), dirname($php), (string) ini_get('extension_dir')];
         $folders = implode(' ', array_map(static fn (string $path): string => '(subpath ' . $quote($path) . ')', array_filter($read, static fn (string $path): bool => $path !== '' && $path !== '/')));
-        return [self::MAC_SANDBOX, '-p', <<<SANDBOX
+        return [$program, '-p', <<<SANDBOX
             (version 1)
             (allow default)
             (deny network*)
@@ -365,10 +390,19 @@ final class RemoteDemo
             SANDBOX];
     }
 
+    /**
+     * A path as the value of -d: (, ~ and others mean something there, and ' takes the settings after it as well. PHP puts
+     * quotes around a value by itself, but not one that starts with a letter (C:\Program Files (x86)\php, C:\Users\O'Neil).
+     */
+    private static function iniValue(string $path): string
+    {
+        return str_starts_with($path, '/') || strpbrk($path, '(){}[]&|^~!;=\'') === false ? $path : '"' . addcslashes($path, '"\\') . '"';
+    }
+
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
     private static function php(): string
     {
-        return in_array(PHP_SAPI, ['cli', 'cli-server'], true) ? PHP_BINARY : PHP_BINDIR . DIRECTORY_SEPARATOR . (PHP_OS_FAMILY === 'Windows' ? 'php.exe' : 'php');
+        return Program::php();
     }
 
     /** @return array<string, string> */
@@ -415,7 +449,8 @@ final class RemoteDemo
     private static function remove(string $path): void
     {
         if (is_link($path) || !is_dir($path)) {
-            @unlink($path);
+            // (Windows deletes no file that the demo made read-only)
+            @unlink($path) || (PHP_OS_FAMILY === 'Windows' && @chmod($path, 0600) && @unlink($path));
             return;
         }
         @chmod($path, 0700); // (the demo may have made it unreadable)

@@ -7,6 +7,7 @@ namespace Lyn\Testing;
 use Lyn\Http\App;
 use Lyn\Runtime\BrowserRuntime;
 use Lyn\Runtime\PrivateDir;
+use Lyn\Runtime\Program;
 use RuntimeException;
 
 /**
@@ -142,8 +143,8 @@ final class BrowserSession
      */
     public function run(): array
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
-        if ($node === '') {
+        $node = Program::find('node');
+        if ($node === null) {
             throw new RuntimeException('BrowserSession::run() requires node in PATH');
         }
         $browserModule = __DIR__ . '/js/fake-browser.js';

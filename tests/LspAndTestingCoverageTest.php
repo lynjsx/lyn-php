@@ -154,7 +154,7 @@ final class LspAndTestingCoverageTest
             Assert::same(1, count($pingSym));
             Assert::contains("Route('/api/ping')", (string) $pingSym[0]['detail']);
         } finally {
-            exec('rm -rf ' . escapeshellarg($tmp));
+            Os::remove($tmp);
         }
     }
 
@@ -375,7 +375,7 @@ final class LspAndTestingCoverageTest
                 $tester->browser('/')->assertSee('Text That Does Not Exist')->run();
             }, 'BrowserSession failed on /');
         } finally {
-            exec('rm -rf ' . escapeshellarg($tmp));
+            Os::remove($tmp);
         }
     }
 }

@@ -40,9 +40,7 @@ final class Feedback3MailStorageTest
      */
     private function smtpPair(string $replies, bool $closeAfter = false): array
     {
-        $pair = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
-        Assert::true(is_array($pair) && count($pair) === 2, 'socket pair available');
-        [$client, $server] = $pair;
+        [$client, $server] = Os::sockets();
         stream_set_timeout($client, 3);
         fwrite($server, $replies);
         if ($closeAfter) {
@@ -55,10 +53,7 @@ final class Feedback3MailStorageTest
     /** @param resource $server */
     private function transcript($server): string
     {
-        stream_set_blocking($server, false);
-        $out = (string) stream_get_contents($server);
-        fclose($server);
-        return $out;
+        return Os::received($server);
     }
 
     private function smtp($client, string $encryption): SmtpTransport

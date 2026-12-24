@@ -24,6 +24,12 @@ final class Session
 
     private static bool $started = false;
 
+    /** The app closed the session and a write opened it again: saved() closes it, as the app left it */
+    private static bool $reopened = false;
+
+    /** PHP couldn't open the session (where it is kept is down, say; PHP logged it): a write doesn't try again */
+    private static bool $failed = false;
+
     /** Memory mode because this process has no PHP sessions (the command line), not because useMemory() asked */
     private static bool $fallback = false;
 
@@ -60,6 +66,7 @@ final class Session
         }
         if (session_status() === PHP_SESSION_ACTIVE) {
             self::$started = true;
+            self::$failed = false;
             return;
         }
         if (PHP_SAPI === 'cli' || PHP_SAPI === 'phpdbg') {
@@ -80,18 +87,30 @@ final class Session
             return;
         }
 
+        self::protectCookie();
+        session_start();
+        self::$failed = session_status() !== PHP_SESSION_ACTIVE;
+        self::$started = true;
+    }
+
+    /**
+     * Makes the cookie of the session that starts next as safe as Lyn's own, without starting it: HttpOnly,
+     * SameSite=Lax (unless the app set another), Secure as described above, and only ids this server made. The
+     * compiler calls it in a function that calls session_start() itself. What the app set for the name, the lifetime,
+     * the path and the domain stays, and the options given to session_start() come last.
+     */
+    public static function protectCookie(): void
+    {
+        if (self::$memoryMode || session_status() !== PHP_SESSION_NONE || headers_sent()) {
+            return;
+        }
         session_set_cookie_params([
-            'lifetime' => 0,
-            'path' => '/',
-            'domain' => '',
             'secure' => self::isSecure(),
             'httponly' => true,
-            'samesite' => 'Lax',
+            'samesite' => ini_get('session.cookie_samesite') ?: 'Lax',
         ]);
         @ini_set('session.use_strict_mode', '1');
         @ini_set('session.use_only_cookies', '1');
-        session_start();
-        self::$started = true;
     }
 
     /** Whether the session cookie gets the Secure flag on this request. */
@@ -134,6 +153,7 @@ final class Session
         self::assertWritable();
         $store = &self::store();
         $store[$key] = $value;
+        self::saved();
     }
 
     public static function forget(string $key): void
@@ -142,6 +162,7 @@ final class Session
         self::assertWritable();
         $store = &self::store();
         unset($store[$key]);
+        self::saved();
     }
 
     /** Stores a one-time flash value read and removed by getFlash(). */
@@ -154,6 +175,7 @@ final class Session
             $store[self::FLASH_KEY] = [];
         }
         $store[self::FLASH_KEY][$key] = $value;
+        self::saved();
     }
 
     public static function getFlash(string $key, mixed $default = null): mixed
@@ -164,7 +186,12 @@ final class Session
             return $default;
         }
         $val = $store[self::FLASH_KEY][$key];
+        if (self::canSave()) {
+            self::assertWritable(); // opens a closed session again: removed only here, the message would come again
+            $store = &self::store();
+        }
         unset($store[self::FLASH_KEY][$key]);
+        self::saved();
         return $val;
     }
 
@@ -172,6 +199,7 @@ final class Session
     public static function regenerate(): void
     {
         self::ensureStarted();
+        self::assertWritable();
         if (!self::$memoryMode && session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
         }
@@ -192,6 +220,7 @@ final class Session
         if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
             session_regenerate_id(true);
         }
+        self::saved();
     }
 
     /** Returns the per-session CSRF token, creating one lazily. */
@@ -240,6 +269,8 @@ final class Session
         self::$fallback = false;
         self::$memoryStore = [];
         self::$started = false;
+        self::$reopened = false;
+        self::$failed = false;
         self::$tooLate = null;
     }
 
@@ -249,6 +280,8 @@ final class Session
         self::$fallback = false;
         self::$memoryStore = [];
         self::$started = false;
+        self::$reopened = false;
+        self::$failed = false;
         self::$tooLate = null;
         self::$secure = null;
     }
@@ -260,7 +293,26 @@ final class Session
         }
     }
 
-    /** @throws \RuntimeException when the session started after output was sent, so nothing written would be kept */
+    /**
+     * Whether what is written now is kept: not once output was sent before the session started, or after the app closed
+     * it. For what can wait until the visitor's next request; put() and the others throw then.
+     *
+     * @internal
+     */
+    public static function canSave(): bool
+    {
+        self::ensureStarted();
+        return self::$tooLate === null && (self::$memoryMode || session_status() === PHP_SESSION_ACTIVE || !headers_sent());
+    }
+
+    /**
+     * Before a write: opens the session again if the app closed it (session_write_close(), to let the visitor's other
+     * requests through), as nothing written to a closed one is kept: a sign-in would not last, nor a sign-out. saved()
+     * closes it after the write.
+     *
+     * @throws \RuntimeException when output was sent before the session started, or since it was closed: PHP can't
+     *                           open one then, so nothing written would be kept
+     */
     private static function assertWritable(): void
     {
         if (self::$tooLate !== null) {
@@ -268,6 +320,26 @@ final class Session
                 'The session can\'t be saved: output was sent (at ' . self::$tooLate . ') before the session started.'
                 . ' Start it earlier, e.g. Session::start() in the bootstrap file'
             );
+        }
+        if (self::$memoryMode || self::$failed || session_status() === PHP_SESSION_ACTIVE) {
+            return;
+        }
+        if (headers_sent($file, $line)) {
+            throw new \RuntimeException(
+                'The session can\'t be saved: it was closed, and output was sent since (at '
+                . ($file !== '' ? "{$file}:{$line}" : 'unknown location') . '). Save before that, or close it later'
+            );
+        }
+        self::start();
+        self::$reopened = session_status() === PHP_SESSION_ACTIVE;
+    }
+
+    /** After a write: closes a session that was closed before it, so the visitor's other requests don't wait again */
+    private static function saved(): void
+    {
+        if (self::$reopened) {
+            self::$reopened = false;
+            session_write_close();
         }
     }
 

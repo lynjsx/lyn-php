@@ -60,17 +60,22 @@ final class FileCompiler
         $components = $analysis['components'];
         $componentNames = array_map(static fn (ComponentDefinition $c): string => $unit->qualify($c->name), $components);
 
+        // Every statement stays on its line of the .lyn file, for error messages and debuggers: what is added goes on a
+        // line that is there or to the end of the file, and markup takes up as many lines as in the source
+        $lines = self::markupLines($unit);
         $allJsChunks = [];
+        $registrations = '';
         $out = '';
         $cursor = 0;
 
         foreach ($components as $comp) {
             if ($comp->startOffset > $cursor) {
-                $out .= $this->replaceStaticJsx(substr($template, $cursor, $comp->startOffset - $cursor), $nodes, $env);
+                $out .= $this->replaceStaticJsx(substr($template, $cursor, $comp->startOffset - $cursor), $nodes, $env, $lines);
             }
 
-            [$compPhp, $compJs] = $this->compileComponent($comp, $nodes, $env);
+            [$compPhp, $registerPhp, $compJs] = $this->compileComponent($comp, $nodes, $env, $lines);
             $out .= $compPhp;
+            $registrations .= $registerPhp;
             if ($compJs !== '') {
                 $allJsChunks[] = $compJs;
             }
@@ -79,10 +84,10 @@ final class FileCompiler
         }
 
         if ($cursor < strlen($template)) {
-            $out .= $this->replaceStaticJsx(substr($template, $cursor), $nodes, $env);
+            $out .= $this->replaceStaticJsx(substr($template, $cursor), $nodes, $env, $lines);
         }
 
-        $out = self::startSessionWhereUsed(rtrim($out) . "\n");
+        $out = self::startSessionWhereUsed(rtrim($out) . "\n" . ltrim($registrations . "\n", "\n"));
 
         // Functions of other files this file's PHP calls: PHP can't autoload functions, so load their files
         $dependencies = $this->phpDependencies($out, $unit, $session);
@@ -122,10 +127,13 @@ final class FileCompiler
      * $_SESSION is PHP's session only once the session has started, and nothing else in a request starts it: a
      * function that reads or writes $_SESSION starts it first (Lyn\Auth\Session::start(), which does nothing when
      * it already runs), on the line of its opening brace, so line numbers stay as they are.
+     *
+     * A function that calls session_start() itself is left to do so: with a session already running, PHP ignores the
+     * name and the options it gives. Only the flags of the cookie are set before it (Session::protectCookie()).
      */
     private static function startSessionWhereUsed(string $php): string
     {
-        if (!str_contains($php, '$_SESSION')) {
+        if (!str_contains($php, '$_SESSION') && stripos($php, 'session_start') === false) {
             return $php;
         }
         $tokens = token_get_all($php);
@@ -156,7 +164,7 @@ final class FileCompiler
             }
             $open = $j;
             $depth = 0;
-            $uses = false;
+            $uses = $starts = false;
             for (; $j < $count; $j++) {
                 $t = $tokens[$j];
                 if ($t === '{' || (is_array($t) && ($t[0] === T_CURLY_OPEN || $t[0] === T_DOLLAR_OPEN_CURLY_BRACES))) {
@@ -167,10 +175,15 @@ final class FileCompiler
                     }
                 } elseif (is_array($t) && $t[0] === T_VARIABLE && $t[1] === '$_SESSION') {
                     $uses = true;
+                } elseif (!$starts && self::callsSessionStart($tokens, $j)) {
+                    $starts = true;
                 }
             }
-            if ($uses) {
-                $insertAfter[$open] = true;
+            if ($starts) {
+                $insertAfter[$open] = 'protectCookie';
+                $i = $j; // the closures in it too: the session they use is the one it starts
+            } elseif ($uses) {
+                $insertAfter[$open] = 'start';
             }
         }
         if ($insertAfter === []) {
@@ -180,17 +193,62 @@ final class FileCompiler
         foreach ($tokens as $k => $t) {
             $out .= is_array($t) ? $t[1] : $t;
             if (isset($insertAfter[$k])) {
-                $out .= ' \\Lyn\\Auth\\Session::start();';
+                $out .= " \\Lyn\\Auth\\Session::{$insertAfter[$k]}();";
             }
         }
         return $out;
     }
 
     /**
-     * @param array<int, JsxElementNode> $nodes
-     * @return array{0: string, 1: string}
+     * Whether the token at $i is the name in a call of PHP's session_start(), not a method's or a declaration's.
+     *
+     * @param list<array{int, string, int}|string> $tokens
      */
-    private function compileComponent(ComponentDefinition $comp, array $nodes, ClientEnv $env): array
+    private static function callsSessionStart(array $tokens, int $i): bool
+    {
+        $t = $tokens[$i];
+        if (!is_array($t) || !in_array(strtolower($t[1]), ['session_start', '\\session_start'], true)
+            || !in_array($t[0], [T_STRING, T_NAME_FULLY_QUALIFIED], true)) {
+            return false;
+        }
+        $near = static function (int $k, int $step) use ($tokens): mixed {
+            do {
+                $k += $step;
+            } while (is_array($tokens[$k] ?? null) && in_array($tokens[$k][0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true));
+            return is_array($tokens[$k] ?? null) ? $tokens[$k][0] : ($tokens[$k] ?? null);
+        };
+        return $near($i, 1) === '('
+            && !in_array($near($i, -1), [T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW], true);
+    }
+
+    /**
+     * How many line breaks each piece of markup of $unit has in the source, by its number.
+     *
+     * @return array<int, int>
+     */
+    private static function markupLines(SourceUnit $unit): array
+    {
+        $lines = [];
+        preg_match_all('/\/\*__PE_JSX_(\d+)__\*\//', $unit->template, $found, PREG_OFFSET_CAPTURE);
+        foreach ($found[0] as $i => [$text, $at]) {
+            $start = $unit->toSource($at);
+            $lines[(int) $found[1][$i][0]] = substr_count($unit->source, "\n", $start, max(0, $unit->toSource($at + strlen($text)) - $start));
+        }
+        return $lines;
+    }
+
+    /** $php with line breaks at its end, so that it has $lines of them. */
+    private static function onLines(string $php, int $lines): string
+    {
+        return $php . str_repeat("\n", max(0, $lines - substr_count($php, "\n")));
+    }
+
+    /**
+     * @param array<int, JsxElementNode> $nodes
+     * @param array<int, int> $lines what markupLines() gives
+     * @return array{0: string, 1: string, 2: string} the function, the statement that registers it, and its JavaScript
+     */
+    private function compileComponent(ComponentDefinition $comp, array $nodes, ClientEnv $env, array $lines): array
     {
         $state = new CompileState($comp, $env);
         $body = $comp->body;
@@ -222,9 +280,9 @@ final class FileCompiler
             $body = preg_replace($pattern, $replacement, $body, 1) ?? $body;
         }
 
-        $body = preg_replace_callback('/\/\*__PE_JSX(B?)_(\d+)__\*\//', function (array $m) use ($nodes, $state): string {
+        $body = preg_replace_callback('/\/\*__PE_JSX(B?)_(\d+)__\*\//', function (array $m) use ($nodes, $state, $lines): string {
             $id = (int) $m[2];
-            return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state, $m[1] === 'B') : 'null';
+            return self::onLines(isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $state, $m[1] === 'B') : 'null', $lines[$id] ?? 0);
         }, $body) ?? $body;
 
         $body = $this->rememberServerValues($body, $state, $env);
@@ -232,13 +290,16 @@ final class FileCompiler
 
         $helpers = $env->helperClosure($state->client?->usedHelpers() ?? []);
         $jsCode = $this->jsEmitter->emitComponentScript($state, $helpers);
-        $interactiveLine = $state->hasAnyInteractiveBindings() ? "\n    \$__pe->markInteractive();" : '';
+        $interactiveLine = $state->hasAnyInteractiveBindings() ? ' $__pe->markInteractive();' : '';
+        $liveLine = $comp->lives !== [] ? ' \Lyn\Runtime\ComponentRegistry::liveCursor();' : ''; // (before it reads anything)
 
         $nameExport = var_export($state->componentFqn(), true);
-        $prologue = "\n    if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); }\n    \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}";
+        $prologue = " if (!\\Lyn\\Runtime\\ComponentRegistry::consumeRenderEntry()) { return \\Lyn\\Runtime\\ComponentRegistry::render({$nameExport}, get_defined_vars()); } \$__pe = \\Lyn\\Runtime\\ComponentRegistry::currentContext();{$interactiveLine}{$liveLine}";
 
         $returnTypePart = $comp->returnType !== '' ? ' ' . $comp->returnType : '';
-        $fnPhp = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} {{$prologue}{$body}}";
+        $head = "function {$comp->name}({$comp->signatureParams}){$returnTypePart} ";
+        $head = self::onLines($head, substr_count($env->unit->template, "\n", $comp->startOffset, max(0, $comp->bodyStartOffset - $comp->startOffset)));
+        $fnPhp = "{$head}{{$prologue}{$body}}";
 
         // What the browser gets, stored with the compiled PHP: minified, and readable with a source map to the
         // .lyn file for debugging (lyn serve; see ComponentRegistry::debug())
@@ -265,7 +326,7 @@ final class FileCompiler
         }
         $registerPhp = "\n\\Lyn\\Runtime\\ComponentRegistry::register({$nameExport}, {$comp->name}(...), {$registerArgs});";
 
-        return [$fnPhp . $registerPhp, $plainJs];
+        return [$fnPhp, $registerPhp, $plainJs];
     }
 
     private function rewriteLiveDeclaration(string $body, string $varName, string $initExpr, ComponentDefinition $comp, ClientEnv $env): string
@@ -589,12 +650,12 @@ final class FileCompiler
     /**
      * @param array<int, JsxElementNode> $nodes
      */
-    private function replaceStaticJsx(string $code, array $nodes, ClientEnv $env): string
+    private function replaceStaticJsx(string $code, array $nodes, ClientEnv $env, array $lines): string
     {
         $staticState = new CompileState(null, $env);
-        return preg_replace_callback('/\/\*__PE_JSX_(\d+)__\*\//', function (array $m) use ($nodes, $staticState): string {
+        return preg_replace_callback('/\/\*__PE_JSX_(\d+)__\*\//', function (array $m) use ($nodes, $staticState, $lines): string {
             $id = (int) $m[1];
-            return isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $staticState) : 'null';
+            return self::onLines(isset($nodes[$id]) ? $this->phpEmitter->emitJsxNode($nodes[$id], $staticState) : 'null', $lines[$id] ?? 0);
         }, $code) ?? $code;
     }
 

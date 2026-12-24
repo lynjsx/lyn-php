@@ -77,7 +77,7 @@ final class ComponentContext
         $value = $this->state($name, $initial);
         $entry = [
             'channel' => $channel,
-            'cursor' => \Lyn\Live\Live::latestCursor(),
+            'cursor' => ComponentRegistry::liveCursor(),
         ];
         if ($rpc !== null && $rpc !== '') {
             $this->assertBrowserSafe($rpcArgs, "arguments of live() refresh function {$rpc}()");
@@ -97,12 +97,13 @@ final class ComponentContext
      */
     public function liveAuto(string $name, \Closure $loader, ?string $rpc = null, array $rpcArgs = []): mixed
     {
+        $cursor = ComponentRegistry::liveCursor();
         [$initial, $channels] = \Lyn\Live\Live::trackReads($loader);
         $value = $this->state($name, $initial);
         if ($channels !== []) {
             $entry = [
                 'channels' => $channels,
-                'cursor' => \Lyn\Live\Live::latestCursor(),
+                'cursor' => $cursor,
             ];
             if ($rpc !== null && $rpc !== '') {
                 $this->assertBrowserSafe($rpcArgs, "arguments of live() refresh function {$rpc}()");

@@ -10,6 +10,7 @@ use Lyn\Http\Request;
 use Lyn\Http\Response;
 use Lyn\Integration\Islands;
 use Lyn\Page;
+use Lyn\Runtime\ComponentRegistry;
 use Lyn\Runtime\Html;
 use Lyn\Runtime\RawHtml;
 
@@ -74,7 +75,7 @@ final class Pages
 
         $project = $this->islands->project();
         $this->islands->reset('pe-' . bin2hex(random_bytes(3)) . '-');
-        $this->islands->boot();
+        $this->islands->boot($this->request);
         $routes = $project->routes();
 
         $match = $routes->match($path, $query);
@@ -196,7 +197,7 @@ final class Pages
         if ($hmr !== null) {
             $head[] = '<meta name="lyn-hmr" content="' . Html::escape($hmr) . '">';
         }
-        if (\Lyn\Permissions::isActive()) {
+        if (ComponentRegistry::asksForPermissions() && \Lyn\Permissions::isActive()) {
             $permsJson = json_encode(\Lyn\Permissions::effectivePermissions(), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: '[]';
             $head[] = '<meta name="lyn-permissions" content="' . Html::escape($permsJson) . '">';
         }

@@ -53,7 +53,7 @@ final class AdminDocsTest
             $this->$name();
         } finally {
             SharedUiFixture::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -342,7 +342,8 @@ final class AdminDocsTest
         $text = html_entity_decode(implode("\n", [...array_column(PortInfo::adminDocs()['sections'], 'html'), ...array_values(PortInfo::studioText()), ...array_values(PortInfo::adminText())]), ENT_QUOTES)
             . file_get_contents(dirname(__DIR__) . '/docs/admin.md');
         $classes = ['Admin' => Admin::class, 'Auth' => Auth::class, 'Permissions' => Permissions::class, 'Db' => Db::class, 'Cache' => \Lyn\Cache\Cache::class, 'Env' => \Lyn\Config\Env::class,
-            'Mesh' => \Lyn\Service\Mesh::class, 'Endpoints' => \Lyn\Routing\Endpoints::class, 'App' => App::class, 'Request' => \Lyn\Http\Request::class, 'Queue' => \Lyn\Queue\Queue::class];
+            'Mesh' => \Lyn\Service\Mesh::class, 'Endpoints' => \Lyn\Routing\Endpoints::class, 'App' => App::class, 'Request' => \Lyn\Http\Request::class, 'Queue' => \Lyn\Queue\Queue::class,
+            'Live' => \Lyn\Live\Live::class, 'Schedule' => \Lyn\Schedule\Schedule::class, 'Mailer' => \Lyn\Mail\Mailer::class];
         preg_match_all('/(?<![\w\\\\])(\w+)::(\w+)\(/', $text, $calls, PREG_SET_ORDER);
         $checked = [];
         foreach ($calls as [$call, $class, $method]) {

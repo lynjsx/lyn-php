@@ -24,7 +24,7 @@ final class ReactivePageTest
         try {
             $this->testCompilerAndImports();
             $this->testCompileErrors();
-            $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+            $node = Os::node();
             if ($node !== '') {
                 $this->testBrowserReactivity($node);
             }

@@ -50,6 +50,7 @@ final class ProjectFormatTest
                 'sources' => ['ui' => 'Pf\\Ui'],
                 'pages' => 'ui/pages',
                 'components' => 'ui/components',
+                'extension' => 'lyn',
                 'public' => 'public',
                 'cache' => '.lyn-cache',
                 'navigation' => 'mpa',
@@ -324,7 +325,7 @@ Assert::contains('"name" is the app\'s name, a string; "port" is a port number (
     private function scaffoldWritesTheStandardLayout(): void
     {
         $root = $this->dir([]);
-        $keys = ['name', 'sources', 'pages', 'components', 'public', 'cache', 'navigation', 'bootstrap', 'database', 'migrations', 'port'];
+        $keys = ['name', 'sources', 'pages', 'components', 'extension', 'public', 'cache', 'navigation', 'bootstrap', 'database', 'migrations', 'port'];
         foreach (AppScaffold::PRESETS as $preset) {
             $dir = "{$root}/my-{$preset}-app";
             AppScaffold::createApp($dir, $preset);
@@ -344,6 +345,7 @@ Assert::contains('"name" is the app\'s name, a string; "port" is a port number (
                 'sources' => ['ui' => 'App\\Ui'],
                 'pages' => 'ui/pages',
                 'components' => 'ui/components',
+                'extension' => 'lyn',
                 'public' => 'public',
                 'cache' => '.lyn-cache',
                 'navigation' => 'spa',

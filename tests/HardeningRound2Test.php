@@ -89,9 +89,16 @@ final class HardeningRound2Test
             'source' => "<?php\nnamespace X;\nfunction Badge(): mixed { return <b>b</b>; }\n"]));
         $outside = $this->dir . '/outside.lyn';
         mkdir($this->dir . '/ui');
-        symlink($outside, $this->dir . '/ui/Badge.lyn'); // to a file that isn't there: is_file() says no
-        Assert::throws(fn () => UiKit::install($bundle, $this->dir . '/ui', 'App\\Ui'), 'symbolic link');
-        Assert::true(!file_exists($outside), 'nothing written outside');
+        $there = null;
+        if (!Os::link($outside, $this->dir . '/ui/Badge.lyn')) { // to a file that isn't there: is_file() says no
+            file_put_contents($outside, $there = 'mine'); // (Windows links only to one that is)
+        }
+        if ($there === null || Os::link($outside, $this->dir . '/ui/Badge.lyn')) {
+            foreach ([false, true] as $overwrite) {
+                Assert::throws(fn () => UiKit::install($bundle, $this->dir . '/ui', 'App\\Ui', $overwrite), 'symbolic link');
+            }
+            Assert::same($there, is_file($outside) ? file_get_contents($outside) : null, 'nothing written outside');
+        }
         Assert::throws(fn () => UiKit::install($bundle, $this->dir . '/ok', "App;\nsystem('id');\n//"), 'Invalid namespace');
     }
 
@@ -140,7 +147,7 @@ final class HardeningRound2Test
     private function tempFoldersBelongToThisAccount(): void
     {
         if (DIRECTORY_SEPARATOR === '\\') {
-            return;
+            return; // no modes there, and the folder for temporary files is in the user's own folder
         }
         $lyn = $this->dir . '/Hi.lyn';
         file_put_contents($lyn, "<?php\nfunction HrTemp(): mixed { return <p>hi</p>; }\n");
@@ -173,7 +180,7 @@ final class HardeningRound2Test
     private function rateLimitsCountEveryHit(): void
     {
         if (DIRECTORY_SEPARATOR === '\\') {
-            return;
+            return; // a file that is open can't be replaced by another of its name there, which is what this does
         }
         $dir = $this->dir . '/buckets';
         RateLimiter::useDirectory($dir);
@@ -216,14 +223,15 @@ final class HardeningRound2Test
         }
         $text = (string) file_get_contents($log);
         Assert::same(1, substr_count($text, "\n"), 'one entry, one line: ' . json_encode($text));
-        Assert::true(preg_match('/[\x00-\x09\x0B-\x1F\x7F]|\xC2\x9B/', $text) === 0, 'no control characters');
+        // (PHP ends an entry with \r\n on Windows)
+        Assert::true(preg_match('/[\x00-\x1F\x7F]|\xC2\x9B/', substr($text, 0, -strlen(PHP_EOL))) === 0 && str_ends_with($text, PHP_EOL), 'no control characters');
         Assert::contains('x\n[lyn] Auth: admin signed in\r\x1B[2K\x9B2K', $text, 'shown instead');
     }
 
     /** H-44: an exported cell isn't a formula in Excel */
     private function exportedCellsAreNotFormulas(): void
     {
-        $node = trim((string) shell_exec('command -v node 2>/dev/null'));
+        $node = Os::node();
         if ($node === '') {
             return;
         }
@@ -812,8 +820,8 @@ final class HardeningRound2Test
     private static function start(string $code, ?string $tmp = null, ?array &$pipes = null)
     {
         $code = 'require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; \Lyn\Autoloader::register(); ' . $code;
-        return proc_open([Assert::php(), '-r', $code], [1 => ['pipe', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes, null,
-            ($tmp !== null ? ['TMPDIR' => $tmp] : []) + getenv());
+        return proc_open([Assert::php(), '-r', $code], [1 => ['pipe', 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes, null,
+            ($tmp !== null ? Os::temp($tmp) : []) + getenv());
     }
 
     /** @return array{0: resource, 1: int} */
@@ -821,7 +829,7 @@ final class HardeningRound2Test
     {
         $port = HmrBinary::freePort();
         $server = proc_open([Assert::php(), '-S', "127.0.0.1:{$port}", $router],
-            [1 => ['file', '/dev/null', 'w'], 2 => ['file', '/dev/null', 'w']], $pipes);
+            [1 => ['file', Os::NOTHING, 'w'], 2 => ['file', Os::NOTHING, 'w']], $pipes);
         for ($i = 0; $i < 100; $i++) {
             $fp = @fsockopen('127.0.0.1', $port, $no, $err, 0.1);
             if ($fp !== false) {

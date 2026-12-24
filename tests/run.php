@@ -14,6 +14,10 @@ require_once dirname(__DIR__) . '/src/Autoloader.php';
 \Lyn\Autoloader::register();
 
 require_once __DIR__ . '/Assert.php';
+require_once __DIR__ . '/Os.php';
+if (PHP_OS_FAMILY === 'Windows') {
+    require_once __DIR__ . '/windows.php';
+}
 
 use Lyn\Tests\Assert;
 
@@ -50,6 +54,9 @@ foreach ($names as $name) {
     } catch (Throwable $e) {
         $failed++;
         echo "[FAIL] {$class}: {$e->getMessage()}\n";
+    }
+    if (isset($afterSuite)) { // tests/coverage.php
+        $afterSuite();
     }
 }
 

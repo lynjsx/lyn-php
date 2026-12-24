@@ -49,7 +49,7 @@ final class EdgeCasesTest
             $this->$name();
         } finally {
             SharedUiFixture::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -90,14 +90,15 @@ final class EdgeCasesTest
     /** @return array{0: int, 1: string} the exit code, and what it printed */
     private static function lyn(string $in, string ...$args): array
     {
-        exec('cd ' . escapeshellarg($in) . ' && ' . Assert::phpCommand() . ' ' . implode(' ', array_map(escapeshellarg(...), [dirname(__DIR__) . '/bin/lyn', ...$args])) . ' 2>&1', $out, $code);
-        return [$code, implode("\n", $out)];
+        [$out, $code] = Os::php([dirname(__DIR__) . '/bin/lyn', ...$args], in: $in);
+        return [$code, rtrim($out)];
     }
 
     /** `lyn new` in a folder with spaces, quotes and other letters: the name is right everywhere, and the app runs. */
     private function aNewAppInAnyFolder(): void
     {
-        foreach (["Zoë's \"big\" shop ☕", 'plain', '$HOME #1 \\n', '東京'] as $folder) {
+        // (a name on Windows can't have \" or \\)
+        foreach (Os::WINDOWS ? ["Zoë's big shop ☕ & %PATH%", 'plain', '$HOME #1 (x86)', '東京'] : ["Zoë's \"big\" shop ☕", 'plain', '$HOME #1 \\n', '東京'] as $folder) {
             SharedUiFixture::clear();
             [$code, $said] = self::lyn($this->dir, 'new', $folder, '--minimal');
             Assert::same(0, $code, $said);
@@ -214,7 +215,9 @@ final class EdgeCasesTest
     private function aProjectBehindALink(): void
     {
         $real = $this->files($this->app(), 'really here');
-        symlink($real, $this->dir . '/current');
+        if (!Os::link($real, $this->dir . '/current')) {
+            return;
+        }
         Db::connect('sqlite::memory:');
         Db::statement('CREATE TABLE books (id INTEGER PRIMARY KEY, title TEXT)');
         $app = $this->open($this->dir . '/current');
@@ -311,9 +314,10 @@ final class EdgeCasesTest
             Assert::same($status, $answer->status, substr($answer->body, 0, 300));
         }
         Assert::contains('is larger than 200,000 bytes', json_decode($answer->body)->error, 'and the process still runs');
-        // Markup and code take more memory than text
+        // Markup and code take more memory than text. (tests/coverage.php notes every step in memory: gigabytes for these)
+        [$long, $fields] = PHP_SAPI === 'phpdbg' ? [5_000, 1_000] : [195_000, 50_000];
         $lines = '';
-        for ($n = 0; strlen($lines) < 195_000; $n++) {
+        for ($n = 0; strlen($lines) < $long; $n++) {
             $lines .= "        <li class=\"row\" title={strtoupper('row {$n}')}>{\$items[{$n}]['name'] ?? 'none'} <b>{\$n + {$n}}</b></li>\n";
         }
         $source = "<?php\nnamespace X;\nfunction Rows(array \$items = [], int \$n = 0): mixed\n{\n    return <ul>\n{$lines}    </ul>;\n}\n";
@@ -326,8 +330,8 @@ final class EdgeCasesTest
         }
         $answer = $this->ask($app, 'ui/crud', ['model' => 'Book', 'fields' => str_repeat('Long', 500_000)]);
         Assert::same([500, 'A name is 2,000,000 characters long: 128 is the most'], [$answer->status, json_decode($answer->body)->error]);
-        $answer = $this->ask($app, 'ui/crud', ['model' => 'Book', 'fields' => implode(',', array_map(static fn (int $i): string => "f{$i}:string", range(1, 50_000)))]);
-        Assert::same([500, 'A page for 50,000 fields: 200 is the most'], [$answer->status, json_decode($answer->body)->error]);
+        $answer = $this->ask($app, 'ui/crud', ['model' => 'Book', 'fields' => implode(',', array_map(static fn (int $i): string => "f{$i}:string", range(1, $fields)))]);
+        Assert::same([500, 'A page for ' . number_format($fields) . ' fields: 200 is the most'], [$answer->status, json_decode($answer->body)->error]);
     }
 
     private function namesWithNulAndNewlines(): void
@@ -358,7 +362,7 @@ final class EdgeCasesTest
     private static function tree(string $dir): array
     {
         $out = [];
-        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)) as $file) {
+        foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::UNIX_PATHS)) as $file) {
             if (!str_contains($file->getPathname(), '.lyn-cache')) {
                 $out[] = $file->getPathname();
             }
@@ -378,6 +382,9 @@ final class EdgeCasesTest
         $project = Project::fromConfigFile($dir . '/lyn.json');
         Assert::throws(static fn (): App => (new App($project))->hot(), 'APP_ENV is production');
         Assert::throws(static fn (): App => (new App($project))->studio(), 'production');
+        Env::set('APP_ENV', 'prodution');
+        Assert::throws(static fn (): App => (new App($project))->studio(), 'APP_ENV=prodution counts as production');
+        Env::set('APP_ENV', 'production');
         Assert::throws(static fn (): App => (new App($project))->admin(), 'production');
 
         Auth::defineGate('admin', static fn (mixed $user): bool => ($user['role'] ?? null) === 'admin');

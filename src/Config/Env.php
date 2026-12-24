@@ -31,12 +31,13 @@ final class Env
      */
     public static function load(string $path, bool $override = false): array
     {
-        if (!is_file($path)) {
+        if (!is_file($path) && !is_link($path) && !file_exists($path)) {
             return [];
         }
-        $content = file_get_contents($path);
-        if ($content === false) {
-            throw new RuntimeException("Could not read env file: {$path}");
+        $content = is_file($path) ? @file_get_contents($path) : false;
+        if ($content === false || str_contains($content, "\0")) {
+            self::$unreadable = true; // it may say that this is production
+            throw new RuntimeException("Could not read env file: {$path}" . (is_string($content) ? ' (it is not a text file in UTF-8: UTF-16, perhaps)' : ''));
         }
         $parsed = self::parse($content, $override);
         foreach ($parsed as $key => $value) {
@@ -193,20 +194,72 @@ final class Env
     /** The shortest signing secret (APP_KEY, INTERNAL_SERVICE_KEY...) accepted in production, in bytes. */
     public const MIN_SECRET_BYTES = 32;
 
+    /** Names of an environment where somebody develops or tests (LYN_ENV or APP_ENV, in any case of the letters). */
+    private const DEVELOPMENT = ['development', 'dev', 'local', 'test', 'testing'];
+
     /**
-     * True when this is a production deployment: LYN_ENV, else APP_ENV (Laravel's too), is 'production' or
-     * 'prod'. Dev tools refuse to start there, exception details are never sent to the browser, and short
-     * signing secrets are refused.
+     * True when this is a production deployment: LYN_ENV, else APP_ENV (Laravel's too), says so. Dev tools refuse to
+     * start there, exception details are never sent to the browser, and short signing secrets are refused. A name that
+     * isn't one of `development`, `dev`, `local`, `test` and `testing` counts as production too (`staging`, or a
+     * misspelled `prodution`), and the error log says so once an hour. Without either variable it is development, unless there is
+     * a .env file that can't be read.
      */
     public static function isProduction(): bool
     {
+        $stage = self::stage();
+        if ($stage === null || in_array(strtolower($stage[1]), self::DEVELOPMENT, true)) {
+            return $stage === null && self::$unreadable;
+        }
+        self::sayUnknown();
+        return true;
+    }
+
+    /** What to tell the developer when this is production only because the name of the environment isn't known. */
+    public static function unknownStage(): ?string
+    {
+        $stage = self::stage();
+        if ($stage === null || in_array(strtolower($stage[1]), ['production', 'prod', ...self::DEVELOPMENT], true)) {
+            return null;
+        }
+        // (from outside, perhaps: no control characters, and not a whole file)
+        $name = (string) preg_replace('/[^\x20-\x7E]+/', '?', substr($stage[1], 0, 60));
+        return "{$stage[0]}={$name} counts as production. Where you develop, write local, development or test";
+    }
+
+    /** @return array{0: string, 1: string}|null the variable that names the environment, and the name */
+    private static function stage(): ?array
+    {
         foreach (['LYN_ENV', 'APP_ENV'] as $name) {
-            $env = self::raw($name);
-            if ($env !== null && trim($env) !== '') {
-                return in_array(strtolower(trim($env)), ['production', 'prod'], true);
+            $env = trim(self::raw($name) ?? '');
+            if ($env !== '') {
+                return [$name, $env];
             }
         }
-        return false;
+        return null;
+    }
+
+    /** Whether a .env file is there that can't be read */
+    private static bool $unreadable = false;
+
+    /** Whether this process has looked already at when the note about an unknown name was last written */
+    private static bool $said = false;
+
+    private static function sayUnknown(): void
+    {
+        if (self::$said || ($note = self::unknownStage()) === null) {
+            return;
+        }
+        self::$said = true;
+        try {
+            $file = \Lyn\Runtime\PrivateDir::temp('notes') . '/stage-' . hash('xxh32', $note . getcwd());
+            if ((int) @filemtime($file) > time() - 3600) {
+                return; // (a web server starts anew with every request)
+            }
+            @touch($file);
+        } catch (RuntimeException) {
+            // no folder of our own: said each time
+        }
+        error_log("[lyn] {$note}");
     }
 
     /**
@@ -311,6 +364,8 @@ final class Env
         foreach (array_keys(self::$values) as $key) {
             unset($_ENV[$key]);
         }
+        self::$said = false;
+        self::$unreadable = false;
         self::$values = [];
     }
 

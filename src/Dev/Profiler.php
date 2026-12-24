@@ -27,6 +27,7 @@ final class Profiler
 {
     private const MAX_ENTRIES = 80;
     private const MAX_BODY_CHARS = 4096;
+    private const MAX_SQL_CHARS = 100_000;
 
     /** @var list<string> */
     private const REDACT_HEADERS = ['cookie', 'set-cookie', 'authorization', 'x-csrf-token', 'x-api-key', 'proxy-authorization'];
@@ -204,7 +205,7 @@ final class Profiler
     private function captureUser(): ?array
     {
         try {
-            $u = Auth::user();
+            $u = Auth::userWithId();
             if (!is_array($u)) {
                 return null;
             }
@@ -298,7 +299,8 @@ final class Profiler
                 }
             }
         }
-        $text = $text === null ? null : preg_replace_callback('/(?<before>(?:^|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)[^&;\s"<>]+/', $mask, $text);
+        $text = $text === null ? null : preg_replace_callback('/(?<before>(?:^|[?&;\s])(?<key>[^=&?;\s"<>]{1,200})=)(?<value>[^&;\s"<>]+)/', static fn (array $m): string => self::isSensitiveKey(rawurldecode($m['key'])) || Mask::holdsSecret($m['value'])
+            ? $m['before'] . self::MASK : $m[0], $text); // (next=/reset?token=abc is an address with a secret of its own)
         $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^\r\n]*(?:\r?\n[^\r\n]+)*\r?\n\r?\n)(?:(?!\r?\n--).)+/s', $mask, $text);
         $text = $text === null ? null : preg_replace_callback('/(?<before>\bname="(?<key>[^"]*)"[^<>]*?\s(?:value|content)=")[^"]+/', $mask, $text);
         $text = $text === null ? null : preg_replace('/\$(?:2[abxy]|argon2id?)\$[^\s"\'<>&]+|\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::MASK, $text);
@@ -354,8 +356,9 @@ final class Profiler
     }
 
     /**
-     * Redacts a query's bindings that go to a sensitive column (`password = ?`, `:token`, an INSERT column
-     * list), look like a password hash, or repeat a value redacted from the request.
+     * Redacts a query's bindings that go to a sensitive column (`password = ?`, `:token`, an INSERT's columns), or to
+     * one that the statement doesn't name (INSERT INTO users VALUES (?, ?)), look like a password hash, or repeat a
+     * value redacted from the request.
      *
      * @param array<string, mixed> $query
      * @return array<string, mixed>
@@ -364,17 +367,39 @@ final class Profiler
     {
         $sql = $query['sql'] ?? null;
         if (is_string($sql)) {
-            $query['sql'] = $this->forget($sql);
+            $kept = Text::start($this->forget($sql), 4 * self::MAX_SQL_CHARS + 4)[0]; // (4 bytes at most for each, and one more: then it is cut here)
+            $query['sql'] = Text::cut($kept, self::MAX_SQL_CHARS);
+            if ($query['sql'] !== $kept) {
+                $query['sql'] .= ' (cut at ' . number_format(self::MAX_SQL_CHARS) . ' characters)';
+            }
         }
         $bindings = $query['bindings'] ?? null;
         if (!is_array($bindings) || $bindings === []) {
             return $query;
         }
-        $columns = self::placeholderColumns((string) $sql);
-        $position = 0;
+        $positional = array_filter($bindings, is_int(...), ARRAY_FILTER_USE_KEY);
+        $byName = $byPosition = [];
+        foreach (SqlPlaceholders::columns((string) $sql, count($positional)) as ['name' => $name, 'columns' => $columns]) {
+            if ($name === null) {
+                $byPosition[] = $columns;
+            } else {
+                $byName[$name] ??= [];
+                foreach ($columns as $column) {
+                    $byName[$name][$column] = $column;
+                }
+            }
+        }
+        $unknown = [SqlPlaceholders::UNKNOWN];
+        $known = []; // (thousands of values can have the same column, with a name of any length)
+        $isSensitive = static function (string $column) use (&$known): bool {
+            return $known[$column] ??= self::isSensitiveKey($column);
+        };
         foreach ($bindings as $k => $value) {
-            $column = is_string($k) ? ltrim($k, ':') : ($columns[$position++] ?? null);
-            $sensitive = ($column !== null && self::isSensitiveKey($column))
+            $name = is_string($k) ? ltrim($k, ':') : null;
+            $columns = $name !== null ? [$name, ...array_values($byName[$name] ?? $unknown)] : ($byPosition[$k] ?? $unknown);
+            $sensitive = array_filter($columns, $isSensitive) !== []
+                // The column isn't known: keep nothing that could be a secret
+                || (is_string($value) && in_array(SqlPlaceholders::UNKNOWN, $columns, true))
                 || (is_scalar($value) && !is_bool($value) && (isset($this->secrets[(string) $value]) || preg_match('/^\$(2[abxy]|argon2i|argon2id)\$/', (string) $value) === 1));
             if ($sensitive) {
                 $bindings[$k] = self::MASK;
@@ -382,39 +407,6 @@ final class Profiler
         }
         $query['bindings'] = $bindings;
         return $query;
-    }
-
-    /**
-     * The column each positional `?` of $sql is compared with or inserted into, in order (null when unknown).
-     *
-     * @return list<?string>
-     */
-    private static function placeholderColumns(string $sql): array
-    {
-        // Leave out quoted strings so a '?' inside one isn't counted
-        $plain = (string) preg_replace("/'(?:[^']|'')*'/", "''", $sql);
-        $insertColumns = [];
-        if (preg_match('/^\s*INSERT\s+INTO\s+\S+\s*\(([^)]*)\)\s*VALUES/i', $plain, $m) === 1) {
-            $insertColumns = array_map(static fn (string $c): string => trim($c, " \t\n\"`[]"), explode(',', $m[1]));
-        }
-        $valuesAt = $insertColumns !== [] ? (int) stripos($plain, 'VALUES') : -1;
-        $columns = [];
-        $offset = 0;
-        while (($at = strpos($plain, '?', $offset)) !== false) {
-            $offset = $at + 1;
-            $before = substr($plain, 0, $at);
-            $column = null;
-            if ($valuesAt >= 0 && $at > $valuesAt
-                && preg_match('/\b(ON\s+(DUPLICATE|CONFLICT)|RETURNING)\b/i', substr($before, $valuesAt)) !== 1) {
-                // In VALUES (?, ?), (?, ?): the n-th placeholder of each row goes to the n-th column
-                $row = substr($before, (int) strrpos($before, '('));
-                $column = $insertColumns[substr_count($row, '?')] ?? null;
-            } elseif (preg_match('/([A-Za-z_][A-Za-z0-9_]*)["`\]]?\s*(=|<>|!=|<=|>=|<|>|\bLIKE|\bIN\s*\((?:\s*\?\s*,)*)\s*$/i', substr($before, -80), $c) === 1) {
-                $column = $c[1];
-            }
-            $columns[] = $column;
-        }
-        return $columns;
     }
 
     /** Remembers the values under sensitive keys of a request body, to redact them again where SQL binds them. */
@@ -476,8 +468,10 @@ final class Profiler
             }
             return $out;
         }
-        if (is_string($value) && strlen($value) > 1024) {
-            return self::cut($value, 1024) . '…';
+        if (is_string($value)) {
+            $value = strlen($value) > 1024 ? self::cut($value, 1024) . '…' : $value;
+            $masked = Mask::url($value); // (a field can be an address with a secret: next=/reset?token=abc)
+            return $masked !== $value ? $masked : (Mask::holdsSecret($value) ? self::MASK : $value);
         }
         if (is_scalar($value) || $value === null) {
             return $value;
@@ -485,7 +479,7 @@ final class Profiler
         return get_debug_type($value);
     }
 
-    private static function isSensitiveKey(string $key): bool
+    public static function isSensitiveKey(string $key): bool
     {
         $lower = strtolower((string) preg_replace('/[^A-Za-z0-9]+/', '', $key)); // apiKey, api_key, api-key
         foreach (self::REDACT_KEYS as $pat) {

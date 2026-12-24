@@ -36,7 +36,7 @@ final class Live
 
     private static string $connection = 'default';
 
-    /** @var array<string, bool> connection => table ensured */
+    /** @var array<string, bool> connection => its events table is there; false: made in a transaction that may roll back */
     private static array $ensured = [];
 
     private static ?string $hubUrl = null;
@@ -54,11 +54,14 @@ final class Live
     private static array $trackedReads = [];
 
     /**
-     * Change notifications held back until the write's transaction has ended (see `notifyTable()`).
+     * Change notifications held back until a transaction Lyn can't follow has ended (see `notifyTable()`), by its connection.
      *
-     * @var list<array{conn: string, channel: string, payload: mixed, event: string, id: ?int}>
+     * @var array<string, array<int|string, Closure(): void>>
      */
     private static array $deferred = [];
+
+    /** So many notifications of one transaction are all sent; of the rest, one for each channel (a big import) */
+    private const MAX_PER_TRANSACTION = 1000;
 
     private static bool $flushOnShutdown = false;
 
@@ -268,6 +271,69 @@ final class Live
         }
     }
 
+    /**
+     * The registered channels and patterns, as written, in the order they were registered.
+     *
+     * @return list<string>
+     * @internal
+     */
+    public static function patterns(): array
+    {
+        return array_column(self::$channels, 'pattern');
+    }
+
+    /** Whether $name stands for many channels: it has a {param} part. @internal */
+    public static function isPattern(string $name): bool
+    {
+        return preg_match('/\{[A-Za-z_][A-Za-z0-9_]*\}/', $name) === 1;
+    }
+
+    /**
+     * What Lyn Studio's Live Hub shows: the newest events of all channels, and the channels that have events, the one
+     * with the latest event first. It only reads: no table yet is no events.
+     *
+     * @return array{events: list<array{id: int, channel: string, event: string, payload: string, createdAt: int}>, channels: list<string>}
+     *         payload: its JSON, as it is stored
+     * @throws RuntimeException when what is kept can't be listed; the message says why
+     * @internal
+     */
+    public static function recent(int $limit): array
+    {
+        if (self::$transport !== null) {
+            if (!self::$transport instanceof Listing) {
+                throw new RuntimeException('This transport can\'t list its events');
+            }
+            return self::$transport->recent($limit);
+        }
+        $conn = self::$connection;
+        if (!Db::hasConnection($conn)) {
+            throw new RuntimeException('No database is connected, and that is where events are kept');
+        }
+        if (!Schema::hasTable(self::EVENTS_TABLE, $conn)) {
+            return ['events' => [], 'channels' => []];
+        }
+        $events = array_map(static fn (array $row): array => [
+            'id' => (int) $row['id'],
+            'channel' => (string) $row['channel'],
+            'event' => (string) $row['event'],
+            'payload' => (string) ($row['payload'] ?? 'null'),
+            'createdAt' => (int) $row['created_at'],
+        ], Db::table(self::EVENTS_TABLE, $conn)->select('id', 'channel', 'event', 'payload', 'created_at')->orderBy('id', 'desc')->limit($limit)->get());
+        $channels = Db::table(self::EVENTS_TABLE, $conn)->select('channel')->orderBy('id', 'desc')->limit(1000)->get();
+        return ['events' => $events, 'channels' => array_values(array_unique(array_map(strval(...), array_column($channels, 'channel'))))];
+    }
+
+    /** What $channel must not be, as publish() would say it; null when it is a name to publish on. @internal */
+    public static function channelProblem(string $channel): ?string
+    {
+        try {
+            self::checkChannel($channel);
+            return null;
+        } catch (InvalidArgumentException $e) {
+            return $e->getMessage();
+        }
+    }
+
     /** Returns true if any channel guards have been registered. */
     public static function hasChannels(): bool
     {
@@ -401,12 +467,15 @@ final class Live
      * Called by `Lyn\Db\Query` after a mutating statement succeeds on $table.
      *
      * The write has already happened, so this never throws: a failed publish (Redis or Mercure down, a bad
-     * mapper) is logged, or passed to `Live::onPublishFailure()`, and the write stands. Inside a transaction,
-     * the built-in SQL transport records the event in that same transaction, so it commits or rolls back with
-     * the write. Inside `Db::transaction()`, Redis, Mercure and push-hub notifications are sent once it has
-     * committed (Db::afterCommit), and not at all if it rolls back, or if the nested transaction() the write
-     * was in does. In a transaction begun on the PDO directly, which Lyn can't follow, they are held until it
-     * has ended, and also sent after a rollback (subscribers then refetch unchanged data).
+     * mapper) is logged, or passed to `Live::onPublishFailure()`, and the write stands.
+     *
+     * The event goes where pages ask for it, whatever $connection the write was on: the events' own one
+     * (`useConnection()`), or the transport. Inside `Db::transaction()` on the events' own connection it is stored in
+     * that same transaction, as the last thing before the COMMIT, so it commits or rolls back with the write. In a
+     * `Db::transaction()` on another connection, and for Redis, Mercure and the push hub, it is sent once that has
+     * committed (Db::afterCommit), and not at all if it rolls back, or if the nested transaction() the write was in
+     * does. In a transaction begun on the PDO directly, which Lyn can't follow, it is held until that has ended, and
+     * also sent after a rollback (subscribers then refetch unchanged data).
      *
      * @param array<string, mixed> $context
      */
@@ -433,10 +502,26 @@ final class Live
                 continue;
             }
             try {
-                self::publishForWrite($ch, $payload, $action, $connection);
+                self::publishForWrite(self::checkChannel($ch), $payload, $action, Db::real($connection ?? self::$connection));
             } catch (Throwable $e) {
                 self::reportPublishFailure($ch, $e);
             }
+        }
+    }
+
+    /**
+     * Runs $work without a notification for the rows it writes, whatever tables are watched.
+     *
+     * @internal
+     */
+    public static function withoutTableEvents(Closure $work): mixed
+    {
+        $before = self::$suppressNotify;
+        self::$suppressNotify = true;
+        try {
+            return $work();
+        } finally {
+            self::$suppressNotify = $before;
         }
     }
 
@@ -447,31 +532,34 @@ final class Live
      */
     public static function flushDeferred(): void
     {
-        if (self::$deferred === []) {
-            return;
-        }
-        $pending = self::$deferred;
-        self::$deferred = [];
-        foreach ($pending as $item) {
-            if (self::inTransaction($item['conn'])) {
-                self::$deferred[] = $item;
+        foreach (self::$deferred as $conn => $waiting) {
+            if (Db::inTransaction((string) $conn)) {
                 continue;
             }
-            self::deliver($item);
+            unset(self::$deferred[$conn]);
+            foreach ($waiting as $deliver) {
+                $deliver();
+            }
         }
     }
 
-    /** Sends a held notification: never throws, failures go to onPublishFailure() / the error log. */
-    private static function deliver(array $item): void
+    /** Stores or sends a table notification: never throws, failures go to onPublishFailure() / the error log. */
+    private static function deliver(string $channel, mixed $payload, string $event, string $writtenOn): void
     {
         try {
-            if ($item['id'] === null) {
-                self::publish($item['channel'], $item['payload'], $item['event'], $item['conn']);
-            } elseif (self::$hubUrl !== null) {
-                self::notifyHub($item['id'], $item['channel'], $item['event'], $item['payload']);
+            if (self::$transport !== null) {
+                self::publish($channel, $payload, $event);
+                return;
             }
+            $conn = Db::real(self::$connection);
+            if ($conn !== $writtenOn && Db::inTransaction($conn)) {
+                // What rolls back there mustn't take this event with it: its write stands
+                self::hold($conn, $channel, static fn () => self::deliver($channel, $payload, $event, $writtenOn));
+                return;
+            }
+            self::store($conn, $channel, $payload, self::encode($payload), $event, null);
         } catch (Throwable $e) {
-            self::reportPublishFailure($item['channel'], $e);
+            self::reportPublishFailure($channel, $e);
         }
     }
 
@@ -511,54 +599,55 @@ final class Live
         return is_array($channels) ? array_values($channels) : [$channels];
     }
 
-    /** Publishes a table notification, holding back what mustn't leave before the write's transaction ends. */
-    private static function publishForWrite(string $channel, mixed $payload, string $event, ?string $connection): void
+    /** Publishes a table notification of a write on $conn, at the end of the transaction that the write is in. */
+    private static function publishForWrite(string $channel, mixed $payload, string $event, string $conn): void
     {
-        $clean = self::checkChannel($channel);
-        $writeConn = $connection ?? self::$connection;
-        $inTransaction = self::inTransaction($writeConn);
-        if (self::$transport !== null) {
-            if ($inTransaction) {
-                self::defer(['conn' => $writeConn, 'channel' => $clean, 'payload' => $payload, 'event' => $event, 'id' => null]);
-                return;
-            }
-            self::publish($clean, $payload, $event, $connection);
+        $deliver = static fn () => self::deliver($channel, $payload, $event, $conn);
+        if (!Db::inTransaction($conn)) {
+            $deliver();
             return;
         }
-        $id = self::insertEvent($clean, $payload, $event, $connection, null);
-        if (self::$hubUrl !== null) {
-            if ($inTransaction) {
-                self::defer(['conn' => $writeConn, 'channel' => $clean, 'payload' => $payload, 'event' => $event, 'id' => $id]);
-            } else {
-                self::notifyHub($id, $clean, $event, $payload);
-            }
+        if (Db::transactionLevel($conn) === 0) {
+            self::hold($conn, $channel, $deliver);
+            return;
+        }
+        $once = Db::waiting($conn) < self::MAX_PER_TRANSACTION ? null : "lyn:live:{$channel}";
+        if (self::$transport === null && $conn === Db::real(self::$connection)) {
+            self::storeWithCommit($deliver, $conn, $once);
+        } else {
+            Db::afterCommit($deliver, $conn, $once);
         }
     }
 
     /**
-     * Holds a notification until the write's transaction ends. Inside Db::transaction() it goes out after the
-     * COMMIT and a rollback drops it; in a transaction begun on the PDO directly, which Lyn can't follow, it
-     * waits in $deferred for flushDeferred() once the transaction is over, however it ended.
-     *
-     * @param array{conn: string, channel: string, payload: mixed, event: string, id: ?int} $item
+     * Has an event stored in the transaction() that is open on $conn, as the last thing before its COMMIT; right after it
+     * when MySQL still has to make the table, which would commit the transaction.
      */
-    private static function defer(array $item): void
+    private static function storeWithCommit(Closure $store, string $conn, ?string $once = null): void
     {
-        if (Db::transactionLevel($item['conn']) > 0) {
-            Db::afterCommit(static fn () => self::deliver($item), $item['conn']);
-            return;
+        if (Db::driver($conn) === 'mysql' && !(self::$ensured[$conn] ??= Schema::hasTable(self::EVENTS_TABLE, $conn))) {
+            Db::afterCommit($store, $conn, $once);
+        } else {
+            Db::beforeCommit($store, $conn, $once);
         }
-        self::$deferred[] = $item;
+    }
+
+    /** Keeps a notification until the transaction on $conn is over, however it ends: flushDeferred() then sends it. */
+    private static function hold(string $conn, string $channel, Closure $deliver): void
+    {
+        if (count(self::$deferred[$conn] ?? []) < self::MAX_PER_TRANSACTION) {
+            self::$deferred[$conn][] = $deliver;
+        } else {
+            self::$deferred[$conn][":{$channel}"] ??= $deliver;
+        }
+        if (Db::transactionLevel($conn) > 0) {
+            Db::afterCommit(self::flushDeferred(...), $conn, 'lyn:live');
+        }
         if (!self::$flushOnShutdown) {
             self::$flushOnShutdown = true;
             // A transaction still open at shutdown is rolled back by PDO, and flushDeferred() keeps (drops) its items
             register_shutdown_function(static fn () => self::flushDeferred());
         }
-    }
-
-    private static function inTransaction(string $connection): bool
-    {
-        return Db::inTransaction($connection);
     }
 
     private static function reportPublishFailure(string $channel, Throwable $e): void
@@ -584,38 +673,89 @@ final class Live
         return $clean;
     }
 
-    /** Ensures `_lyn_live_events` exists on $connection (idempotent). */
+    /** Makes `_lyn_live_events` on $connection, unless it is there. */
     public static function ensureTable(?string $connection = null): void
     {
-        $conn = $connection ?? self::$connection;
-        if (isset(self::$ensured[$conn])) {
+        $conn = Db::real($connection ?? self::$connection);
+        if (self::$ensured[$conn] ?? false) {
             return;
         }
-        if (Db::driver($conn) === 'mysql' && self::inTransaction($conn)) {
-            // MySQL commits the open transaction on any CREATE TABLE, even IF NOT EXISTS of a table that is there,
-            // which would take the caller's rollback away: only look
-            if (!Schema::hasTable(self::EVENTS_TABLE, $conn)) {
-                throw new RuntimeException('Live: the ' . self::EVENTS_TABLE . ' table does not exist yet, and creating it inside '
-                    . 'a transaction would commit the transaction on MySQL. Call Live::ensureTable() once outside a transaction '
-                    . '(at deploy time, in a migration or at boot).');
+        // Looked for, not left to CREATE TABLE IF NOT EXISTS: PostgreSQL refuses that to a user who may only read and
+        // write rows, also when the table is there
+        $there = Schema::hasTable(self::EVENTS_TABLE, $conn);
+        if (!$there) {
+            self::createTable($conn);
+        }
+        // Made inside a transaction, it can still be rolled back: look again the next time
+        self::$ensured[$conn] = !Db::inTransaction($conn) || ($there && !isset(self::$ensured[$conn]));
+    }
+
+    private static function createTable(string $conn): void
+    {
+        $mysql = Db::driver($conn) === 'mysql';
+        if ($mysql && Db::inTransaction($conn)) {
+            // MySQL commits the open transaction on any CREATE TABLE, which would take the caller's rollback away
+            throw new RuntimeException('Live: the ' . self::EVENTS_TABLE . ' table does not exist yet, and creating it inside '
+                . 'a transaction would commit the transaction on MySQL. Call Live::ensureTable() once outside a transaction '
+                . '(at deploy time, in a migration or at boot).');
+        }
+        $create = static function () use ($conn): void {
+            Schema::create(self::EVENTS_TABLE, static function (Table $t): void {
+                $t->id();
+                $t->string('channel', 191);
+                $t->string('event', 64)->default('change');
+                $t->text('payload')->nullable();
+                $t->integer('created_at');
+                $t->index(['channel', 'id']);
+                $t->index(['created_at']);
+            }, connection: $conn);
+            self::startNumbers($conn);
+        };
+        try {
+            // In one piece where the database can, and in a savepoint when a transaction() is open: on PostgreSQL a
+            // failed statement otherwise takes the whole transaction down
+            if ($mysql || self::inPdoTransaction($conn)) {
+                $create();
+            } else {
+                Db::transaction($create, $conn);
             }
-            self::$ensured[$conn] = true;
-            return;
+        } catch (Throwable $e) {
+            if (!Schema::hasTable(self::EVENTS_TABLE, $conn)) {
+                throw $e;
+            } // (else another process made it at the same moment)
         }
-        Schema::create(self::EVENTS_TABLE, static function (Table $t): void {
-            $t->id();
-            $t->string('channel', 191);
-            $t->string('event', 64)->default('change');
-            $t->text('payload')->nullable();
-            $t->integer('created_at');
-            $t->index(['channel', 'id']);
-            $t->index(['created_at']);
-        }, ifNotExists: true, connection: $conn);
-        // Inside a transaction the CREATE can still be rolled back (SQLite and PostgreSQL DDL is transactional),
-        // so only remember it once it can't be
-        if (!self::inTransaction($conn)) {
-            self::$ensured[$conn] = true;
+    }
+
+    /**
+     * Numbers events from the clock's milliseconds up: a page that is open asks for what came after the last number it
+     * saw, and those of a new table would otherwise all be older than that. The other databases count by themselves
+     * from there on; for SQLite see store().
+     */
+    private static function startNumbers(string $conn): void
+    {
+        $table = self::EVENTS_TABLE;
+        $from = self::clock();
+        $sql = match (Db::driver($conn)) {
+            'pgsql' => "SELECT setval(pg_get_serial_sequence('{$table}', 'id'), {$from})",
+            'mysql' => "ALTER TABLE `{$table}` AUTO_INCREMENT = {$from}",
+            'sqlsrv' => "DBCC CHECKIDENT ('{$table}', RESEED, {$from}) WITH NO_INFOMSGS",
+            default => '',
+        };
+        if ($sql !== '' && $from > 0) {
+            Db::statement($sql, [], $conn);
         }
+    }
+
+    /** Milliseconds since 1970; 0 where PHP's numbers are too small for them (32 bits) */
+    private static function clock(): int
+    {
+        return PHP_INT_SIZE < 8 ? 0 : (int) (microtime(true) * 1000);
+    }
+
+    /** Whether a transaction is open that was begun on the PDO, not by Db::transaction(). */
+    private static function inPdoTransaction(string $conn): bool
+    {
+        return Db::transactionLevel($conn) === 0 && Db::inTransaction($conn);
     }
 
     /**
@@ -624,6 +764,9 @@ final class Live
      * Unlike the automatic table notifications, an explicit publish sends at once and throws if the
      * transport fails, so the caller decides: catch it, or let it fail the request (or roll back the
      * transaction it runs in).
+     *
+     * With the built-in SQL transport the event belongs to the `Db::transaction()` it is published in: it is stored as
+     * the last thing before the COMMIT, and only then gets its number, so this returns 0.
      */
     public static function publish(
         string $channel,
@@ -640,47 +783,75 @@ final class Live
             }
             return $id;
         }
-        $id = self::insertEvent($clean, $payload, $event, $connection, $now);
+        $conn = Db::real($connection ?? self::$connection);
+        $encoded = self::encode($payload);
+        if (Db::transactionLevel($conn) === 0) {
+            return self::store($conn, $clean, $payload, $encoded, $event, $now);
+        }
+        self::storeWithCommit(static fn () => self::store($conn, $clean, $payload, $encoded, $event, $now), $conn);
+        return 0;
+    }
+
+    private static function encode(mixed $payload): ?string
+    {
+        return $payload === null ? null : json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    }
+
+    /** Stores an event in `_lyn_live_events` (the built-in SQL transport), tells the push hub, and returns its id. */
+    private static function store(string $conn, string $channel, mixed $payload, ?string $encoded, string $event, ?int $now): int
+    {
+        $ts = $now ?? time();
+        $insert = static function () use ($conn, $channel, $event, $encoded, $ts): int {
+            self::ensureTable($conn);
+            if (Db::driver($conn) !== 'sqlite') {
+                return (int) Db::table(self::EVENTS_TABLE, $conn)
+                    ->insertGetId(['channel' => $channel, 'event' => $event, 'payload' => $encoded, 'created_at' => $ts]);
+            }
+            // The next number, or the clock's (see startNumbers()): AUTOINCREMENT begins at 1 again in a new database file
+            $table = Db::quoteIdentifier(self::EVENTS_TABLE, $conn);
+            $last = "SELECT seq FROM sqlite_sequence WHERE name = '" . self::EVENTS_TABLE . "'";
+            return (int) Db::insert(
+                "INSERT INTO {$table} (id, channel, event, payload, created_at)"
+                    . ' VALUES (MAX(' . self::clock() . ", 1 + COALESCE(({$last}), 0)), ?, ?, ?, ?)",
+                [$channel, $event, $encoded, $ts],
+                $conn,
+            );
+        };
+        if (self::inPdoTransaction($conn)) {
+            $id = $insert(); // part of it: whether and when it commits, Lyn doesn't hear
+            if (self::$hubUrl !== null) {
+                self::notifyHub($id, $channel, $event, $payload);
+            }
+            return $id;
+        }
+        if (Db::transactionLevel($conn) === 0) {
+            self::ensureTable($conn); // (MySQL makes no table inside a transaction)
+        }
+        // A savepoint when the caller is inside a transaction: on PostgreSQL one failed statement aborts the
+        // whole transaction, so a failed event insert would otherwise take the caller's write down with it
+        $id = Db::transaction($insert, $conn);
+        if (self::hasApcu()) {
+            // (not before the COMMIT: a page that began with a number nobody can see yet would never ask for it)
+            Db::afterCommit(static fn () => self::cacheCursor($conn, $id), $conn);
+        }
         if (self::$hubUrl !== null) {
-            self::notifyHub($id, $clean, $event, $payload);
+            Db::afterCommit(static fn () => self::notifyHub($id, $channel, $event, $payload), $conn);
+        }
+        if (self::$retentionSeconds > 0 && $ts - self::$lastAutoPruneAt >= 60) {
+            self::$lastAutoPruneAt = $ts;
+            Db::afterCommit(static fn () => self::removeOld($conn, $ts - self::$retentionSeconds), $conn);
         }
         return $id;
     }
 
-    /** Stores an event in `_lyn_live_events` (the built-in SQL transport) and returns its id. */
-    private static function insertEvent(string $clean, mixed $payload, string $event, ?string $connection, ?int $now): int
+    /** Removes the events from before $time. The event that led here is stored: this never fails its caller. */
+    private static function removeOld(string $conn, int $time): void
     {
-        $conn = $connection ?? self::$connection;
-        self::ensureTable($conn);
-
-        $ts = $now ?? time();
-        $encoded = $payload !== null
-            ? json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
-            : null;
-
-        self::$suppressNotify = true;
         try {
-            // A savepoint when the caller is inside a transaction: on PostgreSQL one failed statement aborts the
-            // whole transaction, so a failed event insert would otherwise take the caller's write down with it
-            $id = Db::transaction(static function () use ($conn, $clean, $event, $encoded, $ts): int {
-                $id = (int) Db::table(self::EVENTS_TABLE, $conn)->insertGetId([
-                    'channel' => $clean,
-                    'event' => $event,
-                    'payload' => $encoded,
-                    'created_at' => $ts,
-                ]);
-                if (self::$retentionSeconds > 0 && ($ts - self::$lastAutoPruneAt) >= 60) {
-                    self::$lastAutoPruneAt = $ts;
-                    Db::table(self::EVENTS_TABLE, $conn)->where('created_at', '<=', $ts - self::$retentionSeconds)->delete();
-                }
-                return $id;
-            }, $conn);
-        } finally {
-            self::$suppressNotify = false;
+            Db::table(self::EVENTS_TABLE, $conn)->where('created_at', '<=', $time)->delete();
+        } catch (Throwable $e) {
+            \Lyn\Runtime\ErrorLog::write('[lyn] Live: removing old events failed. ' . get_class($e) . ': ' . $e->getMessage());
         }
-
-        self::cacheCursor($conn, $id);
-        return $id;
     }
 
     /**

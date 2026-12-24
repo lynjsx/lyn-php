@@ -251,11 +251,32 @@ func TestProxyNamesTheVisitorOfATunnel(t *testing.T) {
 		{"localhost", http.Header{"X-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
 		{"localhost", http.Header{"X-Cluster-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
 		{"localhost", http.Header{"Fly-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Original-Forwarded-For": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"Fastly-Client-Ip": {"203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"X-Original-Forwarded-For": {"127.0.0.1"}}, "127.0.0.1"},
+		{"localhost", http.Header{"A-Client-Ip": {"9.9.9.9"}, "X-Forwarded-For": {"203.0.113.7"}}, "203.0.113.7"},
 		{"localhost", http.Header{"X-Forwarded-For": {"127.0.0.1:80 203.0.113.7"}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-Host": {"localhost:80@evil.test"}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-Host": {"[::1].evil.test"}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-Host": {"[localhost]"}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-Host": {"[::1]:8080, LOCALHOST."}}, "127.0.0.1"},
 		// A quote the visitor left open swallows the start of what the proxy added
 		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1:, for="203.0.113.7:4711";host="localhost:8080"`}}, "unknown"},
 		{"localhost", http.Header{"Forwarded": {`for="[::1], for="[2001:db8::7]:4711"`}}, "unknown"},
-		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1:, for=203.0.113.7`}}, "203.0.113.7"},
+		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1:, for=203.0.113.7`}}, "unknown"},
+		// for= that isn't in front, text after an address, a quote without its other one
+		{"localhost", http.Header{"Forwarded": {"proto=https for=203.0.113.7"}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {"proto=https;for=203.0.113.7"}}, "203.0.113.7"},
+		{"localhost", http.Header{"Forwarded": {"for=127.0.0.1 evil"}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1"x`}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`for="127.0.0.1`}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`for=127.0.0.1;ext="a, for=203.0.113.7`}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {`for=""`}}, "unknown"},
+		{"localhost", http.Header{"Forwarded": {"for=203.0.113.7, for=127.0.0.1 evil"}}, "203.0.113.7"},
+		{"localhost", http.Header{"Forwarded": {`ext="a\"b, for=203.0.113.7";for="127.0.0.\1" , ,for=[::1]:80;`}}, "127.0.0.1"},
+		{"localhost", http.Header{"X-Forwarded-For": {`"127.0.0.1`}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-For": {`127.0.0.1"`}}, "unknown"},
+		{"localhost", http.Header{"X-Forwarded-Host": {`"localhost`}}, "unknown"},
 		{"localhost", http.Header{"Forwarded": {`for=127.0.0.1, For="[2001:db8::7]:4711";proto=https`}}, "2001:db8::7"},
 		{"localhost", http.Header{"Forwarded": {"for=_hidden"}}, "unknown"},
 		{"localhost", http.Header{"X-Forwarded-For": {"unknown"}}, "unknown"},
@@ -385,7 +406,12 @@ func TestWatchLoopPublishesOnce(t *testing.T) {
 		}
 		got <- changed
 	}, dir)
-	write(t, file, "b", time.Second)
+	// Saved in one step: a machine that pauses between the text and its time makes two saves of it
+	next := filepath.Join(t.TempDir(), "A.lyn")
+	write(t, next, "b", time.Second)
+	if err := os.Rename(next, file); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case c := <-got:
 		if strings.Join(c, ",") != "A.lyn" {

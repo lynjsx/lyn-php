@@ -68,6 +68,7 @@ vendor/bin/lyn serve
 ### Frontend & Reactivity
 - **Reactive `.lyn` Components & Zero `async`/`await`**: `state()`, shared `context()` across islands (with `serverOnly`/`allow`/`guard`/`strict` policies), local handler functions (`function inc(): void`), HTML5 Drag-and-Drop events, and ~80 PHP built-ins compiled to JS.
 - **Reactive `call()` Wrapper**: `[$data, $status, $error, $loading, $run, $progress, $errorData, $code] = call(...)` for external REST APIs, multipart `File`/`Blob` uploads with live 0–100% `$progress`, browser Promise APIs, or server functions — with a failed call's data (`$errorData`), the last response's HTTP status (`$code`), race protection and automatic abort on unmount.
+- **Two File Extensions**: name source files `.lyn` or `.lphp`, or mix both in one project (`lyn new app --ext=lphp`).
 - **File-Based Pages & SPA Navigation**: `Pages/Products/Show.lyn` → `/products/show/{slug}`, nested `Layout.lyn`, `NotFound.lyn`, `#[Route]`, reactive `Lyn\Page::title()` / `Page::meta()` / `Page::path()`, shallow URL updates with full Back/Forward history (`lyn:popstate`), and seamless SPA swaps.
 - **Z-Index Layer Manager**: semantic stacking layers (`z_index()`, `z_index_next()`, `z_index_release()`) with SSR + browser parity.
 - **Hot Reloading & Built-in LSP 3.17 (`lyn lsp`)**: saved files update open pages in place (~90 ms) while preserving state, with full diagnostics, hover, completions, document symbols, and go-to-definition across VS Code, Neovim, Zed, Helix, and PhpStorm.
@@ -86,7 +87,7 @@ vendor/bin/lyn serve
 - **Application Admin Console (`/_lyn/admin`)**: enable `$app->admin()` to auto-discover `#[Admin]` endpoints and RPCs into grouped tabbed workspaces with 9 typed renderers (`table`, `stats`, `chart`, `log`, `detail`, `form`, `import` CSV, `action`, `custom`), built-in Login + Localhost Quick Admin Sign-In, fixed bottom Documentation dock, and live RBAC Roles, User Groups, Permission Objects catalog, and Effective Access Inspector.
 - **Cache**: `Cache::remember('fx:usd', 300, fn () => fetch_rates())` with files (no setup), APCu, Redis or Laravel's cache ([docs](docs/cache.md)).
 - **Built-in HTTP & Headless Browser E2E Testing**: `AppTester` (`actingAs()`, `rpc()`, `postMultipart()`, fluent assertions) and `BrowserSession` (Lyn's browser runtime in Node, without a browser to install: click, type, drag-and-drop, history `back()`, zero-console-error assertions).
-- **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
+- **Lyn Studio (`/_lyn/studio`)**: built-in dev dashboard with Overview & `.env` redaction, Routes & RPC Playground, Account Impersonation, Middleware Audit Matrix, Database Browser & SQL Runner, Migrations, Queue & Jobs Monitor, Activity (Live Hub, Schedules with Run now, Sent Mail), Online Component Explorer, CRUD Generator, live Request & SQL Profiler, and `lyn check` Diagnostics.
 - **Standalone or Laravel**: run standalone via a 3-line `public/index.php` or drop components into Laravel Blade with `@lyn(...)`.
 
 ---

@@ -25,6 +25,7 @@ final class AdminActionsTest
     /** @var list<string> a test each */
     public const CASES = [
         'inspectingNobody', 'inspectingWithoutAUsersTable', 'inspectingWithAnotherIdColumn', 'accountsWhoseNamesAreNotText',
+        'administratorsBehindManyCustomers',
         'bodiesOfTheWrongShape', 'rolesAndGroupsThatAreGone', 'withoutADatabase', 'groupsNeverShareATab',
         'onlyWhatOneMayUse', 'aFileThatDoesNotLoad', 'aDatabaseThatFails', 'whereAnItemIs',
     ];
@@ -53,7 +54,7 @@ final class AdminActionsTest
             $this->$name();
         } finally {
             self::clear();
-            exec('rm -rf ' . escapeshellarg($this->dir));
+            Os::remove($this->dir);
         }
     }
 
@@ -145,6 +146,35 @@ final class AdminActionsTest
         $answer = $this->ask('GET', 'rbac/inspect?userId=' . rawurlencode('a/b "1"'));
         Assert::same([200, ['id' => 'a/b "1"', 'name' => 'Ann']], [$answer['http'], $answer['user'] ?? $answer]);
         Assert::same(404, $this->ask('GET', 'rbac/inspect?userId=Ann')['http']);
+    }
+
+    /** The first accounts may all be customers: the one-click sign-in of development finds the administrator behind them */
+    private function administratorsBehindManyCustomers(): void
+    {
+        $this->users();
+        $this->send('POST', 'logout', '{}');
+        $names = function (): array {
+            $page = $this->app->handle('GET', AdminPanel::PREFIX . '/login', ['host' => 'localhost:8080'])->body;
+            preg_match('/^const LOGIN = (.+);$/m', $page, $m);
+            return array_column(json_decode($m[1], true, 512, JSON_THROW_ON_ERROR)['devAccounts'], 'name', 'id');
+        };
+        $before = $names();
+        Db::statement("WITH RECURSIVE n(i) AS (SELECT 100 UNION ALL SELECT i + 1 FROM n WHERE i < 1199)
+            INSERT INTO users (id, name, email, password, role) SELECT i, 'C' || i, 'c' || i || '@x.example', 'x', 'member' FROM n");
+        Db::table('users')->insert(['id' => 5000, 'name' => 'Zoe', 'email' => 'zoe@x.example', 'password' => 'x', 'role' => 'owner']);
+        Assert::same($before + [5000 => 'Zoe'], $names());
+        Assert::same(200, $this->send('POST', 'dev-login', '{"id":5000}')->status);
+        $this->send('POST', 'logout', '{}');
+        Assert::same(403, $this->send('POST', 'dev-login', '{"id":500}')->status, 'a customer');
+
+        Db::statement('ALTER TABLE users DROP COLUMN role');
+        Assert::same([], $names(), 'an app without roles in that table');
+
+        // An app that lists its accounts itself
+        Auth::configure(accountsResolver: static fn (): array => [
+            ...array_map(static fn (int $i): array => ['id' => $i, 'role' => 'member'], range(1, 1000)), 'nobody', ['id' => 'z', 'name' => 'Zed', 'role' => ' Admin '],
+        ]);
+        Assert::same(['z' => 'Zed'], $names());
     }
 
     /** One account with bytes that aren't UTF-8 used to leave `const LOGIN = ;` in the page: a blank sign-in */
@@ -376,6 +406,6 @@ final class AdminActionsTest
         \Lyn\Admin::register('outside', static fn (): int => 1);
         \Lyn\Admin::register('of-php', strlen(...));
         $sources = array_column($this->ask('GET', 'schema')['items'], 'source', 'id');
-        Assert::same(['boot.php:3', __FILE__ . ':' . (__LINE__ - 3), ''], [$sources['registered:inside'], $sources['registered:outside'], $sources['registered:of-php']]);
+        Assert::same(['boot.php:3', \Lyn\Runtime\Path::slashes(__FILE__) . ':' . (__LINE__ - 3), ''], [$sources['registered:inside'], $sources['registered:outside'], $sources['registered:of-php']]);
     }
 }

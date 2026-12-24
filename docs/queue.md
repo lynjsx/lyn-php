@@ -136,7 +136,7 @@ A worker whose lease ran out can no longer complete, retry or dead-letter the jo
 | `$job->extendLease()` / `Queue::extendLease($job)` | Renew a running job's lease; `false` if another worker has taken it over |
 | `Queue::dispatch(..., owner: Auth::id())` | Record who the job belongs to |
 | `Queue::isOwner($jobId, $userId)` / `Queue::jobGuard()` | Check the owner; ready-made `Live::channel('job:{id}', ...)` guard |
-| `job_progress($jobId)` / `Queue::progress($jobId)` | Read `{status, progress, message, result, error}` for a job. Outside debug mode `error` is `The job failed`, unless the job threw an `RpcError`; `Queue::failed()` and `Queue::recentProgress()` have the exception |
+| `job_progress($jobId)` / `Queue::progress($jobId)` | Read `{status, progress, message, result, error}` for a job. `error` is `The job failed`, in development too, unless the job threw an `RpcError`; Studio, `Queue::failed()` and `Queue::recentProgress()` have the exception |
 | `Queue::stats()` / `Queue::failed()` / `Queue::retry($id)` | Inspect queue metrics and manage dead-lettered jobs |
 | `Queue::useConnection($name)` | Isolate queue tables on a dedicated DB connection |
 
