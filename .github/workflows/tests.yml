@@ -76,7 +76,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 10
         shell: bash
-        run: for i in 1 2 3; do php tests/run.php StudioActivity || true; done
+        run: php tests/windows-diagnosis.php
       - name: Tests
         run: php tests/run.php
 
