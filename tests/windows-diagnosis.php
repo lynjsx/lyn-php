@@ -5,8 +5,8 @@ if (PHP_OS_FAMILY === 'Windows') { require __DIR__ . '/windows.php'; }
 use Lyn\Tests\{Assert, Os}; use Lyn\Dev\HmrBinary;
 $dir = sys_get_temp_dir() . '/diag' . bin2hex(random_bytes(3)); mkdir($dir . '/ui/pages', 0777, true);
 file_put_contents($dir . '/plain.php', '<?php echo "plain";');
-file_put_contents($dir . '/lyn.json', '{"namespace":"Diag\\\\","source":"ui"}');
-file_put_contents($dir . '/ui/pages/Home.lyn', "<?php\nnamespace Diag\\Ui\\Pages;\nfunction Home(): mixed\n{\n    return <p>page</p>;\n}\n");
+file_put_contents($dir . '/lyn.json', '{"name":"Diag","sources":{"ui":"Diag\\\\Ui"}}');
+file_put_contents($dir . '/ui/pages/Index.lyn', "<?php\nnamespace Diag\\Ui\\Pages;\nfunction Index(): mixed\n{\n    return <p>page</p>;\n}\n");
 function get(int $port): string {
     $t = microtime(true); $s = @stream_socket_client("tcp://127.0.0.1:$port", $no, $why, 5);
     if (!$s) { return "no connection: $no $why"; }
