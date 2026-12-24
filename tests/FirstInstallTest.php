@@ -22,6 +22,7 @@ final class FirstInstallTest
 {
     private string $root = '';
     private string $cwd = '';
+    private static string $namespace = 'App';
     private const CLIENT = ['content-type' => 'application/json', 'x-lyn-rpc' => '1'];
 
     public function run(): void
@@ -143,7 +144,7 @@ final class FirstInstallTest
         }
         Assert::same(401, self::call($app, 'addProject', 'Theirs', 'free')[0]);
         Assert::same(0, Db::table('projects')->count());
-        Assert::throws(static fn () => \App\Ui\Pages\fetchProjects(), 'Unauthenticated');
+        Assert::throws(static fn () => \FirstSaas\Ui\Pages\fetchProjects(), 'Unauthenticated');
 
         self::call($app, 'register_user', 'Ann', 'ann@example.com', 'long enough');
         [$status, $items] = self::call($app, 'addProject', "Ann's", 'pro');
@@ -198,7 +199,7 @@ final class FirstInstallTest
 
     private function crud(): void
     {
-        AppScaffold::createApp('crud');
+        self::create('crud');
         chdir('crud');
         [$code, $out] = self::lyn('make:crud', 'Product', '--fields=name:string,price:float,sold:bool,left:int,notes:text:nullable,created_at:string');
         Assert::same(0, $code);
@@ -233,7 +234,7 @@ final class FirstInstallTest
 
     private function crudAccess(): void
     {
-        AppScaffold::createApp('access');
+        self::create('access');
         chdir('access');
         [$code, , $err] = self::lyn('make:crud', 'User');
         Assert::same(1, $code);
@@ -335,7 +336,7 @@ final class FirstInstallTest
     /** What the bootstrap migrates waits in commands, so rolling back isn't undone by the next one. */
     private function migrationsWait(): void
     {
-        AppScaffold::createApp('waits');
+        self::create('waits');
         chdir('waits');
         $name = '2026_01_01_000001_create_users_table.php';
         $lyn = static fn (string $command): string => (string) shell_exec(escapeshellarg(Assert::php()) . ' ' . escapeshellarg(dirname(__DIR__) . '/bin/lyn') . " {$command} 2>&1");
@@ -531,17 +532,30 @@ final class FirstInstallTest
         }
     }
 
-    /** A new app of that preset, in this process. */
+    /** A new app of that preset, in this process: with a namespace of its own, as other tests load new apps too. */
     private function app(string $name, string $preset = 'default'): App
     {
-        AppScaffold::createApp($name, $preset);
+        self::create($name, $preset);
         return App::fromConfig("{$this->root}/{$name}/lyn.json");
+    }
+
+    private static function create(string $name, string $preset = 'default'): void
+    {
+        AppScaffold::createApp($name, $preset);
+        self::$namespace = 'First' . ucfirst($name);
+        foreach (self::tree($name) as $file) {
+            $code = (string) file_get_contents($file);
+            $own = preg_replace('/(?<![\\w\\\\])App(?=\\\\)/', self::$namespace, $code);
+            if ($own !== $code) {
+                file_put_contents($file, $own);
+            }
+        }
     }
 
     /** @return array{0: int, 1: mixed} the status, and the result or the error */
     private static function call(App $app, string $function, mixed ...$args): array
     {
-        $answer = $app->handle('POST', '/_lyn/rpc', self::CLIENT, (string) json_encode(['fn' => "App\\Ui\\Pages\\{$function}", 'args' => $args]));
+        $answer = $app->handle('POST', '/_lyn/rpc', self::CLIENT, (string) json_encode(['fn' => self::$namespace . "\\Ui\\Pages\\{$function}", 'args' => $args]));
         $body = json_decode($answer->body, true);
         return [$answer->status, $body['result'] ?? $body['error'] ?? null];
     }
