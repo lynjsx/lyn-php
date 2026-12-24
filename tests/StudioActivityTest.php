@@ -1243,7 +1243,9 @@ final class StudioActivityTest
         };
         $server = $serve();
         try {
-            Assert::contains('Sent', $ask('/send')['text'] ?? '');
+            $sent = (string) ($ask('/send')['text'] ?? '');
+            Assert::contains('Sent', $sent, 'lyn serve answers' . (str_contains($sent, 'Sent') ? '' : ' (' . json_encode(proc_get_status($server)) . ', asked again: '
+                . json_encode($ask('/send')) . ', it said: ' . file_get_contents($this->dir . '/serve.log') . ')'));
             $messages = $ask('/_lyn/studio/api/mail')['messages'];
             Assert::same([['From a page', 'log', 'logged']], array_map(static fn (array $m): array => [$m['subject'], $m['transport'], $m['status']], $messages), (string) file_get_contents($this->dir . '/serve.log'));
             $start = microtime(true);
