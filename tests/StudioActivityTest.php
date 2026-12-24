@@ -771,7 +771,7 @@ final class StudioActivityTest
             putenv('SHOP_REGION');
             unset($_SERVER['HTTP_HOST']);
         }
-        Assert::same([null, null, [], 'cli', 'eu', getcwd()], json_decode($this->noted('who'), true), 'no user, no request; the same environment and folder');
+        Assert::same([null, null, [], 'cli', 'eu', \getcwd()], json_decode($this->noted('who'), true), 'no user, no request; the same environment and folder');
     }
 
     private function tasksThatCannotRun(): void

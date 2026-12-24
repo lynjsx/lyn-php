@@ -150,6 +150,7 @@ final class PathsTest
         $value = new \ReflectionMethod(RemoteDemo::class, 'iniValue');
         foreach ([
             '/tmp/a (1)' => '/tmp/a (1)', 'C:\php\ext\php_intl.dll' => 'C:\php\ext\php_intl.dll', 'C:\Program Files (x86)\ext' => '"C:\\\\Program Files (x86)\\\\ext"', 'C:/Users/RUNNER~1/x' => '"C:/Users/RUNNER~1/x"',
+            "C:\\Users\\O'Neil\\x" => "\"C:\\\\Users\\\\O'Neil\\\\x\"",
         ] as $path => $written) {
             Assert::same($written, $value->invoke(null, $path));
             $read = parse_ini_string('it=' . (str_starts_with($path, '/') ? "\"{$path}\"" : $written)); // (PHP puts these quotes there)

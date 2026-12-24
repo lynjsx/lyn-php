@@ -459,7 +459,8 @@ final class StudioActionsTest
                 try { $said[] = \Lyn\Dev\SqlProcess::run($sql, true, 0) !== null; } catch (\PDOException $e) { $said[] = $e->getMessage(); }
             }
             echo json_encode($said);';
-        $php = [Assert::php(), '-d', 'open_basedir="' . implode(PATH_SEPARATOR, [dirname(__DIR__), $this->dir . '/inside', ...(Os::WINDOWS ? [] : ['/dev'])]) . '"', '-d', 'sys_temp_dir=' . $this->dir . '/inside'];
+        $php = [Assert::php(), '-d', 'open_basedir="' . implode(PATH_SEPARATOR, [dirname(__DIR__), $this->dir . '/inside', '/dev']) . '"',
+            '-d', 'sys_temp_dir="' . $this->dir . '/inside"']; // (quotes: PHP puts none around a value that starts with C:, and there is a ' in it)
         $out = explode("\n", trim(Os::run([...$php, '-r', $code, '--', dirname(__DIR__), $this->dir])[0]));
         $said = json_decode((string) end($out), true);
         // (the second one isn't run there: the app's own connection refuses it)

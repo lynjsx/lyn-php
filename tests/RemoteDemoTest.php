@@ -23,7 +23,7 @@ final class RemoteDemoTest
 {
     /** @var list<string> a test each */
     public const CASES = [
-        'rendersInAProcessOfItsOwn', 'secretsStayHere', 'staysInItsFolder', 'writesNothing', 'startsNothing', 'opensNoConnections', 'nothingElseIsLeft', 'theTimeLimitKillsIt',
+        'rendersInAProcessOfItsOwn', 'secretsStayHere', 'staysInItsFolder', 'writesNothing', 'startsNothing', 'opensNoConnections', 'errorLogStartsNothing', 'nothingElseIsLeft', 'theTimeLimitKillsIt',
         'theOutputLimitKillsIt', 'theLimitsStay', 'errorsAreShownWithoutPaths', 'oneRunAtATime', 'whatItLeavesIsRemoved', 'sandboxedAnswers',
         'theDemoIsOfTheCommitTheComponentIs', 'junkFromGithub', 'theChildsSide', 'theCommandItRuns', 'aProcessThatDoesNotStart',
     ];
@@ -208,6 +208,24 @@ final class RemoteDemoTest
         }
     }
 
+    /** PHP's own error_log() starts a program by a bare name on Windows: a demo has another one there, tried here everywhere. */
+    private function errorLogStartsNothing(): void
+    {
+        $told = $this->told("    \$told = json_encode([(new \ReflectionFunction('error_log'))->isInternal(), @error_log('x', 1, 'nobody@localhost')]);");
+        Assert::same(json_encode([!Os::WINDOWS, false]), $told);
+        Assert::same(Os::WINDOWS, in_array('error_log', RemoteDemo::taken()[0], true));
+
+        $code = (new \ReflectionClassConstant(RemoteDemo::class, 'ERROR_LOG'))->getValue() . <<<'PHP'
+            chdir($argv[1]);
+            echo json_encode([error_log('to the log'), error_log('mail', 1, 'nobody@localhost'), error_log('more', 3, 'own.log'), error_log(message: ' and more', message_type: 3, destination: 'own.log'),
+                error_log('no such type', 2), error_log('the same', 4)]), file_get_contents('own.log');
+            PHP;
+        $process = proc_open([Assert::php(), '-n', '-d', 'disable_functions=error_log', '-r', $code, '--', $this->dir], [1 => ['pipe', 'w'], 2 => ['file', $this->dir . '/said', 'w']], $pipes);
+        Assert::same('[true,false,true,true,false,true]more and more', stream_get_contents($pipes[1]));
+        Assert::same(0, proc_close($process));
+        Assert::same('to the log' . PHP_EOL . 'the same' . PHP_EOL, file_get_contents($this->dir . '/said'));
+    }
+
     /** Whatever this PHP was built with: the functions that are left are of the extensions a render uses */
     private function nothingElseIsLeft(): void
     {
@@ -313,7 +331,7 @@ final class RemoteDemoTest
     private function whatItLeavesIsRemoved(): void
     {
         $before = glob(PrivateDir::temp('demos') . '/*-*') ?: [];
-        $this->told("    @mkdir('a/b/c', 0777, true); touch('a/b/c/.hidden'); chmod('a/b', 0); \$told = 'x';");
+        $this->told("    @mkdir('a/b/c', 0777, true); touch('a/b/c/.hidden'); touch('a/kept'); chmod('a/kept', 0); chmod('a/b', 0); \$told = 'x';");
         $this->ask("    \$told = ''; while (true) {}", new RemoteDemo(seconds: 0.3));
         $this->ask("    \$told = ''; exit(1);");
         Assert::same([], array_diff(glob(PrivateDir::temp('demos') . '/*-*') ?: [], $before));

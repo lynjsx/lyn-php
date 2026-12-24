@@ -86,6 +86,18 @@ final class RemoteDemo
         'get_current_user', 'gethostname', 'php_uname', 'phpinfo',
     ];
 
+    /**
+     * error_log() on Windows, where PHP's own is taken away: to send mail it starts "cmd.exe" by that name alone, whatever
+     * sendmail_path says, and Windows looks for it in the current folder too. A demo can write there, so that was any program.
+     */
+    private const ERROR_LOG = 'function error_log(string $message, int $message_type = 0, ?string $destination = null, ?string $additional_headers = null): bool {
+        return match ($message_type) {
+            0, 4 => fwrite(STDERR, $message . PHP_EOL) !== false,
+            3 => file_put_contents((string) $destination, $message, FILE_APPEND) !== false,
+            default => false,
+        };
+    } ';
+
     /** The sandbox of macOS, by the program that has always come with it */
     private const MAC_SANDBOX = '/usr/bin/sandbox-exec';
 
@@ -244,7 +256,7 @@ final class RemoteDemo
             'allow_url_fopen' => '0',
             'allow_url_include' => '0',
             'ffi.enable' => '0',
-            // error_log() can send mail too
+            // error_log() can send mail too (on Windows: see ERROR_LOG)
             'sendmail_path' => 'exit 1',
             'opcache.enable_cli' => '0',
             'display_errors' => 'stderr',
@@ -255,7 +267,7 @@ final class RemoteDemo
         foreach ($ini as $name => $value) {
             array_push($command, '-d', $name . '=' . ($name === 'open_basedir' ? self::iniValue($value) : $value));
         }
-        array_push($command, '-r', 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
+        array_push($command, '-r', (PHP_OS_FAMILY === 'Windows' ? self::ERROR_LOG : '') . 'require $argv[1] . "/src/Autoloader.php"; \Lyn\Autoloader::register(); exit(\Lyn\Dev\RemoteDemo::child($argv[1], $argv[2]));',
             '--', $dir, self::macSandbox($dir) !== [] ? 'sandboxed' : 'php');
         return $command;
     }
@@ -289,7 +301,7 @@ final class RemoteDemo
      */
     public static function taken(): array
     {
-        $functions = self::DISABLED;
+        $functions = [...self::DISABLED, ...(PHP_OS_FAMILY === 'Windows' ? ['error_log'] : [])];
         $classes = [];
         foreach (get_loaded_extensions() as $extension) {
             if (!in_array($extension, self::EXTENSIONS, true)) {
@@ -379,12 +391,12 @@ final class RemoteDemo
     }
 
     /**
-     * A path as the value of -d: (, ~ and others mean something there. PHP puts quotes around a value by itself, but not
-     * one that starts with a letter (C:\Program Files (x86)\php\ext).
+     * A path as the value of -d: (, ~ and others mean something there, and ' takes the settings after it as well. PHP puts
+     * quotes around a value by itself, but not one that starts with a letter (C:\Program Files (x86)\php, C:\Users\O'Neil).
      */
     private static function iniValue(string $path): string
     {
-        return str_starts_with($path, '/') || strpbrk($path, '(){}[]&|^~!;=') === false ? $path : '"' . addcslashes($path, '"\\') . '"';
+        return str_starts_with($path, '/') || strpbrk($path, '(){}[]&|^~!;=\'') === false ? $path : '"' . addcslashes($path, '"\\') . '"';
     }
 
     /** The php command: this process's own program, unless it is PHP-FPM, Apache or phpdbg. */
@@ -437,7 +449,8 @@ final class RemoteDemo
     private static function remove(string $path): void
     {
         if (is_link($path) || !is_dir($path)) {
-            @unlink($path);
+            // (Windows deletes no file that the demo made read-only)
+            @unlink($path) || (PHP_OS_FAMILY === 'Windows' && @chmod($path, 0600) && @unlink($path));
             return;
         }
         @chmod($path, 0700); // (the demo may have made it unreadable)
