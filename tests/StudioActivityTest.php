@@ -827,10 +827,12 @@ final class StudioActivityTest
         $code = (new \Lyn\Cli\Application())->run(['lyn', 'schedule:run', $this->dir . '/lyn.json', '--studio=' . $file]);
         Assert::same([0, '', 'ran', 'x'], [$code, ob_get_clean(), json_decode((string) file_get_contents($file))->status, $this->noted('run')]);
         // A php that may not start programs
-        $said = shell_exec(escapeshellarg(Assert::php()) . ' -d disable_functions=proc_open -r ' . escapeshellarg('
+        // (in a file: a command line on Windows loses the quotes in it)
+        file_put_contents($script = $this->dir . '/no-programs.php', '<?php
             require ' . var_export(dirname(__DIR__) . '/src/Autoloader.php', true) . '; Lyn\Autoloader::register();
             $p = Lyn\Project::fromConfigFile(' . var_export($this->dir . '/lyn.json', true) . '); $p->runBootstrap();
-            echo json_encode((new Lyn\Dev\TaskRuns())->run($p, "0:fine"));'));
+            echo json_encode((new Lyn\Dev\TaskRuns())->run($p, "0:fine"));');
+        $said = shell_exec(escapeshellarg(Assert::php()) . ' -d disable_functions=proc_open ' . escapeshellarg($script));
         Assert::same([false, 'failed', null, "php can't be started, so the task didn't run (is proc_open in disable_functions?)"], array_values((array) json_decode((string) $said, true)));
         Assert::same('x', $this->noted('run'), 'and it wasn\'t run');
     }
