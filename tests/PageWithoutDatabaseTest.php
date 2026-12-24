@@ -18,7 +18,7 @@ final class PageWithoutDatabaseTest
 
     public function run(): void
     {
-        $this->dir = sys_get_temp_dir() . '/lyn_nodb_' . bin2hex(random_bytes(6));
+        $this->dir = \Lyn\Runtime\Path::real(sys_get_temp_dir()) . '/lyn_nodb_' . bin2hex(random_bytes(6));
         mkdir($this->dir . '/ui/Pages', 0777, true);
         try {
             $this->pages();
