@@ -25,6 +25,12 @@ final class ComponentContext
      */
     public array $decisions = [];
 
+    /** Whether decideLater() is asking */
+    private bool $deciding = false;
+
+    /** @var array<string, array{0: mixed, 1: array<int|string, mixed>}> what the functions that run on the server gave (see askOnce()) */
+    private array $answers = [];
+
     /** @var array<string, mixed> results of server functions markup that updates in the browser calls, by callKey() */
     private array $calls = [];
 
@@ -177,6 +183,67 @@ final class ComponentContext
     public function decide(int $id, mixed $condition): bool
     {
         return $this->decisions[$id] = (bool) $condition;
+    }
+
+    /**
+     * decide() for the part of a condition in markup or a handler that the server knows: `$may` in
+     * `{$n < 5 && $may ? $code : ''}`. It is asked when the page is made, also where the markup didn't get to it yet, so
+     * what the rest of the condition would have kept out may be missing: then the answer is no.
+     *
+     * @param \Closure(): mixed $condition
+     */
+    public function decideLater(int $id, \Closure $condition): bool
+    {
+        $before = $this->deciding;
+        $this->deciding = true;
+        try {
+            return $this->decisions[$id] = (bool) @$condition();
+        } catch (\Throwable) {
+            return $this->decisions[$id] = false;
+        } finally {
+            $this->deciding = $before;
+        }
+    }
+
+    /**
+     * Calls a function that only runs on the server. When decideLater() asks what the markup asked already, it gets the
+     * same answer: `{mayEdit($id) && $n < 5 ? $code : ''}` calls mayEdit() once.
+     *
+     * @param array<int|string, mixed> $args
+     */
+    public function askOnce(string $fqn, callable $fn, array $args): mixed
+    {
+        $key = $fqn;
+        foreach ($args as $name => $arg) {
+            if (is_object($arg)) {
+                $key .= "\0{$name}:#" . spl_object_id($arg);
+            } elseif (is_array($arg)) {
+                $key = null; // (as long as it may be)
+                break;
+            } else {
+                $key .= "\0{$name}:" . get_debug_type($arg) . ':' . (is_resource($arg) ? get_resource_id($arg) : (string) $arg);
+            }
+        }
+        if ($key !== null && $this->deciding && isset($this->answers[$key])) {
+            return $this->answers[$key][0];
+        }
+        $result = $fn(...$args);
+        if ($key !== null) {
+            $this->answers[$key] = [$result, $args]; // (the arguments: an object's number is only its own while it lives)
+        }
+        return $result;
+    }
+
+    /** Whether $condition holds for one of the rows, given as array_map() gives them. */
+    public static function anyRow(\Closure $condition, mixed ...$lists): bool
+    {
+        $lists = array_map(static fn (mixed $list): array => is_array($list) ? array_values($list) : [], $lists);
+        for ($i = 0, $n = max(array_map(count(...), $lists)); $i < $n; $i++) {
+            if ($condition(...array_map(static fn (array $list): mixed => $list[$i] ?? null, $lists))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** decide() for what a local is assigned (`$show = $isEditor;`, then `if ($show && $open)`): it keeps its value. */

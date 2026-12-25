@@ -26,8 +26,12 @@ final class Captures
 
     private string $quiet = '@';
 
-    /** @param array<int, array{expr: string}> $decisions ComponentDefinition::$decisions */
-    public function __construct(private readonly array $decisions)
+    /**
+     * @param array<int, array{expr: string}> $decisions ComponentDefinition::$decisions
+     * @param \ArrayObject<int, array{code: string, vars: list<string>}>|null $parts the server's parts of conditions in
+     *        markup and handlers, by number (see Client\ServerParts)
+     */
+    public function __construct(private readonly array $decisions, private ?\ArrayObject $parts = null)
     {
     }
 
@@ -48,8 +52,24 @@ final class Captures
         $at['decisions'][$id] = true;
     }
 
+    /**
+     * Adds what another one's path() has, on another path.
+     *
+     * @param Answer $path
+     * @param array{path: Answer, reads: array<string, array<string, mixed>|true>, decisions: list<int>} $from
+     */
+    public function add(bool|array $path, array $from): void
+    {
+        $at = &$this->at($path);
+        foreach ($from['reads'] as $name => $what) {
+            $at['reads'][$name] = isset($at['reads'][$name]) ? Reads::merge($at['reads'][$name], $what) : $what;
+        }
+        $at['decisions'] += array_fill_keys($from['decisions'], true);
+    }
+
     public function merge(self $other): void
     {
+        $this->parts ??= $other->parts;
         foreach ($other->paths as $from) {
             $at = &$this->at($from['path']);
             foreach ($from['reads'] as $name => $what) {
@@ -65,12 +85,13 @@ final class Captures
         return $this->paths === [];
     }
 
-    /** @return list<array{path: Answer, names: list<string>, decisions: list<int>}> */
+    /** @return list<array{path: Answer, names: list<string>, reads: array<string, array<string, mixed>|true>, decisions: list<int>}> */
     public function paths(): array
     {
         return array_values(array_map(static fn (array $at): array => [
             'path' => $at['path'],
             'names' => array_map(strval(...), array_keys($at['reads'])),
+            'reads' => $at['reads'],
             'decisions' => array_keys($at['decisions']),
         ], $this->paths));
     }
@@ -142,7 +163,23 @@ final class Captures
      */
     private function decisionCode(int $id): string
     {
-        return "(\$__pe->decisions[{$id}] ?? \$__pe->decide({$id}, {$this->quiet}({$this->decisions[$id]['expr']})))";
+        $part = $this->parts[$id] ?? null;
+        return $part !== null ? self::ask($id, $part['code'], '@') : self::ask($id, $this->decisions[$id]['expr'], $this->quiet);
+    }
+
+    /** The answer to a decision in PHP: the one there is, or $code, asked now. */
+    public static function ask(int $id, string $code, string $quiet): string
+    {
+        if ($id >= Decisions::PARTS) {
+            return "(\$__pe->decisions[{$id}] ?? \$__pe->decideLater({$id}, fn () => {$code}))";
+        }
+        return "(\$__pe->decisions[{$id}] ?? \$__pe->decide({$id}, {$quiet}({$code})))";
+    }
+
+    /** @return list<string> the variables a decision reads */
+    public function decisionVars(int $id): array
+    {
+        return $this->parts[$id]['vars'] ?? $this->decisions[$id]['vars'];
     }
 
     public static function phpLiteral(mixed $value): string

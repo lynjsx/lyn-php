@@ -308,9 +308,10 @@ PHP;
         Assert::notContains('decide', $php('function B(bool $big) { $n = state(0); if ($big) { return <b>{$n}</b>; } return <i>{$n}</i>; }'));
         Assert::notContains('decide', $php('function C(bool $big) { if ($big) { $a = 1; } else { $a = 2; } return <i>{$a}</i>; }'));
 
-        // Operators that bind looser than && and || (and don't do the same): the whole condition is the browser's
-        foreach (['$n xor $big', '$big && $n ?: $big', '$n ?? $big && $big'] as $cond) {
-            Assert::contains('p.big', $js(str_replace('COND', $cond, 'function D(bool $big) { $n = state(0); if (COND) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }')), $cond);
+        // Operators that bind looser than && and || (and don't do the same): the condition is the browser's, and the
+        // server only answers the && in it
+        foreach (['$n xor $big' => 'p.big', '$big && $n ?: $big' => 'p.big', '$n ?? $big && $big' => 's.n ?? p["if:'] as $cond => $code) {
+            Assert::contains($code, $js(str_replace('COND', $cond, 'function D(bool $big) { $n = state(0); if (COND) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }')), $cond);
         }
         Assert::contains('((p["if:1"] && __pe.php.bool(s.n)) ? 1 : 2)', $js('function E(bool $big) { $n = state(0); if ($big && $n) { $v = 1; } else { $v = 2; } return <i onClick={() => $n++}>{$v}</i>; }'));
 

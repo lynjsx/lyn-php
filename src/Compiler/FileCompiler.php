@@ -570,7 +570,7 @@ final class FileCompiler
         foreach ($captures->paths() as $read) {
             $names = $read['names'];
             foreach ($read['decisions'] as $id) {
-                $names = array_merge($names, $comp->decisions[$id]['vars']);
+                $names = array_merge($names, $captures->decisionVars($id));
             }
             foreach ($root['exits'] as $exit) {
                 // (the state can be another one when the browser reads it than when the server stopped here)

@@ -765,7 +765,7 @@ final class Parser
             throw $this->errorAt('Variable variables ($$name) are not supported in browser code', $tok);
         }
         if ($t === T_LNUMBER || $t === T_DNUMBER) {
-            return ['k' => 'num', 'v' => self::numberLiteral($tok['v'], $t === T_DNUMBER), 'p' => $p];
+            return ['k' => 'num', 'v' => self::numberLiteral($tok['v'], $t === T_DNUMBER), 'php' => $tok['v'], 'p' => $p];
         }
         if ($t === T_CONSTANT_ENCAPSED_STRING) {
             return ['k' => 'str', 'v' => self::decodeStringLiteral($tok['v']), 'p' => $p];

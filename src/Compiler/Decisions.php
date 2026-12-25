@@ -21,6 +21,9 @@ final class Decisions
 {
     public const STATE = 1_000_000;
 
+    /** The numbers from here to STATE are of conditions in markup and handlers (see Client\ServerParts) */
+    public const PARTS = 500_000;
+
     /** An answer bigger than this forgets how conditions on state hang together, so more may be sent */
     private const FOLLOWED = 200;
 
