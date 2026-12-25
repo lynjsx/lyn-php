@@ -1094,6 +1094,19 @@
   const parentElementOf = (node) => (nativeParent ? nativeParent.call(node) : node.parentElement);
 
   /**
+   * Whether the title of an island counts: the page's wins over its layouts', and an inner layout's over an outer
+   * one's. <meta name="title-slot"> says which layout's slot holds what the title is from: an island outside that slot
+   * is of a layout further out. No such slot: every title counts.
+   */
+  function titleCounts(rootEl) {
+    const meta = document.querySelector('meta[name="title-slot"]');
+    const name = meta && meta.getAttribute('content');
+    if (!name) return true;
+    const slot = Array.from(document.querySelectorAll('lyn-slot')).find((el) => el.getAttribute('data-pe-slot') === name && !inHtml(el));
+    return !slot || slot.contains(rootEl);
+  }
+
+  /**
    * Whether node is inside html={...} content. Island markers there (data-pe-id, data-pe-e, data-pe-h, comments) came
    * with that HTML, which sanitizers keep, not from Lyn: taken for real ones, they would hydrate a component or attach
    * a handler wherever the HTML's author put them.
@@ -1289,7 +1302,9 @@
         try {
           const val = item.fn(state, props);
           if (item.kind === 'title') {
-            if (val !== null && val !== undefined && val !== false) {
+            if (!titleCounts(rootEl)) {
+              slot.saved = undefined;
+            } else if (val !== null && val !== undefined && val !== false) {
               if (slot.saved === undefined) slot.saved = document.title;
               const next = php.strval(val);
               if (document.title !== next) document.title = next;
@@ -1362,8 +1377,13 @@
         }
       }
     }
-    if (def.nav && typeof document.addEventListener === 'function') {
-      const onNav = () => schedule();
+    // (after going to another page, a title the server gave it is of a layout's first state, not of the state it is in)
+    const titled = (def.page || []).some((item) => item.kind === 'title');
+    if ((def.nav || titled) && typeof document.addEventListener === 'function') {
+      const onNav = (e) => {
+        if (def.nav) schedule();
+        else if (!(e && e.detail && e.detail.shallow)) rendering(updatePage);
+      };
       document.addEventListener('lyn:navigated', onNav);
       mounts.push([rootEl, () => () => document.removeEventListener('lyn:navigated', onNav), 'nav']);
     }

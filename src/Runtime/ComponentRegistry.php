@@ -152,8 +152,12 @@ final class ComponentRegistry
      */
     public static function remember(string $fqn, callable $fn, mixed ...$args): mixed
     {
-        $result = $fn(...$args);
-        self::currentContext()?->recordCall($fqn, $args, $result);
+        $context = self::currentContext();
+        if ($context === null) {
+            return $fn(...$args);
+        }
+        $result = $context->askOnce($fqn, $fn, $args);
+        $context->recordCall($fqn, $args, $result);
         return $result;
     }
 
@@ -167,9 +171,12 @@ final class ComponentRegistry
      */
     public static function rememberIfTakenOver(string $fqn, callable $fn, mixed ...$args): mixed
     {
-        $result = $fn(...$args);
         $context = self::currentContext();
-        if ($context !== null && $context->plain) {
+        if ($context === null) {
+            return $fn(...$args);
+        }
+        $result = $context->askOnce($fqn, $fn, $args);
+        if ($context->plain) {
             $context->recordCall($fqn, $args, $result);
         }
         return $result;

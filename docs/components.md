@@ -219,15 +219,46 @@ A condition on state that is written twice counts as one: after `if ($open && !$
 `if ($open)` guards isn't in the page of a visitor who isn't an admin. Conditions that only mean the same
 (`$n > 0` and `$n >= 1`) don't.
 
-Two things it doesn't cover:
+The same goes for conditions in markup and in handlers. The server works out the part it knows, wherever it stands:
+
+```php
+function Account(array $user, array $orders, string $code, string $file): mixed
+{
+    $open = state(false);
+    $said = state('');
+    $mayBuy = $user['role'] === 'buyer' && $open;
+    return (
+        <section onClick={() => $open = !$open}>
+            {$open && $user['role'] === 'buyer' ? <b title={$code}>{$code}</b> : <i>no code</i>}
+            {$mayBuy ? $code : ''}
+            {match ($user['role']) { 'buyer' => $open ? $code : 'click', default => 'ask us' }}
+            {array_map(fn($o) => <li key={$o['id']}>{$o['paid'] && $open ? $file : 'later'}</li>, $orders)}
+            <button onClick={() => { if ($user['role'] !== 'buyer') { return; } $said = $code; }}>{$said}</button>
+        </section>
+    );
+}
+```
+
+Only a buyer's page has `$code`, before and after the click. In the list, `$o['paid']` is asked of each order: the page
+has `$file` when one of them is paid. It works through `!`, `&&`, `||`, `?:`, `??`, `match`, `switch` and
+`permission="..."`, through names that hold a condition, and in lists made with `array_map()` and `array_filter()`.
+
+What it doesn't cover:
 
 - The code of every branch, with the text written in it, is in the page's JavaScript. Data belongs in variables.
-- Inside markup (`{$open && $isAdmin ? $secret : ''}`), in a `match` and in handlers, the browser decides, so it gets
-  every value they read. It also decides a condition that a function works out (`if (canSee($open, $isAdmin))`): it is
-  one condition that reads state. Put `if ($isAdmin)` around it.
+- What a function is given is sent, and so is what a component is given in markup the browser re-renders:
+  `{label($isAdmin && $open, $secret)}` and `<Card show={$isAdmin && $open} text={$secret} />` need `$secret`, whatever
+  `label()` or `Card` does with it. Put the condition around them. A condition that a function works out from state (`canSee($open, $isAdmin)`) is one condition,
+  and the browser's.
+- A comparison of state with a value of the server's (`$typed === $secret`) is made in the browser, which needs the value.
+- In a list, a field that one row shows (`{$row['open'] && $n > 0 ? $row['note'] : ''}`) is sent for all rows once one
+  row is open. Leave it out of the others where you make the list.
+- Of a list that a function of yours makes from state, or that a `foreach` in a handler goes through, the server
+  doesn't know the rows: a condition on a row doesn't keep anything out there. One on `$isAdmin` does.
+- The time and random numbers (`time() > $end`) are the browser's to ask.
 
 The server decides once, when it renders the page. A condition behind an `if` on state is decided then too, even
-when the page doesn't show that branch yet.
+when the page doesn't show that branch yet. In markup, one that fails with an error there counts as no.
 
 ### What can't be followed
 

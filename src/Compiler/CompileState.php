@@ -42,6 +42,9 @@ final class CompileState
     /** @var list<array<string, mixed>> compiled call() declarations for runtime/call.js */
     public array $calls = [];
 
+    /** Whether the server decides on the markup being written, by the address (see Emitter::following()). */
+    public bool $pathIsServers = false;
+
     /** Whether this component reads Page::path() in browser code (re-renders on lyn:navigated). */
     public bool $usesPagePath = false;
 
@@ -68,7 +71,7 @@ final class CompileState
     public function isReactiveExpression(JsxExprNode|string $expr): bool
     {
         $reactive = array_flip(array_merge($this->component?->reactiveNames() ?? [], array_keys($this->component?->callTriggers ?? [])));
-        $hasStates = $this->component !== null && $this->component->states !== [];
+        $hasStates = $this->component !== null && $this->component->states !== [] && !$this->pathIsServers;
         if ($reactive === [] && !$hasStates) {
             return false;
         }

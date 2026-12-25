@@ -147,11 +147,11 @@ final class Page
 
     /**
      * @internal
-     * @return array{title: string|null, status: int, head: list<string>}
+     * @return array{title: string|null, titleLayer: int, status: int, head: list<string>}
      */
     public static function end(): array
     {
-        $out = ['title' => self::$title, 'status' => self::$status, 'head' => array_keys(self::$head)];
+        $out = ['title' => self::$title, 'titleLayer' => self::$titleLayer, 'status' => self::$status, 'head' => array_keys(self::$head)];
         self::$routes = null;
         return $out;
     }

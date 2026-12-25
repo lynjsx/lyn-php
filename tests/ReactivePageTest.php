@@ -24,9 +24,11 @@ final class ReactivePageTest
         try {
             $this->testCompilerAndImports();
             $this->testCompileErrors();
+            $this->testWhatOnlyAnotherAddressShowsStaysOnTheServer();
             $node = Os::node();
             if ($node !== '') {
                 $this->testBrowserReactivity($node);
+                $this->testLayoutTitleFollowsState($node);
             }
         } finally {
             Loader::use(null);
@@ -159,6 +161,77 @@ final class ReactivePageTest
                 $code,
             );
         }
+    }
+
+    /** A value of the server's that the address decides about isn't in the page of another address. */
+    private function testWhatOnlyAnotherAddressShowsStaysOnTheServer(): void
+    {
+        $forms = [
+            'text' => "<b>{Page::path() === '/staff' ? \$n : 'no'}</b>",
+            'attribute' => "<b title={Page::path() !== '/staff' ? 'no' : \$n}>x</b>",
+            'markup' => "{Page::path() === '/staff' ? <b>{\$n}</b> : <i>no</i>}",
+            'component' => "<Show name={Page::path() === '/staff' ? \$n : 'no'} />",
+            'component in a branch' => "{Page::path() === '/staff' ? <Show name={\$n} /> : null}",
+            'the address in a variable' => "<b>{\$here === '/staff' ? \$n : 'no'}</b>",
+            'the value in a variable' => "<b>{\$label}</b>",
+            'match' => "<b>{match (Page::path()) { '/staff' => \$n, default => 'no' }}</b>",
+            'behind a condition on the value' => "<b>{\$n !== '' && Page::path() === '/staff' ? \$n : 'no'}</b>",
+            'behind the value' => "<b>{\$n && Page::path() === '/staff' ? \$n : 'no'}</b>",
+            'its length elsewhere' => "<b>{Page::path() === '/staff' ? \$n : strlen(\$n)}</b>",
+            'its beginning elsewhere' => "<b>{Page::path() === '/staff' ? \$n : substr(\$n, 0, 2)}</b>",
+            'a key' => "<b>{\$byPath[Page::path()] ?? 'no'}</b>",
+            'a filter' => "{array_map(fn(\$r) => <b>{\$r['n']}</b>, array_filter(\$rows, fn(\$r) => \$r['at'] === Page::path()))}",
+            'a field of a row' => "{array_map(fn(\$r) => <b>{Page::path() === '/staff' ? \$r['n'] : \$r['at']}</b>, \$rows)}",
+            'a handler in the branch' => "{Page::path() === '/staff' ? <button onClick={() => \$s++}>{\$n}</button> : null}",
+            'if' => null,
+        ];
+        foreach ($forms as $what => $markup) {
+            $ns = 'Stay' . (array_search($what, array_keys($forms), true) + 1); // PHP knows a function by its name
+            $body = $markup === null
+                ? "if (Page::path() === '/staff') {\n return <p>{\$s}{\$n}</p>;\n}\nreturn <p onClick={() => \$s++}>{\$s}</p>;"
+                : "return <div><button onClick={() => \$s++}>{\$s}</button>{$markup}</div>;";
+            $files = ['ui/Pages/Layout.lyn' => <<<PHP
+                <?php
+                namespace {$ns}\\Ui\\Pages;
+                use Lyn\\Page;
+                function Show(string \$name): mixed { \$s = state(1); return <u onClick={() => \$s++}>{\$s}{\$name}</u>; }
+                function Phone(string \$n): mixed
+                {
+                    \$s = state(1);
+                    \$rows = [['at' => '/staff', 'n' => \$n]];
+                    \$byPath = ['/staff' => \$n];
+                    \$here = Page::path();
+                    \$label = Page::path() === '/staff' ? \$n : 'no';
+                    {$body}
+                }
+                function Layout(mixed \$children = null): mixed { return <div><Phone n={'555' . '-0199'} />{\$children}</div>; }
+                PHP];
+            foreach (['Index', 'Staff'] as $page) {
+                $files["ui/Pages/{$page}.lyn"] = "<?php\nnamespace {$ns}\\Ui\\Pages;\nfunction {$page}(): mixed { return <h1>{$page}</h1>; }\n";
+            }
+            $app = new App($this->project($files, $ns));
+            $staff = $app->handle('GET', '/staff');
+            Assert::same(200, $staff->status, "{$what}: {$staff->body}");
+            Assert::contains('555-0199', $staff->body, $what);
+            Assert::notContains('555-0199', $app->handle('GET', '/')->body, "{$what}: the page of another address doesn't have the value");
+        }
+
+        // What is the same for every address still follows it, a menu of the server's links too
+        $menu = Lyn::compileSource(<<<'PHP'
+            <?php
+            namespace Demo\Ui;
+            use Lyn\Page;
+            function Menu(array $links, string $name): mixed
+            {
+                $s = state(1);
+                return <nav onClick={() => $s++}>
+                    {array_map(fn($l) => Page::path() === $l['to'] ? <b>{$l['label']}</b> : <a href={$l['to']}>{$l['label']}</a>, $links)}
+                    <i class={Page::path() === '/a' ? 'on' : ''}>{Page::path() === '/a' ? "{$name}!" : $name}</i>
+                    <u>{$s > 1 && Page::path() === '/a' ? $name : ''}</u>
+                </nav>;
+            }
+            PHP);
+        Assert::same(4, substr_count($menu->jsCode, 'location.pathname'), $menu->jsCode);
     }
 
     private function testBrowserReactivity(string $node): void
@@ -420,8 +493,74 @@ final class ReactivePageTest
         Assert::same(0, proc_close($proc), "ReactivePageTest browser failed:\n{$out}\n{$err}");
     }
 
+    /** A layout's title that follows state counts only where neither the page nor a layout further in has one. */
+    private function testLayoutTitleFollowsState(string $node): void
+    {
+        $layout = static fn (string $ns, string $name, string $class): string => <<<PHP
+            <?php
+            namespace {$ns};
+            use Lyn\\Page;
+            function Layout(mixed \$children = null): mixed
+            {
+                \$n = state(0);
+                Page::title("({\$n}) {$name}");
+                return <div><button class="{$class}" onClick={() => \$n++}>{\$n}</button>{\$children}</div>;
+            }
+            PHP;
+        $page = static fn (string $ns, string $name, string $title): string =>
+            "<?php\nnamespace {$ns};\nuse Lyn\\Page;\nfunction {$name}(): mixed {\n    \$n = state(0);\n    {$title}\n"
+            . "    return <p><button class=\"page\" onClick={() => \$n++}>{\$n}</button></p>;\n}\n";
+        $app = new App($this->project([
+            'ui/Pages/Layout.lyn' => $layout('Titles\Ui\Pages', 'Shop', 'outer'),
+            'ui/Pages/Index.lyn' => $page('Titles\Ui\Pages', 'Index', ''),
+            'ui/Pages/Own.lyn' => $page('Titles\Ui\Pages', 'Own', "Page::title('Own');"),
+            'ui/Pages/Teas/Layout.lyn' => $layout('Titles\Ui\Pages\Teas', 'Teas', 'inner'),
+            'ui/Pages/Teas/Index.lyn' => $page('Titles\Ui\Pages\Teas', 'Index', ''),
+            'ui/Pages/Teas/Green.lyn' => $page('Titles\Ui\Pages\Teas', 'Green', 'Page::title("({$n}) Green");'),
+        ], 'Titles'));
+        $pages = [];
+        foreach (['/', '/own', '/teas', '/teas/green'] as $uri) {
+            $res = $app->handle('GET', $uri);
+            Assert::same(200, $res->status, "{$uri} renders: {$res->body}");
+            $pages[$uri] = ['status' => $res->status, 'headers' => $res->headers, 'body' => $res->body];
+        }
+        $json = json_encode($pages, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
+        $runtime = json_encode(BrowserRuntime::path(), JSON_UNESCAPED_SLASHES);
+        foreach ([
+            ['/', ['outer' => '(1) Shop', '/own' => 'Own', 'outer ' => 'Own', '/' => '(2) Shop', 'outer  ' => '(3) Shop']],
+            ['/own', ['outer' => 'Own', '/' => '(1) Shop', 'outer ' => '(2) Shop']],
+            ['/teas', ['outer' => '(0) Teas', 'inner' => '(1) Teas', '/' => '(1) Shop', '/teas' => '(0) Teas', 'outer ' => '(0) Teas']],
+            ['/teas/green', ['outer' => '(0) Green', 'inner' => '(0) Green', 'page' => '(1) Green', '/teas' => '(1) Teas', 'inner ' => '(2) Teas']],
+        ] as [$start, $steps]) {
+            $stepsJson = json_encode(array_map(null, array_map(trim(...), array_keys($steps)), array_values($steps)), JSON_UNESCAPED_SLASHES);
+            $startJson = json_encode($start, JSON_UNESCAPED_SLASHES);
+            $script = <<<JS
+                const { installBrowser } = require({$browser});
+                const b = installBrowser({$json}, {$startJson});
+                b.start({$runtime});
+                (async () => {
+                  const seen = [];
+                  for (const [step] of {$stepsJson}) {
+                    if (step[0] === '/') await window.__lyn.navigate(step);
+                    else b.$('button[class="' + step + '"]').dispatchEvent({ type: 'click', button: 0 });
+                    await new Promise((r) => setTimeout(r, 20));
+                    seen.push([step, document.title]);
+                  }
+                  console.log(JSON.stringify(seen));
+                })();
+                JS;
+            $proc = proc_open([$node, '-e', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $out = trim((string) stream_get_contents($pipes[1]));
+            $err = (string) stream_get_contents($pipes[2]);
+            array_map(fclose(...), $pipes);
+            proc_close($proc);
+            Assert::same($stepsJson, $out, "the titles from {$start} on {$err}");
+        }
+    }
+
     /** @param array<string, string> $files */
-    private function project(array $files): Project
+    private function project(array $files, string $ns = 'Rp'): Project
     {
         $dir = sys_get_temp_dir() . '/lyn_rp_' . uniqid();
         $this->dirs[] = $dir;
@@ -430,7 +569,7 @@ final class ReactivePageTest
             @mkdir(dirname($path), 0777, true);
             file_put_contents($path, $content);
         }
-        return new Project([$dir . '/ui' => 'Rp\\Ui'], $dir . '/.lyn-cache', $dir, pages: $dir . '/ui/Pages', navigation: 'spa');
+        return new Project([$dir . '/ui' => $ns . '\\Ui'], $dir . '/.lyn-cache', $dir, pages: $dir . '/ui/Pages', navigation: 'spa');
     }
 
     private static function rmdir(string $dir): void

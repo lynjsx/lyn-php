@@ -30,6 +30,8 @@ use stdClass;
  */
 final class Emitter
 {
+    use ServerParts;
+
     private const SUPERGLOBALS = ['GLOBALS', '_SERVER', '_GET', '_POST', '_FILES', '_COOKIE', '_SESSION', '_REQUEST', '_ENV'];
 
     /**
@@ -86,6 +88,16 @@ final class Emitter
     /** Whether compiled browser expressions called Page::path() (island subscribes to lyn:navigated). */
     private bool $usesPagePath = false;
 
+    /**
+     * What the code being compiled reads, innermost last: the server's values that the page needs for some address
+     * (`some`) and for every one (`all`), whether it reads the address and state, and whether it is markup.
+     *
+     * @var list<array{some: array<string, true>, all: array<string, true>, path: bool, state: bool, drawn: bool}>
+     */
+    private array $asked = [self::NOTHING_ASKED];
+
+    private const NOTHING_ASKED = ['some' => [], 'all' => [], 'path' => false, 'state' => false, 'drawn' => false];
+
     /** Whether the most recently compiled lambda became async (calls server functions). */
     private bool $lastLambdaAsync = false;
 
@@ -126,11 +138,107 @@ final class Emitter
         private readonly ?ComponentDefinition $component,
     ) {
         $this->aliases = new \WeakMap();
+        $this->parts = new \ArrayObject();
     }
 
     public function usesPagePath(): bool
     {
         return $this->usesPagePath;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // What only another address shows
+
+    /**
+     * Compiles code of the markup with $compile, or gives null when a value of the server's in it is shown at some
+     * addresses only (`Page::path() === '/staff' ? $phone : ''`): then the server decides, and the page of another
+     * address doesn't have the value. What depends on state is the browser's all the same.
+     *
+     * @param \Closure(): string $compile
+     */
+    public function following(\Closure $compile): ?string
+    {
+        [$uses, $values, $helpers, $captures] = [$this->usesPagePath, $this->serverValues, $this->usedHelpers, $this->captureStack];
+        $this->captureStack = array_map(static fn (Captures $c): Captures => clone $c, $captures);
+        [$js, $asked] = $this->asking($compile);
+        if ($asked['path'] && !$asked['state'] && array_diff_key($asked['some'], $asked['all']) !== []) {
+            [$this->usesPagePath, $this->serverValues, $this->usedHelpers, $this->captureStack] = [$uses, $values, $helpers, $captures];
+            return null;
+        }
+        return $js;
+    }
+
+    /**
+     * @template T
+     * @param \Closure(): T $compile
+     * @return array{0: T, 1: array{some: array<string, true>, all: array<string, true>, path: bool, state: bool, drawn: bool}}
+     */
+    private function asking(\Closure $compile): array
+    {
+        $this->asked[] = self::NOTHING_ASKED;
+        try {
+            $js = $compile();
+        } finally {
+            $asked = array_pop($this->asked);
+        }
+        return [$js, $asked];
+    }
+
+    /** @param array{some: array<string, true>, all: array<string, true>, path: bool, state: bool, drawn: bool} $asked */
+    private function ask(array $asked): void
+    {
+        $top = &$this->asked[count($this->asked) - 1];
+        $top['some'] += $asked['some'];
+        $top['all'] += $asked['all'];
+        $top['path'] = $top['path'] || $asked['path'];
+        $top['state'] = $top['state'] || $asked['state'];
+        $top['drawn'] = $top['drawn'] || $asked['drawn'];
+    }
+
+    /**
+     * Compiles what is computed from values: strlen($note) and $note !== '' are other values than the note itself, so
+     * a page that needs one of them doesn't need the note. What reads the address is told by its parts.
+     *
+     * @param \Closure(): array{0: string, 1: string} $compile
+     * @return array{0: string, 1: string}
+     */
+    private function made(\Closure $compile): array
+    {
+        [$js, $asked] = $this->asking($compile);
+        if (!$asked['path'] && !$asked['drawn'] && $asked['some'] !== [] && count($asked['some']) === count($asked['all'])) {
+            $asked['some'] = $asked['all'] = ['= ' . $js[0] => true];
+        }
+        $this->ask($asked);
+        return $js;
+    }
+
+    /**
+     * Compiles a condition and what it chooses from. When it reads the address, only what every choice reads is
+     * read at every address; what it compares with the address is.
+     *
+     * @template T
+     * @param \Closure(): T $cond
+     * @param list<\Closure(): mixed> $choices
+     * @return array{0: T, 1: list<mixed>}
+     */
+    private function choosing(\Closure $cond, array $choices): array
+    {
+        [$c, $by] = $this->asking($cond);
+        $by['all'] = $by['some'];
+        $out = [];
+        $all = null;
+        $of = self::NOTHING_ASKED;
+        foreach ($choices as $choice) {
+            [$out[], $a] = $this->asking($choice);
+            $all = $all === null ? $a['all'] : array_intersect_key($all, $a['all']);
+            $of = ['some' => $of['some'] + $a['some'], 'all' => $of['all'] + $a['all'], 'path' => $of['path'] || $a['path'], 'state' => $of['state'] || $a['state'], 'drawn' => $of['drawn'] || $a['drawn']];
+        }
+        if ($by['path']) {
+            $of['all'] = $all ?? [];
+        }
+        $this->ask($by);
+        $this->ask($of);
+        return [$c, $out];
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -293,7 +401,10 @@ final class Emitter
 
     public function beginCapture(): void
     {
-        $this->captureStack[] = new Captures($this->component->decisions ?? []);
+        if ($this->captureStack === []) {
+            $this->partIds = []; // (a name can be another variable elsewhere)
+        }
+        $this->captureStack[] = $this->newCaptures();
     }
 
     /** The server-side values the code compiled since beginCapture() reads: the page is sent those. */
@@ -306,7 +417,7 @@ final class Emitter
     private function noteRead(string $name, array $steps, bool $whole): void
     {
         $top = count($this->captureStack) - 1;
-        if ($top >= 0) {
+        if ($top >= 0 && $this->path !== false) {
             $this->captureStack[$top]->read($this->path, $name, $steps, $whole);
         }
     }
@@ -373,6 +484,8 @@ final class Emitter
      */
     private function readServerValue(string $name, array $steps, ?array $path): void
     {
+        $what = $name . json_encode($steps);
+        $this->ask(['some' => [$what => true], 'all' => [$what => true]] + self::NOTHING_ASKED);
         $this->noteRead($name, $steps, $path['whole'] ?? true);
         if (($path['tag'] ?? null) !== null) {
             $this->readTags[$path['tag']] = [$name, $steps];
@@ -578,6 +691,7 @@ final class Emitter
             $after += self::varNames($stmts[$i]);
         }
         $lines = [];
+        $path = $this->path;
         foreach ($stmts as $i => $stmt) {
             // A loop runs its body again, a switch falls through, a catch follows any statement of its try
             $repeats = in_array($stmt['k'], ['foreach', 'for', 'while', 'dowhile', 'switch', 'try'], true);
@@ -594,7 +708,11 @@ final class Emitter
             } finally {
                 array_pop($frame->live);
             }
+            if ($stmt['k'] === 'if' && $this->serverKnows()) {
+                $this->path = $this->pathAfterIf($stmt, $scope); // if (!$may) return;
+            }
         }
+        $this->path = $path;
         return $lines;
     }
 
@@ -657,15 +775,21 @@ final class Emitter
             case 'block':
                 return array_merge([$pad . '{'], $this->statements($s['body'], $scope->child(), $indent + 1), [$pad . '}']);
             case 'if':
-                $lines = [$pad . 'if (' . $this->cond($s['c'], $scope) . ') {'];
-                $lines = array_merge($lines, $this->statements($s['then'], $scope, $indent + 1));
-                foreach ($s['elifs'] as [$c, $body]) {
-                    $lines[] = $pad . '} else if (' . $this->cond($c, $scope) . ') {';
-                    $lines = array_merge($lines, $this->statements($body, $scope, $indent + 1));
-                }
-                if ($s['else'] !== null) {
-                    $lines[] = $pad . '} else {';
-                    $lines = array_merge($lines, $this->statements($s['else'], $scope, $indent + 1));
+                $lines = [];
+                $outer = $this->path;
+                try {
+                    foreach ([[$s['c'], $s['then']], ...$s['elifs']] as $i => [$c, $body]) {
+                        $cond = $this->known($c, $scope);
+                        $lines[] = $pad . ($i === 0 ? 'if (' : '} else if (') . $this->ifCond($cond, $scope) . ') {';
+                        $lines = array_merge($lines, $this->where($cond, true, fn (): array => $this->statements($body, $scope, $indent + 1)));
+                        $this->path = $this->after($cond, false);
+                    }
+                    if ($s['else'] !== null) {
+                        $lines[] = $pad . '} else {';
+                        $lines = array_merge($lines, $this->statements($s['else'], $scope, $indent + 1));
+                    }
+                } finally {
+                    $this->path = $outer;
                 }
                 $lines[] = $pad . '}';
                 return $lines;
@@ -725,14 +849,18 @@ final class Emitter
                 $tmp = '__sw' . ($this->tmpCounter++);
                 [$subject] = $this->expr($s['subject'], $scope);
                 $lines = [$pad . "{ const {$tmp} = {$subject};", $pad . 'switch (true) {'];
-                foreach ($s['cases'] as $case) {
+                $outer = $this->path;
+                $paths = $this->casePaths($s, $scope);
+                foreach ($s['cases'] as $i => $case) {
                     if ($case['test'] === null) {
                         $lines[] = $pad . '  default:';
                     } else {
                         [$test] = $this->expr($case['test'], $scope);
                         $lines[] = $pad . "  case __pe.php.eq({$tmp}, {$test}):";
                     }
+                    $this->path = $paths[$i];
                     $lines = array_merge($lines, $this->statements($case['body'], $scope, $indent + 2));
+                    $this->path = $outer;
                 }
                 $lines[] = $pad . '} }';
                 return $lines;
@@ -787,6 +915,31 @@ final class Emitter
         return $lines;
     }
 
+    /**
+     * The path to each case of a switch: its own test, or from the case above when that goes on.
+     *
+     * @param array<string, mixed> $s
+     * @return list<bool|array<int, mixed>>
+     */
+    private function casePaths(array $s, Scope $scope): array
+    {
+        $is = fn (array $case): array => $this->known(['k' => 'bin', 'op' => '==', 'l' => $s['subject'], 'r' => $case['test'], 'p' => $case['test']['p']], $scope);
+        $other = ['op' => '||', 'terms' => [['const' => false]], 'p' => $s['p']];
+        foreach ($s['cases'] as $case) {
+            if ($case['test'] !== null) {
+                $other['terms'][] = $is($case);
+            }
+        }
+        $paths = [];
+        $before = false;
+        foreach ($s['cases'] as $case) {
+            $at = $case['test'] === null ? $this->after($other, false) : $this->after($is($case), true);
+            $paths[] = $at = Decisions::either($before, $at);
+            $before = self::leaves($case['body']) ? false : $at;
+        }
+        return $paths;
+    }
+
     private function checkLoopVar(string $name, Scope $scope, int $pos): void
     {
         if ($scope->lookup($name) === null && $this->component !== null && isset($this->component->states[$name])) {
@@ -831,7 +984,7 @@ final class Emitter
     /** @param array<string, mixed> $n */
     private function cond(array $n, Scope $scope): string
     {
-        [$js, $type] = $this->expr($n, $scope);
+        [$js, $type] = $this->made(fn (): array => $this->expr($n, $scope)); // (a condition shows nothing of what it reads)
         return $this->toBool($js, $type);
     }
 
@@ -900,7 +1053,7 @@ final class Emitter
                     $this->readPath = ['steps' => $chain[1], 'whole' => true, 'tag' => null];
                 }
                 try {
-                    [$obj] = $this->expr($n['obj'], $scope, $opt);
+                    [[$obj], $of] = $this->asking(fn (): array => $this->expr($n['obj'], $scope, $opt));
                 } finally {
                     if ($path !== null) {
                         $this->inRowPath = false;
@@ -909,7 +1062,10 @@ final class Emitter
                         $this->readPath = null;
                     }
                 }
-                [$key] = $this->expr($n['index'], $scope);
+                [[$key], $by] = $this->asking(fn (): array => $this->expr($n['index'], $scope));
+                $of['all'] = $by['path'] ? [] : $of['all']; // $tips[Page::path()]
+                $this->ask($of);
+                $this->ask($by);
                 return [$this->readKey($obj, $key, $n['index'], $opt), 'any'];
             case 'prop':
                 $chain = $this->readPath === null ? self::readChain($n) : null;
@@ -925,12 +1081,19 @@ final class Emitter
                 }
                 return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
             case 'call':
-                return $this->call($n, $scope);
+                $name = strtolower(ltrim($n['name'], '\\'));
+                $call = fn (): array => $this->call($n, $scope);
+                [$js, $asked] = $this->asking($name === 'array_merge' ? $call : fn (): array => $this->made($call));
+                if ($asked['path'] && ($this->env->resolve($n['name']) !== null || (str_starts_with($name, 'array_') && !in_array($name, ['array_map', 'array_merge'], true)))) {
+                    $asked['all'] = []; // array_filter($rows, fn($row) => $row['path'] === Page::path()): the address chooses
+                }
+                $this->ask($asked);
+                return $js;
             case 'scall':
-                return $this->staticCall($n, $scope);
+                return $this->made(fn (): array => $this->staticCall($n, $scope));
             case 'mcall':
                 $this->rowImpure();
-                return $this->methodCall($n, $scope, $opt);
+                return $this->made(fn (): array => $this->methodCall($n, $scope, $opt));
             case 'ccall':
                 $this->rowImpure();
                 if ($n['callee']['k'] === 'var' && $this->component !== null && isset($this->component->callTriggers[$n['callee']['name']])) {
@@ -953,10 +1116,10 @@ final class Emitter
                 }
                 return [$callJs, 'any'];
             case 'not':
-                [$js, $type] = $this->expr($n['x'], $scope);
+                [$js, $type] = $this->made(fn (): array => $this->expr($n['x'], $scope));
                 return ['(!' . $this->toBool($js, $type) . ')', 'bool'];
             case 'unary':
-                [$js, $type] = $this->expr($n['x'], $scope);
+                [$js, $type] = $this->made(fn (): array => $this->expr($n['x'], $scope));
                 return ['(' . $n['op'] . $js . ')', 'num'];
             case 'cast':
                 [$js] = $this->expr($n['x'], $scope);
@@ -987,7 +1150,9 @@ final class Emitter
                 }
                 return ["__pe.php.post({$target}, {$target} = {$step})", 'any'];
             case 'bin':
-                return $this->binary($n, $scope);
+                return in_array($n['op'], ['.', '??', '&&', 'and', '||', 'or'], true)
+                    ? $this->binary($n, $scope)
+                    : $this->made(fn (): array => $this->binary($n, $scope));
             case 'assign':
                 $this->rowImpure();
                 return $this->assign($n, $scope, $stmt);
@@ -1006,23 +1171,23 @@ final class Emitter
             case 'if':
                 return $this->ifExpr($n, $scope);
             case 'tern':
-                $c = $this->cond($n['c'], $scope);
-                [$t, $tt] = $this->expr($n['t'], $scope);
-                [$f, $ft] = $this->expr($n['f'], $scope);
-                return ["({$c} ? {$t} : {$f})", $tt === $ft ? $tt : 'any'];
+                return $this->ifExpr(['c' => $this->known($n['c'], $scope)] + $n, $scope);
             case 'elvis':
-                [$x] = $this->expr($n['x'], $scope);
-                [$f] = $this->expr($n['f'], $scope);
+                $known = $this->known($n['x'], $scope);
+                [[$x], [[$f]]] = $this->choosing(
+                    fn (): array => $this->expr($n['x'], $scope),
+                    [fn (): array => $this->where($known, false, fn (): array => $this->expr($n['f'], $scope)), static fn (): null => null],
+                );
                 return ["__pe.php.elvis({$x}, () => ({$f}))", 'any'];
             case 'isset':
                 $checks = [];
                 foreach ($n['xs'] as $x) {
-                    [$js] = $this->expr($x, $scope, opt: true);
+                    [$js] = $this->made(fn (): array => $this->expr($x, $scope, opt: true));
                     $checks[] = "{$js} != null";
                 }
                 return ['(' . implode(' && ', $checks) . ')', 'bool'];
             case 'empty':
-                [$js] = $this->expr($n['x'], $scope, opt: true);
+                [$js] = $this->made(fn (): array => $this->expr($n['x'], $scope, opt: true));
                 return ["(!__pe.php.bool({$js}))", 'bool'];
             case 'lambda':
                 return [$this->lambda($n, $scope), 'any'];
@@ -1037,7 +1202,9 @@ final class Emitter
                     throw new CompileError('Internal error: unknown JSX placeholder', $n['p']);
                 }
                 $this->rowImpure(); // markup in a row: its elements and components are patched every time
-                return [$this->jsxElement($map[$n['id']], $scope), 'any'];
+                [$js, $asked] = $this->asking(fn (): string => $this->jsxElement($map[$n['id']], $scope));
+                $this->ask(['state' => false, 'drawn' => true] + $asked); // (state in markup updates that markup, whoever decides on it)
+                return [$js, 'any'];
             case 'throwexpr':
                 return ['__pe.php.raise(' . $this->throwValue($n['x'], $scope) . ')', 'any'];
         }
@@ -1155,6 +1322,7 @@ final class Emitter
             throw new CompileError("Undefined variable \${$name}", $pos);
         }
         if (isset($c->states[$name])) {
+            $this->ask(['state' => true] + self::NOTHING_ASKED);
             $this->rowRead('s.' . $name);
             return ['s.' . $name, 'any'];
         }
@@ -1300,6 +1468,23 @@ final class Emitter
             return ['k' => 'all', 'op' => $tree['op'], 'terms' => array_map($this->treeAst(...), $tree['terms']), 'p' => $map($base)];
         }
         $ast = (new Parser($tree['expr'], static fn (int $p): int => $map($base + $p)))->parseExpressionOnly();
+        if (isset($tree['asks']) && $this->serverKnows()) {
+            // The same question in the markup has the same answer
+            $x = $ast;
+            $same = $tree['asks'][1];
+            while ($x['k'] === 'not') {
+                $x = $x['x'];
+                $same = !$same;
+            }
+            if ($x['k'] === 'bin' && in_array($x['op'], ['!==', '!='], true)) {
+                $x['op'] = $x['op'] === '!==' ? '===' : '==';
+                $same = !$same;
+            }
+            $code = $this->serverCode($x, new Scope(), true)['code'] ?? null;
+            if ($code !== null) {
+                $this->questions[$code] ??= [$tree['asks'][0], $same];
+            }
+        }
         return $ast + array_intersect_key($tree, ['may' => true, 'asks' => true]);
     }
 
@@ -1321,11 +1506,16 @@ final class Emitter
                 $this->path = $then === false ? $else : $then;
                 return $this->expr($then === false ? $n['f'] : $n['t'], $scope);
             }
-            $c = $this->ifCond($cond, $scope);
-            $this->path = $then;
-            [$t, $tt] = $this->expr($n['t'], $scope);
-            $this->path = $else;
-            [$f, $ft] = $this->expr($n['f'], $scope);
+            [$c, [[$t, $tt], [$f, $ft]]] = $this->choosing(fn (): string => $this->ifCond($cond, $scope), [
+                function () use ($n, $scope, $then): array {
+                    $this->path = $then;
+                    return $this->expr($n['t'], $scope);
+                },
+                function () use ($n, $scope, $else): array {
+                    $this->path = $else;
+                    return $this->expr($n['f'], $scope);
+                },
+            ]);
         } finally {
             $this->path = $outer;
         }
@@ -1367,16 +1557,21 @@ final class Emitter
         }
         // $admin && $code === $secret: what comes after $admin is read only when it is true
         $outer = $this->path;
+        $js = '';
+        $from = function (array $terms) use (&$from, &$js, $cond, $scope): void {
+            $this->choosing(function () use ($terms, &$js, $cond, $scope): void {
+                $js .= ($js === '' ? '' : " {$cond['op']} ") . $this->ifCond($terms[0], $scope);
+                if (count($terms) > 1) {
+                    $this->path = $this->after($terms[0], $cond['op'] === '&&');
+                }
+            }, count($terms) === 1 ? [] : [static fn () => $from(array_slice($terms, 1)), static fn (): null => null]);
+        };
         try {
-            $terms = [];
-            foreach ($cond['terms'] as $term) {
-                $terms[] = $this->ifCond($term, $scope);
-                $this->path = $this->after($term, $cond['op'] === '&&');
-            }
+            $from($cond['terms']);
         } finally {
             $this->path = $outer;
         }
-        return '(' . implode(" {$cond['op']} ", $terms) . ')';
+        return "({$js})";
     }
 
     /** @param array<string, mixed> $n */
@@ -1626,12 +1821,24 @@ final class Emitter
 
         if ($op === '??') {
             [$l] = $this->expr($n['l'], $scope, opt: true);
-            [$r] = $this->expr($n['r'], $scope);
+            $there = $this->known(['k' => 'isset', 'xs' => [$n['l']], 'p' => $n['p']], $scope);
+            [$r] = $this->where($there, false, fn (): array => $this->expr($n['r'], $scope));
             return ["({$l} ?? {$r})", 'any'];
         }
 
-        [$l, $lt] = $this->expr($n['l'], $scope);
-        [$r, $rt] = $this->expr($n['r'], $scope);
+        if (in_array($op, ['&&', 'and', '||', 'or'], true)) {
+            $known = $this->known($n, $scope);
+            if (in_array($known['k'], ['decided', 'all'], true)) {
+                return [$this->ifCond($known, $scope), 'bool'];
+            }
+            [[$l, $lt], [[$r, $rt]]] = $this->choosing(
+                fn (): array => $this->made(fn (): array => $this->expr($n['l'], $scope)),
+                [fn (): array => $this->made(fn (): array => $this->expr($n['r'], $scope)), static fn (): null => null],
+            );
+        } else {
+            [$l, $lt] = $this->expr($n['l'], $scope);
+            [$r, $rt] = $this->expr($n['r'], $scope);
+        }
 
         switch ($op) {
             case '&&':
@@ -1704,26 +1911,85 @@ final class Emitter
     private function match(array $n, Scope $scope): array
     {
         $tmp = '__m' . ($this->tmpCounter++);
-        [$subject] = $this->expr($n['subject'], $scope);
+        // (each test of every arm first: which arm it is may read the address too)
+        [[$subject, $tests], $values] = $this->choosing(
+            fn (): array => [$this->made(fn (): array => $this->expr($n['subject'], $scope))[0], array_map(fn (array $arm): array => array_map(function (array $cond) use ($scope, $tmp): string {
+                [$c] = $this->expr($cond, $scope);
+                return self::isScalarLiteral($cond) ? "{$tmp} === {$c}" : "__pe.php.same({$tmp}, {$c})";
+            }, $arm['conds'] ?? []), $n['arms'])],
+            $this->armValues($n, $scope),
+        );
         $default = null;
         $chain = '';
         $closers = 0;
-        foreach ($n['arms'] as $arm) {
-            [$value] = $this->expr($arm['x'], $scope);
+        foreach ($n['arms'] as $i => $arm) {
             if ($arm['conds'] === null) {
-                $default = $value;
+                $default = $values[$i];
                 continue;
             }
-            $tests = [];
-            foreach ($arm['conds'] as $cond) {
-                [$c] = $this->expr($cond, $scope);
-                $tests[] = self::isScalarLiteral($cond) ? "{$tmp} === {$c}" : "__pe.php.same({$tmp}, {$c})";
-            }
-            $chain .= '(' . implode(' || ', $tests) . ") ? {$value} : ";
+            $chain .= '(' . implode(' || ', $tests[$i]) . ") ? {$values[$i]} : ";
             $closers++;
         }
         $chain .= $default ?? "__pe.php.unhandledMatch({$tmp})";
         return ["(({$tmp}) => ({$chain}))({$subject})", 'any'];
+    }
+
+    /**
+     * What compiles the value of each arm of a match, on the path that leads there.
+     *
+     * @param array<string, mixed> $n
+     * @return list<\Closure(): string>
+     */
+    private function armValues(array $n, Scope $scope): array
+    {
+        $value = fn (array $arm): string => $this->expr($arm['x'], $scope)[0];
+        if (!$this->serverKnows()) {
+            return array_map(static fn (array $arm): \Closure => static fn (): string => $value($arm), $n['arms']);
+        }
+        $paths = [];
+        $outer = $this->path;
+        // Arms of plain values exclude each other: only the default has to know the others
+        $plain = array_filter($n['arms'], static fn (array $arm): bool => array_filter($arm['conds'] ?? [], static fn (array $c): bool => !self::isScalarLiteral($c)) !== []) === [] && $n['subject']['k'] !== 'bool';
+        $none = null;
+        if ($plain) {
+            $all = array_merge(...array_map(static fn (array $arm): array => $arm['conds'] ?? [], $n['arms']));
+            $items = array_map(static fn (array $c): array => ['key' => null, 'x' => $c, 'spread' => false], $all);
+            $args = [$n['subject'], ['k' => 'arr', 'items' => $items, 'p' => $n['p']], ['k' => 'bool', 'v' => true, 'p' => $n['p']]];
+            $none = $this->known(['k' => 'call', 'name' => '\\in_array', 'args' => array_map(static fn (array $x): array => ['name' => null, 'x' => $x, 'spread' => false], $args), 'p' => $n['p']], $scope);
+        }
+        try {
+            foreach ($this->arms($n, $scope) as [$cond, $arm]) {
+                $cond = $cond === null ? null : $cond + ['p' => $n['p']];
+                $paths[] = [$arm, match (true) {
+                    $cond !== null => $this->after($cond, true),
+                    $none !== null => $this->after($none, false),
+                    default => $this->path,
+                }];
+                if (!$plain && $cond !== null) {
+                    $this->path = $this->after($cond, false);
+                }
+            }
+        } finally {
+            $this->path = $outer;
+        }
+        $out = [];
+        foreach ($n['arms'] as $arm) {
+            foreach ($paths as [$of, $path]) {
+                if ($of === $arm) {
+                    $out[] = function () use ($value, $arm, $path): string {
+                        $outer = $this->path;
+                        $this->path = $path;
+                        try {
+                            return $value($arm);
+                        } finally {
+                            $this->path = $outer;
+                        }
+                    };
+                    break;
+                }
+            }
+        }
+        return $out;
     }
 
     /** @param array<string, mixed> $n */
@@ -1743,12 +2009,12 @@ final class Emitter
         }
         $alias = $this->pendingAlias;
         $this->pendingAlias = null;
+        $rows = $this->pendingRows;
+        $this->pendingRows = null;
         try {
             $inner = $scope->child();
             $frame->letScope = $inner;
-            foreach ($n['uses'] ?? [] as $use) {
-                $this->readVar($use['name'], $use['p'], $scope);
-            }
+            $this->checkUses($n, $scope);
             $params = $this->params($n['params'], $inner);
             if ($alias !== null) {
                 $this->alias($inner, $n['params'][0]['name'], $alias);
@@ -1757,7 +2023,7 @@ final class Emitter
             [$captured, $resets] = $n['style'] === 'php' ? $this->captures($n, $body, $scope, $inner, $frame) : [[], []];
             $copies = array_merge($resets, $this->paramCopies($n['params'], $body, ''));
             if ($n['expr'] !== null) {
-                [$expr] = $this->expr($n['expr'], $inner);
+                [$expr] = $this->inRow($rows, $inner, fn (): array => $this->expr($n['expr'], $inner));
                 if ($frame->lets !== [] || $copies !== []) {
                     $lets = $frame->lets !== [] ? 'let ' . implode(', ', array_values($frame->lets)) . '; ' : '';
                     $js = "({$params}) => { {$lets}" . implode(' ', $copies) . ($copies !== [] ? ' ' : '') . "return {$expr}; }";
@@ -1765,7 +2031,7 @@ final class Emitter
                     $js = "({$params}) => ({$expr})";
                 }
             } else {
-                $lines = array_merge(array_map(static fn (string $c): string => '  ' . $c, $copies), $this->statements($n['stmts'], $inner, 1));
+                $lines = array_merge(array_map(static fn (string $c): string => '  ' . $c, $copies), $this->inRow($rows, $inner, fn (): array => $this->statements($n['stmts'], $inner, 1)));
                 $js = "({$params}) => {\n" . implode("\n", $this->withLets($frame, $lines, 1)) . "\n}";
             }
             if ($frame->async && !$n['async'] && $calledAtOnce) {
@@ -1784,6 +2050,23 @@ final class Emitter
             array_pop($this->frames);
             $this->calledAtOnce = $calledAtOnce;
             $this->path = $path;
+        }
+    }
+
+    /**
+     * Checks the names in function () use (...): what the function reads of them is sent where it reads it.
+     *
+     * @param array<string, mixed> $n
+     */
+    private function checkUses(array $n, Scope $scope): void
+    {
+        $this->captureStack[] = $this->newCaptures();
+        try {
+            foreach ($n['uses'] ?? [] as $use) {
+                $this->asking(fn (): array => $this->readVar($use['name'], $use['p'], $scope));
+            }
+        } finally {
+            array_pop($this->captureStack);
         }
     }
 
@@ -2052,6 +2335,7 @@ final class Emitter
             }
             $this->rowImpure();
             $this->usesPagePath = true;
+            $this->ask(['path' => true] + self::NOTHING_ASKED);
             return ['location.pathname', 'str'];
         }
         if ($method === 'title') {
@@ -2246,8 +2530,14 @@ final class Emitter
                 $this->pendingAlias = $this->readTags[$tag] ?? null;
             }
         }
+        $rows = null;
+        $callback = $args[['array_map' => 0, 'array_filter' => 1][$lower] ?? -1]['x'] ?? null;
+        if (!$hasSpread && ($callback['k'] ?? null) === 'lambda') {
+            $rows = $this->rowsOf($callback, $lower === 'array_map' ? array_column(array_slice($args, 1), 'x') : [$args[0]['x']], $scope);
+        }
         $out = [];
         foreach ($args as $i => $arg) {
+            $this->pendingRows = $arg['x'] === $callback ? $rows : null;
             if (isset($early[$i])) {
                 $out[] = $early[$i];
                 continue;
@@ -2415,6 +2705,11 @@ final class Emitter
             return $template;
         }
 
+        return $node->isFragment ? $this->plainElement($node, $scope) : $this->wherePermitted($node, [], true, $scope, fn (): string => $this->plainElement($node, $scope));
+    }
+
+    private function plainElement(JsxElementNode $node, Scope $scope): string
+    {
         $children = [];
         foreach ($node->children as $child) {
             if ($child instanceof JsxTextNode) {
@@ -2481,6 +2776,12 @@ final class Emitter
                 break;
             }
         }
+        return $this->wherePermitted($node, $permissions, !$hasPermParam, $scope, fn (): string => $this->componentCode($node, $symbol, $permissions, $hasPermParam, $scope));
+    }
+
+    /** @param list<string> $permissions */
+    private function componentCode(JsxElementNode $node, Symbol $symbol, array $permissions, bool $hasPermParam, Scope $scope): string
+    {
 
         $props = [];
         $key = 'undefined';
@@ -2640,9 +2941,7 @@ final class Emitter
         if ($keyAttr === null) {
             return null;
         }
-        foreach ($cb['uses'] ?? [] as $use) {
-            $this->readVar($use['name'], $use['p'], $scope);
-        }
+        $this->checkUses($cb, $scope);
 
         // The list reads the keys of a server-side value; its rows, what they read of their item (see Reads)
         $tag = ++$this->readTagCounter;
@@ -2668,18 +2967,20 @@ final class Emitter
         $this->rowImpure(); // a list inside a row: the outer rows are patched every time
         $this->rowReads[] = ['scope' => $rowScope, 'param' => $param['name'], 'deps' => [], 'pure' => true, 'paths' => [], 'whole' => !$param['php']];
         try {
-            $tree = $this->buildTemplateTree(
-                $node,
-                [],
-                $parts,
-                $values,
-                $dummyKey,
-                $rowScope,
-                $events,
-                $handlers,
-                $paramJs,
-                $param['php'] ? $param['name'] : null,
-            );
+            $tree = $this->inRow($this->rowsOf($cb, [$args[1]['x']], $scope), $rowScope, function () use ($node, &$parts, &$values, &$dummyKey, $rowScope, &$events, &$handlers, $paramJs, $param): array {
+                return $this->buildTemplateTree(
+                    $node,
+                    [],
+                    $parts,
+                    $values,
+                    $dummyKey,
+                    $rowScope,
+                    $events,
+                    $handlers,
+                    $paramJs,
+                    $param['php'] ? $param['name'] : null,
+                );
+            });
         } finally {
             $reads = array_pop($this->rowReads);
         }

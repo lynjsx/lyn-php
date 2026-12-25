@@ -19,7 +19,7 @@ use Throwable;
  */
 final class Server
 {
-    public const VERSION = '0.15.0';
+    public const VERSION = '0.15.1';
 
     /** JSON-RPC 2.0 error codes */
     private const PARSE_ERROR = -32700;
