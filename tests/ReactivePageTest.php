@@ -27,6 +27,7 @@ final class ReactivePageTest
             $node = Os::node();
             if ($node !== '') {
                 $this->testBrowserReactivity($node);
+                $this->testLayoutTitleFollowsState($node);
             }
         } finally {
             Loader::use(null);
@@ -420,8 +421,74 @@ final class ReactivePageTest
         Assert::same(0, proc_close($proc), "ReactivePageTest browser failed:\n{$out}\n{$err}");
     }
 
+    /** A layout's title that follows state counts only where neither the page nor a layout further in has one. */
+    private function testLayoutTitleFollowsState(string $node): void
+    {
+        $layout = static fn (string $ns, string $name, string $class): string => <<<PHP
+            <?php
+            namespace {$ns};
+            use Lyn\\Page;
+            function Layout(mixed \$children = null): mixed
+            {
+                \$n = state(0);
+                Page::title("({\$n}) {$name}");
+                return <div><button class="{$class}" onClick={() => \$n++}>{\$n}</button>{\$children}</div>;
+            }
+            PHP;
+        $page = static fn (string $ns, string $name, string $title): string =>
+            "<?php\nnamespace {$ns};\nuse Lyn\\Page;\nfunction {$name}(): mixed {\n    \$n = state(0);\n    {$title}\n"
+            . "    return <p><button class=\"page\" onClick={() => \$n++}>{\$n}</button></p>;\n}\n";
+        $app = new App($this->project([
+            'ui/Pages/Layout.lyn' => $layout('Titles\Ui\Pages', 'Shop', 'outer'),
+            'ui/Pages/Index.lyn' => $page('Titles\Ui\Pages', 'Index', ''),
+            'ui/Pages/Own.lyn' => $page('Titles\Ui\Pages', 'Own', "Page::title('Own');"),
+            'ui/Pages/Teas/Layout.lyn' => $layout('Titles\Ui\Pages\Teas', 'Teas', 'inner'),
+            'ui/Pages/Teas/Index.lyn' => $page('Titles\Ui\Pages\Teas', 'Index', ''),
+            'ui/Pages/Teas/Green.lyn' => $page('Titles\Ui\Pages\Teas', 'Green', 'Page::title("({$n}) Green");'),
+        ], 'Titles'));
+        $pages = [];
+        foreach (['/', '/own', '/teas', '/teas/green'] as $uri) {
+            $res = $app->handle('GET', $uri);
+            Assert::same(200, $res->status, "{$uri} renders: {$res->body}");
+            $pages[$uri] = ['status' => $res->status, 'headers' => $res->headers, 'body' => $res->body];
+        }
+        $json = json_encode($pages, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $browser = json_encode(dirname(__DIR__) . '/src/Testing/js/fake-browser.js', JSON_UNESCAPED_SLASHES);
+        $runtime = json_encode(BrowserRuntime::path(), JSON_UNESCAPED_SLASHES);
+        foreach ([
+            ['/', ['outer' => '(1) Shop', '/own' => 'Own', 'outer ' => 'Own', '/' => '(2) Shop', 'outer  ' => '(3) Shop']],
+            ['/own', ['outer' => 'Own', '/' => '(1) Shop', 'outer ' => '(2) Shop']],
+            ['/teas', ['outer' => '(0) Teas', 'inner' => '(1) Teas', '/' => '(1) Shop', '/teas' => '(0) Teas', 'outer ' => '(0) Teas']],
+            ['/teas/green', ['outer' => '(0) Green', 'inner' => '(0) Green', 'page' => '(1) Green', '/teas' => '(1) Teas', 'inner ' => '(2) Teas']],
+        ] as [$start, $steps]) {
+            $stepsJson = json_encode(array_map(null, array_map(trim(...), array_keys($steps)), array_values($steps)), JSON_UNESCAPED_SLASHES);
+            $startJson = json_encode($start, JSON_UNESCAPED_SLASHES);
+            $script = <<<JS
+                const { installBrowser } = require({$browser});
+                const b = installBrowser({$json}, {$startJson});
+                b.start({$runtime});
+                (async () => {
+                  const seen = [];
+                  for (const [step] of {$stepsJson}) {
+                    if (step[0] === '/') await window.__lyn.navigate(step);
+                    else b.$('button[class="' + step + '"]').dispatchEvent({ type: 'click', button: 0 });
+                    await new Promise((r) => setTimeout(r, 20));
+                    seen.push([step, document.title]);
+                  }
+                  console.log(JSON.stringify(seen));
+                })();
+                JS;
+            $proc = proc_open([$node, '-e', $script], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $out = trim((string) stream_get_contents($pipes[1]));
+            $err = (string) stream_get_contents($pipes[2]);
+            array_map(fclose(...), $pipes);
+            proc_close($proc);
+            Assert::same($stepsJson, $out, "the titles from {$start} on {$err}");
+        }
+    }
+
     /** @param array<string, string> $files */
-    private function project(array $files): Project
+    private function project(array $files, string $ns = 'Rp'): Project
     {
         $dir = sys_get_temp_dir() . '/lyn_rp_' . uniqid();
         $this->dirs[] = $dir;
@@ -430,7 +497,7 @@ final class ReactivePageTest
             @mkdir(dirname($path), 0777, true);
             file_put_contents($path, $content);
         }
-        return new Project([$dir . '/ui' => 'Rp\\Ui'], $dir . '/.lyn-cache', $dir, pages: $dir . '/ui/Pages', navigation: 'spa');
+        return new Project([$dir . '/ui' => $ns . '\\Ui'], $dir . '/.lyn-cache', $dir, pages: $dir . '/ui/Pages', navigation: 'spa');
     }
 
     private static function rmdir(string $dir): void

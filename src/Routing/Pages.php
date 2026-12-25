@@ -172,7 +172,7 @@ final class Pages
 
     /**
      * @param list<string> $layouts
-     * @param array{title: string|null, status: int, head: list<string>} $meta
+     * @param array{title: string|null, titleLayer: int, status: int, head: list<string>} $meta
      */
     private function document(string $body, array $layouts, array $meta): string
     {
@@ -194,6 +194,10 @@ final class Pages
             '<meta name="lyn-rpc" content="' . Html::escape($this->islands->rpcPath()) . '">',
             '<style' . $nonceAttr . '>lyn-slot{display:contents}</style>',
         ];
+        if ($layouts !== [] && preg_match('/\bkind: ?"title"/', $scripts) === 1) {
+            // A title that follows state: the browser asks which layout's slot holds the one that counts ('': no slot)
+            $head[] = '<meta name="title-slot" content="' . Html::escape(array_reverse($layouts)[$meta['titleLayer']] ?? '') . '">';
+        }
         if ($hmr !== null) {
             $head[] = '<meta name="lyn-hmr" content="' . Html::escape($hmr) . '">';
         }
