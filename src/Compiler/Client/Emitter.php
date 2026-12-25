@@ -88,13 +88,13 @@ final class Emitter
 
     /**
      * What the code being compiled reads, innermost last: the server's values that the page needs for some address
-     * (`some`) and for every one (`all`), and whether it reads the address and state.
+     * (`some`) and for every one (`all`), whether it reads the address and state, and whether it is markup.
      *
-     * @var list<array{some: array<string, true>, all: array<string, true>, path: bool, state: bool}>
+     * @var list<array{some: array<string, true>, all: array<string, true>, path: bool, state: bool, drawn: bool}>
      */
     private array $asked = [self::NOTHING_ASKED];
 
-    private const NOTHING_ASKED = ['some' => [], 'all' => [], 'path' => false, 'state' => false];
+    private const NOTHING_ASKED = ['some' => [], 'all' => [], 'path' => false, 'state' => false, 'drawn' => false];
 
     /** Whether the most recently compiled lambda became async (calls server functions). */
     private bool $lastLambdaAsync = false;
@@ -168,7 +168,7 @@ final class Emitter
     /**
      * @template T
      * @param \Closure(): T $compile
-     * @return array{0: T, 1: array{some: array<string, true>, all: array<string, true>, path: bool, state: bool}}
+     * @return array{0: T, 1: array{some: array<string, true>, all: array<string, true>, path: bool, state: bool, drawn: bool}}
      */
     private function asking(\Closure $compile): array
     {
@@ -181,7 +181,7 @@ final class Emitter
         return [$js, $asked];
     }
 
-    /** @param array{some: array<string, true>, all: array<string, true>, path: bool, state: bool} $asked */
+    /** @param array{some: array<string, true>, all: array<string, true>, path: bool, state: bool, drawn: bool} $asked */
     private function ask(array $asked): void
     {
         $top = &$this->asked[count($this->asked) - 1];
@@ -189,6 +189,24 @@ final class Emitter
         $top['all'] += $asked['all'];
         $top['path'] = $top['path'] || $asked['path'];
         $top['state'] = $top['state'] || $asked['state'];
+        $top['drawn'] = $top['drawn'] || $asked['drawn'];
+    }
+
+    /**
+     * Compiles what is computed from values: strlen($note) and $note !== '' are other values than the note itself, so
+     * a page that needs one of them doesn't need the note. What reads the address is told by its parts.
+     *
+     * @param \Closure(): array{0: string, 1: string} $compile
+     * @return array{0: string, 1: string}
+     */
+    private function made(\Closure $compile): array
+    {
+        [$js, $asked] = $this->asking($compile);
+        if (!$asked['path'] && !$asked['drawn'] && $asked['some'] !== [] && count($asked['some']) === count($asked['all'])) {
+            $asked['some'] = $asked['all'] = ['= ' . $js[0] => true];
+        }
+        $this->ask($asked);
+        return $js;
     }
 
     /**
@@ -210,7 +228,7 @@ final class Emitter
         foreach ($choices as $choice) {
             [$out[], $a] = $this->asking($choice);
             $all = $all === null ? $a['all'] : array_intersect_key($all, $a['all']);
-            $of = ['some' => $of['some'] + $a['some'], 'all' => $of['all'] + $a['all'], 'path' => $of['path'] || $a['path'], 'state' => $of['state'] || $a['state']];
+            $of = ['some' => $of['some'] + $a['some'], 'all' => $of['all'] + $a['all'], 'path' => $of['path'] || $a['path'], 'state' => $of['state'] || $a['state'], 'drawn' => $of['drawn'] || $a['drawn']];
         }
         if ($by['path']) {
             $of['all'] = $all ?? [];
@@ -920,7 +938,7 @@ final class Emitter
     /** @param array<string, mixed> $n */
     private function cond(array $n, Scope $scope): string
     {
-        [$js, $type] = $this->expr($n, $scope);
+        [$js, $type] = $this->made(fn (): array => $this->expr($n, $scope)); // (a condition shows nothing of what it reads)
         return $this->toBool($js, $type);
     }
 
@@ -1017,18 +1035,19 @@ final class Emitter
                 }
                 return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
             case 'call':
-                [$js, $asked] = $this->asking(fn (): array => $this->call($n, $scope));
                 $name = strtolower(ltrim($n['name'], '\\'));
+                $call = fn (): array => $this->call($n, $scope);
+                [$js, $asked] = $this->asking($name === 'array_merge' ? $call : fn (): array => $this->made($call));
                 if ($asked['path'] && ($this->env->resolve($n['name']) !== null || (str_starts_with($name, 'array_') && !in_array($name, ['array_map', 'array_merge'], true)))) {
                     $asked['all'] = []; // array_filter($rows, fn($row) => $row['path'] === Page::path()): the address chooses
                 }
                 $this->ask($asked);
                 return $js;
             case 'scall':
-                return $this->staticCall($n, $scope);
+                return $this->made(fn (): array => $this->staticCall($n, $scope));
             case 'mcall':
                 $this->rowImpure();
-                return $this->methodCall($n, $scope, $opt);
+                return $this->made(fn (): array => $this->methodCall($n, $scope, $opt));
             case 'ccall':
                 $this->rowImpure();
                 if ($n['callee']['k'] === 'var' && $this->component !== null && isset($this->component->callTriggers[$n['callee']['name']])) {
@@ -1051,10 +1070,10 @@ final class Emitter
                 }
                 return [$callJs, 'any'];
             case 'not':
-                [$js, $type] = $this->expr($n['x'], $scope);
+                [$js, $type] = $this->made(fn (): array => $this->expr($n['x'], $scope));
                 return ['(!' . $this->toBool($js, $type) . ')', 'bool'];
             case 'unary':
-                [$js, $type] = $this->expr($n['x'], $scope);
+                [$js, $type] = $this->made(fn (): array => $this->expr($n['x'], $scope));
                 return ['(' . $n['op'] . $js . ')', 'num'];
             case 'cast':
                 [$js] = $this->expr($n['x'], $scope);
@@ -1085,7 +1104,9 @@ final class Emitter
                 }
                 return ["__pe.php.post({$target}, {$target} = {$step})", 'any'];
             case 'bin':
-                return $this->binary($n, $scope);
+                return in_array($n['op'], ['.', '??', '&&', 'and', '||', 'or'], true)
+                    ? $this->binary($n, $scope)
+                    : $this->made(fn (): array => $this->binary($n, $scope));
             case 'assign':
                 $this->rowImpure();
                 return $this->assign($n, $scope, $stmt);
@@ -1115,12 +1136,12 @@ final class Emitter
             case 'isset':
                 $checks = [];
                 foreach ($n['xs'] as $x) {
-                    [$js] = $this->expr($x, $scope, opt: true);
+                    [$js] = $this->made(fn (): array => $this->expr($x, $scope, opt: true));
                     $checks[] = "{$js} != null";
                 }
                 return ['(' . implode(' && ', $checks) . ')', 'bool'];
             case 'empty':
-                [$js] = $this->expr($n['x'], $scope, opt: true);
+                [$js] = $this->made(fn (): array => $this->expr($n['x'], $scope, opt: true));
                 return ["(!__pe.php.bool({$js}))", 'bool'];
             case 'lambda':
                 return [$this->lambda($n, $scope), 'any'];
@@ -1136,7 +1157,7 @@ final class Emitter
                 }
                 $this->rowImpure(); // markup in a row: its elements and components are patched every time
                 [$js, $asked] = $this->asking(fn (): string => $this->jsxElement($map[$n['id']], $scope));
-                $this->ask(['state' => false] + $asked); // (state in markup updates that markup, whoever decides on it)
+                $this->ask(['state' => false, 'drawn' => true] + $asked); // (state in markup updates that markup, whoever decides on it)
                 return [$js, 'any'];
             case 'throwexpr':
                 return ['__pe.php.raise(' . $this->throwValue($n['x'], $scope) . ')', 'any'];
@@ -1737,7 +1758,10 @@ final class Emitter
         }
 
         if (in_array($op, ['&&', 'and', '||', 'or'], true)) {
-            [[$l, $lt], [[$r, $rt]]] = $this->choosing(fn (): array => $this->expr($n['l'], $scope), [fn (): array => $this->expr($n['r'], $scope), static fn (): null => null]);
+            [[$l, $lt], [[$r, $rt]]] = $this->choosing(
+                fn (): array => $this->made(fn (): array => $this->expr($n['l'], $scope)),
+                [fn (): array => $this->made(fn (): array => $this->expr($n['r'], $scope)), static fn (): null => null],
+            );
         } else {
             [$l, $lt] = $this->expr($n['l'], $scope);
             [$r, $rt] = $this->expr($n['r'], $scope);
@@ -1816,7 +1840,7 @@ final class Emitter
         $tmp = '__m' . ($this->tmpCounter++);
         // (each test of every arm first: which arm it is may read the address too)
         [[$subject, $tests], $values] = $this->choosing(
-            fn (): array => [$this->expr($n['subject'], $scope)[0], array_map(fn (array $arm): array => array_map(function (array $cond) use ($scope, $tmp): string {
+            fn (): array => [$this->made(fn (): array => $this->expr($n['subject'], $scope))[0], array_map(fn (array $arm): array => array_map(function (array $cond) use ($scope, $tmp): string {
                 [$c] = $this->expr($cond, $scope);
                 return self::isScalarLiteral($cond) ? "{$tmp} === {$c}" : "__pe.php.same({$tmp}, {$c})";
             }, $arm['conds'] ?? []), $n['arms'])],
