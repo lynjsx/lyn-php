@@ -24,6 +24,7 @@ final class ReactivePageTest
         try {
             $this->testCompilerAndImports();
             $this->testCompileErrors();
+            $this->testWhatOnlyAnotherAddressShowsStaysOnTheServer();
             $node = Os::node();
             if ($node !== '') {
                 $this->testBrowserReactivity($node);
@@ -160,6 +161,73 @@ final class ReactivePageTest
                 $code,
             );
         }
+    }
+
+    /** A value of the server's that the address decides about isn't in the page of another address. */
+    private function testWhatOnlyAnotherAddressShowsStaysOnTheServer(): void
+    {
+        $forms = [
+            'text' => "<b>{Page::path() === '/staff' ? \$n : 'no'}</b>",
+            'attribute' => "<b title={Page::path() !== '/staff' ? 'no' : \$n}>x</b>",
+            'markup' => "{Page::path() === '/staff' ? <b>{\$n}</b> : <i>no</i>}",
+            'component' => "<Show name={Page::path() === '/staff' ? \$n : 'no'} />",
+            'component in a branch' => "{Page::path() === '/staff' ? <Show name={\$n} /> : null}",
+            'the address in a variable' => "<b>{\$here === '/staff' ? \$n : 'no'}</b>",
+            'the value in a variable' => "<b>{\$label}</b>",
+            'match' => "<b>{match (Page::path()) { '/staff' => \$n, default => 'no' }}</b>",
+            'a key' => "<b>{\$byPath[Page::path()] ?? 'no'}</b>",
+            'a filter' => "{array_map(fn(\$r) => <b>{\$r['n']}</b>, array_filter(\$rows, fn(\$r) => \$r['at'] === Page::path()))}",
+            'a field of a row' => "{array_map(fn(\$r) => <b>{Page::path() === '/staff' ? \$r['n'] : \$r['at']}</b>, \$rows)}",
+            'a handler in the branch' => "{Page::path() === '/staff' ? <button onClick={() => \$s++}>{\$n}</button> : null}",
+            'if' => null,
+        ];
+        foreach ($forms as $what => $markup) {
+            $ns = 'Stay' . (array_search($what, array_keys($forms), true) + 1); // PHP knows a function by its name
+            $body = $markup === null
+                ? "if (Page::path() === '/staff') {\n return <p>{\$s}{\$n}</p>;\n}\nreturn <p onClick={() => \$s++}>{\$s}</p>;"
+                : "return <div><button onClick={() => \$s++}>{\$s}</button>{$markup}</div>;";
+            $files = ['ui/Pages/Layout.lyn' => <<<PHP
+                <?php
+                namespace {$ns}\\Ui\\Pages;
+                use Lyn\\Page;
+                function Show(string \$name): mixed { \$s = state(1); return <u onClick={() => \$s++}>{\$s}{\$name}</u>; }
+                function Phone(string \$n): mixed
+                {
+                    \$s = state(1);
+                    \$rows = [['at' => '/staff', 'n' => \$n]];
+                    \$byPath = ['/staff' => \$n];
+                    \$here = Page::path();
+                    \$label = Page::path() === '/staff' ? \$n : 'no';
+                    {$body}
+                }
+                function Layout(mixed \$children = null): mixed { return <div><Phone n={'555' . '-0199'} />{\$children}</div>; }
+                PHP];
+            foreach (['Index', 'Staff'] as $page) {
+                $files["ui/Pages/{$page}.lyn"] = "<?php\nnamespace {$ns}\\Ui\\Pages;\nfunction {$page}(): mixed { return <h1>{$page}</h1>; }\n";
+            }
+            $app = new App($this->project($files, $ns));
+            $staff = $app->handle('GET', '/staff');
+            Assert::same(200, $staff->status, "{$what}: {$staff->body}");
+            Assert::contains('555-0199', $staff->body, $what);
+            Assert::notContains('555-0199', $app->handle('GET', '/')->body, "{$what}: the page of another address doesn't have the value");
+        }
+
+        // What is the same for every address still follows it, a menu of the server's links too
+        $menu = Lyn::compileSource(<<<'PHP'
+            <?php
+            namespace Demo\Ui;
+            use Lyn\Page;
+            function Menu(array $links, string $name): mixed
+            {
+                $s = state(1);
+                return <nav onClick={() => $s++}>
+                    {array_map(fn($l) => Page::path() === $l['to'] ? <b>{$l['label']}</b> : <a href={$l['to']}>{$l['label']}</a>, $links)}
+                    <i class={Page::path() === '/a' ? 'on' : ''}>{Page::path() === '/a' ? "{$name}!" : $name}</i>
+                    <u>{$s > 1 && Page::path() === '/a' ? $name : ''}</u>
+                </nav>;
+            }
+            PHP);
+        Assert::same(4, substr_count($menu->jsCode, 'location.pathname'), $menu->jsCode);
     }
 
     private function testBrowserReactivity(string $node): void

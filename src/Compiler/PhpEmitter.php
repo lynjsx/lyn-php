@@ -345,9 +345,12 @@ final class PhpEmitter
 
                 if (!$insideReactiveBlock && $client !== null && $state->isReactiveExpression($attr->expr)) {
                     $client->beginCapture();
-                    $js = $client->mark($attr->expr->offset) . $client->renderExpr($attr->expr, new Scope());
+                    $expr = $attr->expr;
+                    $js = $client->following(static fn (): string => $client->mark($expr->offset) . $client->renderExpr($expr, new Scope()));
                     $captures->merge($client->endCapture());
-                    $state->attrs[] = ['el' => $ensureElementId(), 'attr' => $attr->name, 'js' => $js];
+                    if ($js !== null) {
+                        $state->attrs[] = ['el' => $ensureElementId(), 'attr' => $attr->name, 'js' => $js];
+                    }
                 }
             }
             if ($attr->name === 'key' && isset($attrParts[$i])) {
@@ -468,8 +471,19 @@ final class PhpEmitter
         }
 
         $client->beginCapture();
-        $js = $client->mark($child->offset) . $client->renderExpr($child, new Scope());
+        $js = $client->following(static fn (): string => $client->mark($child->offset) . $client->renderExpr($child, new Scope()));
         $captures = $client->endCapture()->argument();
+        if ($js === null) {
+            $outer = $state->pathIsServers;
+            $state->pathIsServers = true;
+            try {
+                return [false, '(' . $this->emitExprNodePhp($child, $state) . ')'];
+            } catch (CompileError $e) {
+                throw new CompileError("The server decides what is here: Page::path() chooses a value that only the server has, and the page of another address doesn't get it. In such markup: {$e->reason}. Put what changes in the browser in a component of its own", $e->offset ?? $child->offset);
+            } finally {
+                $state->pathIsServers = $outer;
+            }
+        }
 
         // Expressions with markup (lists, conditionals) re-render as a block; plain values as text
         if ($child->nestedJsx !== [] || $state->readsMarkup($child)) {

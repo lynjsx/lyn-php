@@ -495,17 +495,24 @@ final class FileCompiler
                 continue;
             }
             $client->beginCapture();
-            $js = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $effect['at'])) . $client->renderRoot($effect['tree']);
+            $js = $client->following(static fn (): string => $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $effect['at'])) . $client->renderRoot($effect['tree']));
             $pageCaptures->merge($client->endCapture());
+            if ($js === null) {
+                continue;
+            }
             $state->page[] = ['kind' => $effect['kind'], 'js' => $js];
         }
         $root = $comp->root;
         $fallThrough = '';
         if ($root !== null) {
-            $id = $state->nextBlockBindingId++;
             $client->beginCapture();
-            $state->blocks[$id] = $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $root['at'])) . $client->renderRoot($root['tree']);
+            $js = $client->following(static fn (): string => $client->mark(($state->env->templateToSource)($comp->bodyStartOffset + $root['at'])) . $client->renderRoot($root['tree']));
             $captures = $client->endCapture();
+            $root = $js === null ? null : $root;
+        }
+        if ($root !== null) {
+            $id = $state->nextBlockBindingId++;
+            $state->blocks[$id] = $js;
             $captures->merge($pageCaptures);
             self::checkLate($captures, $comp, $state);
             $capturesArg = $captures->argument();

@@ -86,6 +86,16 @@ final class Emitter
     /** Whether compiled browser expressions called Page::path() (island subscribes to lyn:navigated). */
     private bool $usesPagePath = false;
 
+    /**
+     * What the code being compiled reads, innermost last: the server's values that the page needs for some address
+     * (`some`) and for every one (`all`), and whether it reads the address and state.
+     *
+     * @var list<array{some: array<string, true>, all: array<string, true>, path: bool, state: bool}>
+     */
+    private array $asked = [self::NOTHING_ASKED];
+
+    private const NOTHING_ASKED = ['some' => [], 'all' => [], 'path' => false, 'state' => false];
+
     /** Whether the most recently compiled lambda became async (calls server functions). */
     private bool $lastLambdaAsync = false;
 
@@ -131,6 +141,83 @@ final class Emitter
     public function usesPagePath(): bool
     {
         return $this->usesPagePath;
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // What only another address shows
+
+    /**
+     * Compiles code of the markup with $compile, or gives null when a value of the server's in it is shown at some
+     * addresses only (`Page::path() === '/staff' ? $phone : ''`): then the server decides, and the page of another
+     * address doesn't have the value. What depends on state is the browser's all the same.
+     *
+     * @param \Closure(): string $compile
+     */
+    public function following(\Closure $compile): ?string
+    {
+        [$uses, $values, $helpers, $captures] = [$this->usesPagePath, $this->serverValues, $this->usedHelpers, $this->captureStack];
+        $this->captureStack = array_map(static fn (Captures $c): Captures => clone $c, $captures);
+        [$js, $asked] = $this->asking($compile);
+        if ($asked['path'] && !$asked['state'] && array_diff_key($asked['some'], $asked['all']) !== []) {
+            [$this->usesPagePath, $this->serverValues, $this->usedHelpers, $this->captureStack] = [$uses, $values, $helpers, $captures];
+            return null;
+        }
+        return $js;
+    }
+
+    /**
+     * @template T
+     * @param \Closure(): T $compile
+     * @return array{0: T, 1: array{some: array<string, true>, all: array<string, true>, path: bool, state: bool}}
+     */
+    private function asking(\Closure $compile): array
+    {
+        $this->asked[] = self::NOTHING_ASKED;
+        try {
+            $js = $compile();
+        } finally {
+            $asked = array_pop($this->asked);
+        }
+        return [$js, $asked];
+    }
+
+    /** @param array{some: array<string, true>, all: array<string, true>, path: bool, state: bool} $asked */
+    private function ask(array $asked): void
+    {
+        $top = &$this->asked[count($this->asked) - 1];
+        $top['some'] += $asked['some'];
+        $top['all'] += $asked['all'];
+        $top['path'] = $top['path'] || $asked['path'];
+        $top['state'] = $top['state'] || $asked['state'];
+    }
+
+    /**
+     * Compiles a condition and what it chooses from. When it reads the address, only what every choice reads is
+     * read at every address; what it compares with the address is.
+     *
+     * @template T
+     * @param \Closure(): T $cond
+     * @param list<\Closure(): mixed> $choices
+     * @return array{0: T, 1: list<mixed>}
+     */
+    private function choosing(\Closure $cond, array $choices): array
+    {
+        [$c, $by] = $this->asking($cond);
+        $by['all'] = $by['some'];
+        $out = [];
+        $all = null;
+        $of = self::NOTHING_ASKED;
+        foreach ($choices as $choice) {
+            [$out[], $a] = $this->asking($choice);
+            $all = $all === null ? $a['all'] : array_intersect_key($all, $a['all']);
+            $of = ['some' => $of['some'] + $a['some'], 'all' => $of['all'] + $a['all'], 'path' => $of['path'] || $a['path'], 'state' => $of['state'] || $a['state']];
+        }
+        if ($by['path']) {
+            $of['all'] = $all ?? [];
+        }
+        $this->ask($by);
+        $this->ask($of);
+        return [$c, $out];
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -373,6 +460,8 @@ final class Emitter
      */
     private function readServerValue(string $name, array $steps, ?array $path): void
     {
+        $what = $name . json_encode($steps);
+        $this->ask(['some' => [$what => true], 'all' => [$what => true]] + self::NOTHING_ASKED);
         $this->noteRead($name, $steps, $path['whole'] ?? true);
         if (($path['tag'] ?? null) !== null) {
             $this->readTags[$path['tag']] = [$name, $steps];
@@ -900,7 +989,7 @@ final class Emitter
                     $this->readPath = ['steps' => $chain[1], 'whole' => true, 'tag' => null];
                 }
                 try {
-                    [$obj] = $this->expr($n['obj'], $scope, $opt);
+                    [[$obj], $of] = $this->asking(fn (): array => $this->expr($n['obj'], $scope, $opt));
                 } finally {
                     if ($path !== null) {
                         $this->inRowPath = false;
@@ -909,7 +998,10 @@ final class Emitter
                         $this->readPath = null;
                     }
                 }
-                [$key] = $this->expr($n['index'], $scope);
+                [[$key], $by] = $this->asking(fn (): array => $this->expr($n['index'], $scope));
+                $of['all'] = $by['path'] ? [] : $of['all']; // $tips[Page::path()]
+                $this->ask($of);
+                $this->ask($by);
                 return [$this->readKey($obj, $key, $n['index'], $opt), 'any'];
             case 'prop':
                 $chain = $this->readPath === null ? self::readChain($n) : null;
@@ -925,7 +1017,13 @@ final class Emitter
                 }
                 return [$obj . ($opt || $n['nullsafe'] ? '?.' : '.') . $n['name'], 'any'];
             case 'call':
-                return $this->call($n, $scope);
+                [$js, $asked] = $this->asking(fn (): array => $this->call($n, $scope));
+                $name = strtolower(ltrim($n['name'], '\\'));
+                if ($asked['path'] && ($this->env->resolve($n['name']) !== null || (str_starts_with($name, 'array_') && !in_array($name, ['array_map', 'array_merge'], true)))) {
+                    $asked['all'] = []; // array_filter($rows, fn($row) => $row['path'] === Page::path()): the address chooses
+                }
+                $this->ask($asked);
+                return $js;
             case 'scall':
                 return $this->staticCall($n, $scope);
             case 'mcall':
@@ -1006,13 +1104,13 @@ final class Emitter
             case 'if':
                 return $this->ifExpr($n, $scope);
             case 'tern':
-                $c = $this->cond($n['c'], $scope);
-                [$t, $tt] = $this->expr($n['t'], $scope);
-                [$f, $ft] = $this->expr($n['f'], $scope);
+                [$c, [[$t, $tt], [$f, $ft]]] = $this->choosing(
+                    fn (): string => $this->cond($n['c'], $scope),
+                    [fn (): array => $this->expr($n['t'], $scope), fn (): array => $this->expr($n['f'], $scope)],
+                );
                 return ["({$c} ? {$t} : {$f})", $tt === $ft ? $tt : 'any'];
             case 'elvis':
-                [$x] = $this->expr($n['x'], $scope);
-                [$f] = $this->expr($n['f'], $scope);
+                [[$x], [[$f]]] = $this->choosing(fn (): array => $this->expr($n['x'], $scope), [fn (): array => $this->expr($n['f'], $scope), static fn (): null => null]);
                 return ["__pe.php.elvis({$x}, () => ({$f}))", 'any'];
             case 'isset':
                 $checks = [];
@@ -1037,7 +1135,9 @@ final class Emitter
                     throw new CompileError('Internal error: unknown JSX placeholder', $n['p']);
                 }
                 $this->rowImpure(); // markup in a row: its elements and components are patched every time
-                return [$this->jsxElement($map[$n['id']], $scope), 'any'];
+                [$js, $asked] = $this->asking(fn (): string => $this->jsxElement($map[$n['id']], $scope));
+                $this->ask(['state' => false] + $asked); // (state in markup updates that markup, whoever decides on it)
+                return [$js, 'any'];
             case 'throwexpr':
                 return ['__pe.php.raise(' . $this->throwValue($n['x'], $scope) . ')', 'any'];
         }
@@ -1155,6 +1255,7 @@ final class Emitter
             throw new CompileError("Undefined variable \${$name}", $pos);
         }
         if (isset($c->states[$name])) {
+            $this->ask(['state' => true] + self::NOTHING_ASKED);
             $this->rowRead('s.' . $name);
             return ['s.' . $name, 'any'];
         }
@@ -1321,11 +1422,16 @@ final class Emitter
                 $this->path = $then === false ? $else : $then;
                 return $this->expr($then === false ? $n['f'] : $n['t'], $scope);
             }
-            $c = $this->ifCond($cond, $scope);
-            $this->path = $then;
-            [$t, $tt] = $this->expr($n['t'], $scope);
-            $this->path = $else;
-            [$f, $ft] = $this->expr($n['f'], $scope);
+            [$c, [[$t, $tt], [$f, $ft]]] = $this->choosing(fn (): string => $this->ifCond($cond, $scope), [
+                function () use ($n, $scope, $then): array {
+                    $this->path = $then;
+                    return $this->expr($n['t'], $scope);
+                },
+                function () use ($n, $scope, $else): array {
+                    $this->path = $else;
+                    return $this->expr($n['f'], $scope);
+                },
+            ]);
         } finally {
             $this->path = $outer;
         }
@@ -1630,8 +1736,12 @@ final class Emitter
             return ["({$l} ?? {$r})", 'any'];
         }
 
-        [$l, $lt] = $this->expr($n['l'], $scope);
-        [$r, $rt] = $this->expr($n['r'], $scope);
+        if (in_array($op, ['&&', 'and', '||', 'or'], true)) {
+            [[$l, $lt], [[$r, $rt]]] = $this->choosing(fn (): array => $this->expr($n['l'], $scope), [fn (): array => $this->expr($n['r'], $scope), static fn (): null => null]);
+        } else {
+            [$l, $lt] = $this->expr($n['l'], $scope);
+            [$r, $rt] = $this->expr($n['r'], $scope);
+        }
 
         switch ($op) {
             case '&&':
@@ -1704,22 +1814,23 @@ final class Emitter
     private function match(array $n, Scope $scope): array
     {
         $tmp = '__m' . ($this->tmpCounter++);
-        [$subject] = $this->expr($n['subject'], $scope);
+        // (each test of every arm first: which arm it is may read the address too)
+        [[$subject, $tests], $values] = $this->choosing(
+            fn (): array => [$this->expr($n['subject'], $scope)[0], array_map(fn (array $arm): array => array_map(function (array $cond) use ($scope, $tmp): string {
+                [$c] = $this->expr($cond, $scope);
+                return self::isScalarLiteral($cond) ? "{$tmp} === {$c}" : "__pe.php.same({$tmp}, {$c})";
+            }, $arm['conds'] ?? []), $n['arms'])],
+            array_map(fn (array $arm): \Closure => fn (): string => $this->expr($arm['x'], $scope)[0], $n['arms']),
+        );
         $default = null;
         $chain = '';
         $closers = 0;
-        foreach ($n['arms'] as $arm) {
-            [$value] = $this->expr($arm['x'], $scope);
+        foreach ($n['arms'] as $i => $arm) {
             if ($arm['conds'] === null) {
-                $default = $value;
+                $default = $values[$i];
                 continue;
             }
-            $tests = [];
-            foreach ($arm['conds'] as $cond) {
-                [$c] = $this->expr($cond, $scope);
-                $tests[] = self::isScalarLiteral($cond) ? "{$tmp} === {$c}" : "__pe.php.same({$tmp}, {$c})";
-            }
-            $chain .= '(' . implode(' || ', $tests) . ") ? {$value} : ";
+            $chain .= '(' . implode(' || ', $tests[$i]) . ") ? {$values[$i]} : ";
             $closers++;
         }
         $chain .= $default ?? "__pe.php.unhandledMatch({$tmp})";
@@ -2052,6 +2163,7 @@ final class Emitter
             }
             $this->rowImpure();
             $this->usesPagePath = true;
+            $this->ask(['path' => true] + self::NOTHING_ASKED);
             return ['location.pathname', 'str'];
         }
         if ($method === 'title') {
