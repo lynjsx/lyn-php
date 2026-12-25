@@ -131,7 +131,8 @@ foreach ($files as $file) {
         $text = trim($lines[$line - 1] ?? '');
         // phpdbg counts a function's closing brace (its implicit return) and a few lines of syntax alone:
         // nothing a test could run
-        if ($text === '' || preg_match('/^[\])};,{]+$/', $text) || preg_match('/^(?:\}\s*)?(?:else|try|finally|default:?)\s*\{?$/', $text)) {
+        if ($text === '' || preg_match('/^[\])};,{]+$/', $text) || preg_match('/^(?:\}\s*)?(?:else|try|finally|default:?)\s*\{?$/', $text)
+            || preg_match('/^case\s.*:$/', $text)) { // (a switch on texts jumps past its labels)
             continue;
         }
         $code++;

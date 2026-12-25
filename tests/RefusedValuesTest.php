@@ -75,6 +75,58 @@ final class RefusedValuesTest
         'two lists' => ['', '{array_map(fn($r, $i) => $i > 0 && $r["open"] && $n < 2 ? <b>{$a}</b> : <i>{$i}</i>, $rows, array_keys($rows))}', self::ROWS],
         'a function with use' => [self::ROWS, '{array_map(function ($r) use ($a, $n) { if (!$r["open"]) { return null; } return $n < 2 ? <b>{$a}</b> : null; }, $rows)}'],
         'a function with use, keyed' => [self::ROWS, '{array_map(function ($r) use ($a, $n) { return <li key={$r["id"]}>{$r["open"] && $n < 2 ? $a : "no"}</li>; }, $rows)}'],
+        // Every way to ask about the row
+        'the row, compared with true' => [self::ROWS, '{array_map(fn($r) => $r["open"] === true && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row in a text' => [self::ROWS, '{array_map(fn($r) => "is {$r["open"]}!" === "is 1!" && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row in a list of values' => [self::ROWS, '{array_map(fn($r) => in_array($r["open"], [true, ...[1], "k" => 1], true) && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, isset and empty' => [self::ROWS, '{array_map(fn($r) => isset($r["open"], $r["id"]) && !empty($r["open"]) && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, a cast and a sign' => [self::ROWS, '{array_map(fn($r) => (int) $r["open"] > -1 + 1 && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, a constant' => [self::ROWS, '{array_map(fn($r) => ($r["open"] ? 1 : PHP_INT_MAX) < PHP_INT_MAX && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, elvis and null' => [self::ROWS, '{array_map(fn($r) => ($r["open"] ?: null) !== null && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, match' => [self::ROWS, '{array_map(fn($r) => match ($r["open"]) { true => "y", default => "n" } === "y" && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, a function in it' => [self::ROWS, '{array_map(fn($r) => count(array_filter([$r["open"]], fn($x, $more = 1) => $x && $more)) > 0 && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'the row, an object' => ['', '{array_map(fn($r) => $r->open && $r?->id > 0 && $n < 2 ? <b>{$a}</b> : null, $rows)}', '$rows = [(object) ["id" => 1, "open" => $may]];'],
+
+        // Lists that are chosen or put together
+        'one of two lists' => ['', '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, $may ? $rows : $none)}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'a list or another' => ['', '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, $rows ?: $none)}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'a list that may be missing' => ['', '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, $rows ?? $none)}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'lists put together' => ['', '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, array_merge($rows, array_reverse($none)))}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'a filter without a question' => ['', '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, array_filter($rows))}', self::ROWS],
+        'a filter by a function' => ['', '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, array_filter($rows, "is_array"))}', self::ROWS],
+        'more parameters than lists' => [self::ROWS, '{array_map(fn($r, $x = 1) => $r["open"] && $x && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+
+        // Yes and no, written out
+        'is true' => ['', '{($may && $n < 2) === true ? $a : ""}'],
+        'is not false' => ['', '{false !== ($may && $n < 2) ? $a : ""}'],
+        'is false' => ['', '{($n > 1 || !$may) == false ? $a : ""}'],
+        'not both' => ['', '{!($may && $n < 2) ? "" : $a}'],
+        'not one kind' => ['', '{$kind !== "two" && $n < 2 ? $c : ($may && $n < 2 ? $a : "")}'],
+        'a cast to bool' => ['', '{(bool) ($may && $n < 2) ? $a : ""}'],
+        'an elvis of questions' => ['', '{(($may && $n < 2) ?: false) ? $a : ""}'],
+        'a question of questions' => ['', '{(($n < 2 ? $may : false) == true) ? $a : ""}'],
+        'a question of isset' => ['', '{(isset($user["code"]) === true && $n < 2) ? $a : ""}', '$user = $may ? ["code" => 1] : [];'],
+
+        'a name that turns a question round' => ['$show = !($may && $n < 2); $yes = !$show;', '{$yes ? $a : ""}'],
+        'a match as a question' => ['', '{(match ($kind) { "one" => true, default => $may && $n < 2 }) ? ($may ? $a : "no") : ""}'],
+        'a match on true as a question' => ['', '{(match (true) { !$may, $n > 1 => false, default => true }) ? $a : ""}'],
+        'a call, compared' => ['', '{(is_string($word) === true && $n < 2) ? $a : ""}', '$word = $may ? "x" : null;'],
+        'a cast, compared' => ['', '{((bool) $may === true && $n < 2) ? $a : ""}'],
+        'one question both ways' => ['if ($n < 2) { $w = $kind === "two" ? "2" : "1"; } else { $w = $kind !== "two" ? "one" : "two"; }', '{$w}{$kind !== "two" ? $c : ""}{$n < 2 && $kind !== "two" ? $c : ""}{$may && $n < 2 ? $a : ""}'],
+
+        // Lists that state chooses
+        'state chooses the list' => ['', '{array_map(fn($r) => $r["open"] ? <b>{$a}</b> : <i>no</i>, $n < 2 ? $rows : $none)}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'state empties the list' => ['', '{array_map(fn($r) => $r["open"] ? <b>{$a}</b> : <i>no</i>, ($n < 2 ? $rows : []) ?: $none)}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'state takes the list away' => ['', '{array_map(fn($r) => $r["open"] ? <b>{$a}</b> : <i>no</i>, ($n < 2 ? $rows : null) ?? $none)}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'state in one of the lists put together' => ['', '{array_map(fn($r) => $r["open"] ? <b>{$a}</b> : <i>no</i>, array_merge($none, array_filter($rows, fn($x) => $x["id"] > $n)))}', self::ROWS . ' $none = [["id" => 3, "open" => false]];'],
+        'state in the second list' => [self::ROWS, '{array_map(fn($r, $x) => $r["open"] && $x < 2 ? <b>{$a}</b> : null, $rows, [$n, $n])}'],
+        'more lists than parameters' => [self::ROWS, '{array_map(fn($r) => $r["open"] && $n < 2 ? <b>{$a}</b> : null, $rows, [1, 2])}'],
+        'the row, a value written there' => [self::ROWS, '{array_map(fn($r) => ["y" => $r["open"]]["y"] && $n < 2 ? <b>{$a}</b> : null, $rows)}'],
+        'a list in a handler' => ['', '<b onMount={() => { $m = $may ? implode(",", array_map(fn($r) => $r["own"] . $a, $rows)) : "no"; }}>x</b><i>{$m}</i>', self::ROWS],
+
+        // A handler that leaves in more than one way
+        'both ways leave in a handler' => ['', '<b onMount={() => { if (!$may) { if ($n < 2) { { return; } } else { return; } } $m = $a; }}>x</b><i>{$m}</i>'],
+        'three ways leave in a handler' => ['', '<b onMount={() => { if (!$may) { if ($n < 1) { return; } elseif ($n < 2) { throw new \\Exception("x"); } else { return; } } $m = $a; }}>x</b><i>{$m}</i>'],
         'a handler in a row' => [self::ROWS, '{array_map(fn($r) => $r["open"] && $n < 2 ? <b onMount={() => $m = $a}>x</b> : null, $rows)}<i>{$m}</i>'],
     ];
 
@@ -83,7 +135,12 @@ final class RefusedValuesTest
         'state' => '{$n < 2 ? "" : $a}',
         'state or the server' => '{$may || $n > 1 ? $a : ""}',
         'one row allows' => '{array_map(fn($r) => $r["id"] === 2 && $n > 1 ? <b>{$a}</b> : null, [["id" => 1], ["id" => 2]])}',
+        'state and the server, compared strictly' => '{($n < 2 ? $may : false) === true || $n > 1 ? $a : ""}',
         'rows the browser makes' => '{array_map(fn($r) => $r > 1 ? <b>{$a}</b> : <i>{$r}</i>, array_map(fn($x) => $x + $n, [0]))}',
+        // The server doesn't look into these
+        'a filter of what the browser makes' => '{array_map(fn($r) => $r ? null : <b>{$a}</b>, array_filter(array_map(fn($x) => $x + $n, [0]), fn($x) => $x > 9))}',
+        'the row and state in one question' => '{array_map(fn($r) => in_array($r["id"], [$n, 9]) || [1, 2, 3, 4][$n] === $r["id"] || match ($r["id"]) { $n => true, default => false } ? <b>{$a}</b> : null, [["id" => 1], ["id" => 2]])}',
+        'a function with state in a row' => '{array_map(fn($r) => count(array_filter([$r["id"]], fn($x, $y = 0) => $x > $n + $y)) > 0 ? <b>{$a}</b> : null, [["id" => 1], ["id" => 2]])}',
         'match on state' => '{match ($n) { 0 => "none", 1 => "one", default => $a }}',
     ];
 
